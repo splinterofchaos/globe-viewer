@@ -159,7 +159,8 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
-| `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
+| `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
+| `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
@@ -175,7 +176,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
-| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb and utf8proc (HarfBuzz's and the fonts' stay beside their files) |
+| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
 sphere, which gives the ocean, the sky glow and the grid lines. Countries and

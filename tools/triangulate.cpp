@@ -1,6 +1,6 @@
 // A C entry point for the CDT library (constrained Delaunay triangulation),
-// so the Zig baker can call it. This is the only C++ in the project, and it is
-// only used by the offline baking tool, never by the app.
+// so the Zig baker can call it. It is only used by the offline baking tool;
+// the app's entry point to CDT is src/delaunay.cpp.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>

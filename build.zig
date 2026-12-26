@@ -62,6 +62,7 @@ pub fn build(b: *std.Build) !void {
     app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
     addUtf8proc(b, app_module);
+    addDelaunay(b, app_module);
     addDocuments(b, app_module);
 
     const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
@@ -91,6 +92,7 @@ pub fn build(b: *std.Build) !void {
             .target = b.graph.host,
         });
         addUtf8proc(b, test_module);
+        addDelaunay(b, test_module);
         if (std.mem.eql(u8, file, "src/documents.zig")) addDocuments(b, test_module);
         const tests = b.addTest(.{ .root_module = test_module });
         const run_tests = b.addRunArtifact(tests);
@@ -157,6 +159,8 @@ fn addDocuments(b: *std.Build, module: *std.Build.Module) void {
         .{ "licence_sokol_zig", "licences/sokol-zig.txt" },
         .{ "licence_stb", "licences/stb.txt" },
         .{ "licence_utf8proc", "licences/utf8proc.md" },
+        .{ "licence_cdt", "third_party/CDT/LICENSE" },
+        .{ "licence_cdt_predicates", "licences/cdt-predicates.txt" },
         .{ "licence_fonts", "assets/fonts/OFL.txt" },
     }) |document| {
         module.addAnonymousImport(document[0], .{ .root_source_file = b.path(document[1]) });
@@ -173,6 +177,15 @@ fn addUtf8proc(b: *std.Build, module: *std.Build.Module) void {
         // Without this the functions are declared `dllimport` on Windows.
         .flags = &.{ "-O2", "-DUTF8PROC_STATIC" },
     });
+}
+
+/// Compiles CDT's Delaunay triangulation (see src/skeleton.zig) into a
+/// module, through the C entry point in src/delaunay.cpp. CDT is headers
+/// only (third_party/CDT).
+fn addDelaunay(b: *std.Build, module: *std.Build.Module) void {
+    module.link_libcpp = true;
+    module.addIncludePath(b.path("third_party"));
+    module.addCSourceFile(.{ .file = b.path("src/delaunay.cpp"), .flags = &.{ "-std=c++17", "-O2" } });
 }
 
 /// Compiles HarfBuzz, the text shaper (see src/shaping.zig), into a module.

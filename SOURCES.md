@@ -113,6 +113,14 @@ Compiled into the app:
   and rasterisation, PNG decoding. stb_truetype has one local addition,
   marked in the file: cubic Bézier outlines are converted to quadratics so
   that its distance-field generator accepts OpenType/CFF fonts.
+- CDT 1.4.4 by Artem Amirkhanov and contributors
+  (<https://github.com/artem-ogre/CDT>), MPL 2.0, unmodified: the Delaunay
+  triangulation from which a country's medial axis is found, and the
+  constrained Delaunay triangulation of the map (see "Map triangulation").
+  Its geometric predicates are by William C. Lenthe, BSD 3-Clause licence,
+  after Shewchuk's robust predicates
+  (<https://www.cs.cmu.edu/~quake/robust.html>). It also contains a
+  selection routine copied from LLVM's libc++.
 - utf8proc 2.12.0 (<https://github.com/JuliaStrings/utf8proc>), by Jan
   Behrens and the Public Software Group, now maintained by the Julia
   language's developers, MIT licence: Unicode character properties. Its tables are derived from the Unicode Character Database
@@ -130,12 +138,12 @@ Additional resources:
 
 - sokol-shdc by Andre Weissflog (<https://github.com/floooh/sokol-tools>),
   MIT licence: shader cross-compilation.
-- CDT 1.4.4 by Artem Amirkhanov and contributors
-  (<https://github.com/artem-ogre/CDT>), MPL 2.0: constrained Delaunay
-  triangulation in the map baker.
 - Python with NumPy and Pillow: builds the height map.
 
 ### Map triangulation
+
+The map's polygons are triangulated ahead of time by CDT, whose
+documentation cites these:
 
 - Anglada, M.V. (1997). *An improved incremental algorithm for constructing
   restricted Delaunay triangulations*. Computers & Graphics, 21(2).
@@ -158,18 +166,13 @@ wiki (<https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames>).
 
 A name follows the country's medial axis, approximated by the Voronoi
 vertices of points sampled along its border. The border is simplified by
-Ramer–Douglas–Peucker and triangulated by Bowyer–Watson.
+Ramer–Douglas–Peucker and triangulated by CDT.
 
 - Blum, H. (1967). *A transformation for extracting new descriptors of
   shape*. In Models for the Perception of Speech and Visual Form, MIT
   Press.
 - Delaunay, B. (1934). *Sur la sphère vide*. Bulletin de l'Académie des
   Sciences de l'URSS, 6.
-- Bowyer, A. (1981). *Computing Dirichlet tessellations*. The Computer
-  Journal, 24(2). <https://doi.org/10.1093/comjnl/24.2.162>
-- Watson, D.F. (1981). *Computing the n-dimensional Delaunay tessellation
-  with application to Voronoi polytopes*. The Computer Journal, 24(2).
-  <https://doi.org/10.1093/comjnl/24.2.167>
 - Ramer, U. (1972). *An iterative procedure for the polygonal approximation
   of plane curves*. Computer Graphics and Image Processing, 1(3).
 - Douglas, D., and Peucker, T. (1973). *Algorithms for the reduction of the
@@ -269,7 +272,6 @@ below, from these files:
 - sokol and sokol-zig: `licences/sokol.txt`, `licences/sokol-zig.txt`
 - stb: `licences/stb.txt`
 - utf8proc and its Unicode data: `licences/utf8proc.md`
+- CDT: `third_party/CDT/LICENSE`, and for its geometric predicates
+  `licences/cdt-predicates.txt`
 - Noto fonts: `assets/fonts/OFL.txt`
-
-CDT's licence (MPL 2.0) covers its source and stays with it in
-`third_party/CDT/LICENSE`.
