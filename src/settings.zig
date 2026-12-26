@@ -139,6 +139,21 @@ pub const Settings = struct {
         /// to make a name span its text bounds, in cap heights. 0 adds
         /// none.
         max_tracking: f64 = 1.5,
+        /// The most lines a name may be broken into (line_breaks.zig). 1
+        /// keeps every name on one line.
+        max_lines: f64 = 3,
+        /// A name is set in the number of lines that scores best
+        /// (`span_weight`), each line after the first dividing its score
+        /// by 1 plus this. At an even span weight the score goes with the
+        /// cap height, so 0.2 adds a line only where that makes the
+        /// glyphs a fifth taller. 0 breaks a name wherever that scores at
+        /// all better.
+        line_break_penalty: f64 = 0.2,
+        /// The clear space between two lines of a name, in cap heights.
+        line_gap: f64 = 0.35,
+        /// The steepest a name of several lines may be tilted away from
+        /// level, in degrees (and never steeper than `max_tilt`).
+        max_block_tilt: f64 = 30,
         /// Draw the medial axes, baselines and text bounds themselves, to
         /// see what the settings above are doing.
         show_fit: bool = false,

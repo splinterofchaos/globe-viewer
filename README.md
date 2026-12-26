@@ -132,6 +132,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
+| `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
 | `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joining forms, conjuncts, right-to-left (HarfBuzz) |
 | `src/sdf_font.zig`, `src/fonts.zig` | the names' font at any size, the list of fonts on offer, and the fonts that fill in for other scripts |
@@ -249,6 +250,16 @@ country's medial axis: the line down the middle of every limb of its shape.
    grapheme clusters spaced apart) to span the bounds, up to a limit. The
    rectangle is then bent along the baseline, so the glyphs lean and widen
    with the bend.
+7. A name may be broken into lines (`src/line_breaks.zig`): at spaces,
+   after hyphens, and between any two ideographs, kana or hangul syllables.
+   For a given number of lines the breaks are those that leave the widest
+   line narrowest. The lines are fitted as one block by steps 5 and 6,
+   along the spine or along a level line through the widest place, and are
+   kept nearer level than a single line has to be. Every number of lines is
+   tried and the best-scoring kept, each line after the first costing a
+   penalty, so "République démocratique du Congo" is stacked and "Tchad"
+   is not. Thai and Lao get no break opportunities: finding them takes a
+   dictionary.
 
 Each country is fitted on a flat map of its own, centred on the middle of
 its area (not the average of its border points, which crowd along intricate
@@ -264,6 +275,9 @@ The Names section of the menu sets how this is done:
   and the margin inside them.
 - The greatest cap height, how much a long span counts against cap
   height, and the most tracking.
+- The most lines a name may be broken into, the penalty for each line
+  added, the gap between lines, and the steepest a name of several lines
+  may be tilted.
 
 "Show medial axes and
 bounds" draws the medial axis (grey), baseline (blue) and text bounds (red)

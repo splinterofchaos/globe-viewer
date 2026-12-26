@@ -18,8 +18,13 @@
 //!      be both tall and long (`bestRun`, `Want.score`).
 //!   4. The writing. The font sets the name out flat, as a straight line
 //!      of glyphs (`Font`, `Line`; see shaping.zig for what that takes).
-//!      Its letters are spread out to span the bounds, and the rectangle
+//!      It is tracked out (its clusters spaced apart) to span the bounds,
+//!      and the rectangle
 //!      of text is bent along the baseline (`emitText`).
+//!   5. The lines. A name may be broken into lines (line_breaks.zig), which
+//!      are fitted as one block by steps 3 and 4. Every number of lines is
+//!      tried and the one that scores best is kept (`setName`), so a long
+//!      name in a compact country is stacked and a short one is not.
 //!
 //! The result is a list of triangles on the globe, drawn by the label
 //! program in shaders.glsl. Nothing here touches the GPU.
@@ -29,6 +34,7 @@ const wf = @import("worldfile.zig");
 const math = @import("math.zig");
 const skeleton_zig = @import("skeleton.zig");
 const codepoints_zig = @import("codepoints.zig");
+const line_breaks = @import("line_breaks.zig");
 const Codepoint = codepoints_zig.Codepoint;
 const Skeleton = skeleton_zig.Skeleton;
 const Names = @import("settings.zig").Settings.Names;
@@ -41,8 +47,7 @@ pub const Vertex = extern struct {
     /// On the unit sphere.
     position: [3]f32,
     uv: [2]f32,
-    /// The height of the label's capital letters, in radians of arc on the
-    /// globe. The shader hides labels that would be too small to read.
+    /// The label's cap height, in radians of arc on the globe. The shader hides labels that would be too small to read.
     /// Negative means "always draw" (the lines that show the fit).
     size: f32,
     color: [4]u8,
@@ -109,12 +114,96 @@ pub const Line = struct {
     }
 };
 
+/// The most lines a name is broken into.
+pub const most_lines = line_breaks.most_lines;
+
+/// A name set in one or more lines: the first on top, each centred on the
+/// others, all with the same tracking. Lengths are in cap heights.
+pub const Block = struct {
+    lines: [most_lines]Line = undefined,
+    count: usize = 0,
+    /// Chinese, Japanese and Korean: characters that fill a square, with no
+    /// capitals among them. What stands for the cap height of such a name is
+    /// the height of its tallest glyph, and `scale` and `foot` take a
+    /// glyph's lengths (which are in the font's cap heights, from the
+    /// line the font writes on) to that.
+    square: bool = false,
+    scale: f64 = 1,
+    foot: f64 = 0,
+    /// Each line's length with no tracking, and which line is the longest.
+    natural_length: [most_lines]f64 = @splat(0),
+    widest: usize = 0,
+    /// From one line's baseline to the next's.
+    pitch: f64 = 0,
+
+    pub fn slice(block: *const Block) []const Line {
+        return block.lines[0..block.count];
+    }
+
+    /// The widest line's length with no tracking.
+    pub fn width(block: *const Block) f64 {
+        return block.natural_length[block.widest];
+    }
+
+    /// From the last line's baseline to the first line's cap line.
+    pub fn height(block: *const Block) f64 {
+        return 1 + block.pitch * @as(f64, @floatFromInt(block.count -| 1));
+    }
+
+    /// How far a line's baseline is above the last line's.
+    fn baselineOf(block: *const Block, line: usize) f64 {
+        return block.pitch * @as(f64, @floatFromInt(block.count - 1 - line));
+    }
+
+    /// Works out everything but `lines` and `count`, from them. `line_gap`
+    /// is the clear space between the ink of one line and of the next:
+    /// the pitch is that, the upper line's descent and the lower line's
+    /// ascent (its cap height, or more under a diacritic).
+    fn measure(block: *Block, line_gap: f64) void {
+        block.square = block.count > 0 and block.lines[0].count > 0 and block.lines[0].glyphs[0].square;
+        block.scale = 1;
+        block.foot = 0;
+        if (block.square) {
+            var foot = std.math.inf(f64);
+            var head = -std.math.inf(f64);
+            for (block.slice()) |*line| {
+                for (line.slice()) |set| {
+                    const glyph = set.picture;
+                    if (glyph.x1 <= glyph.x0) continue; // a space
+                    foot = @min(foot, set.y + glyph.y0 + glyph.margin);
+                    head = @max(head, set.y + glyph.y1 - glyph.margin);
+                }
+            }
+            if (head > foot) {
+                block.scale = 1 / (head - foot);
+                block.foot = foot;
+            }
+        }
+
+        var ascent: [most_lines]f64 = @splat(1);
+        var descent: [most_lines]f64 = @splat(0);
+        block.widest = 0;
+        for (block.slice(), 0..) |*line, i| {
+            block.natural_length[i] = line.length * block.scale;
+            if (block.natural_length[i] > block.natural_length[block.widest]) block.widest = i;
+            for (line.slice()) |set| {
+                const glyph = set.picture;
+                if (glyph.x1 <= glyph.x0) continue;
+                ascent[i] = @max(ascent[i], (set.y + glyph.y1 - glyph.margin - block.foot) * block.scale);
+                descent[i] = @max(descent[i], (block.foot - set.y - glyph.y0 - glyph.margin) * block.scale);
+            }
+        }
+        block.pitch = 0;
+        for (1..block.count) |i| block.pitch = @max(block.pitch, descent[i - 1] + line_gap + ascent[i]);
+    }
+};
+
 /// What laying out names needs of a font: sdf_font.zig in the app, and a
 /// stand-in in the tests here.
 pub const Font = struct {
     context: *anyopaque,
-    /// Sets `text` (letters in the order they are read) out as a line of
-    /// glyphs. False if the font cannot write all of it.
+    /// Sets `text` (code points in logical order) out as a line of glyphs.
+    /// False if the fonts lack a glyph for any of it.
     writeFn: *const fn (context: *anyopaque, text: []const Codepoint, line: *Line) bool,
     /// A spot in the font's atlas that is solid, for drawing plain shapes.
     solid_uv: [2]f32 = .{ 0, 0 },
@@ -343,81 +432,172 @@ pub const Plane = struct {
 pub fn build(gpa: Allocator, out: *std.ArrayList(Vertex), countries: []const Country, font: Font, names: Names, colors: Colors) !void {
     out.clearRetainingCapacity();
     for (countries) |country| {
-        var line: Line = .{};
-        writeName(country, names, font, &line);
-        const lettering: Lettering = .of(&line);
-        if (lettering.natural_length <= 0) continue;
-
-        const want: Want = .{
-            .natural_length = lettering.natural_length,
-            .gaps = @floatFromInt(line.gaps),
-            .letters = @floatFromInt(line.clusters),
-            .margin = names.margin,
-            .tallest = names.tallest * 2 * country.skeleton.widest_radius,
-            .max_gap = names.max_tracking,
-            .span_weight = names.span_weight,
-            .max_turn = std.math.degreesToRadians(names.max_turn),
-            .max_turn_per_cluster = std.math.degreesToRadians(names.max_turn_per_cluster),
-            .max_tilt = std.math.degreesToRadians(names.max_tilt),
-            .east = country.plane.eastAt(.{ 0, 0 }) orelse 0,
-        };
-        const placement = placeName(country, names, want);
-        if (names.show_fit) try emitFit(gpa, out, country, placement, font, colors);
+        var block: Block = .{};
+        const set = setName(country, names, font, &block) orelse continue;
+        if (names.show_fit) try emitFit(gpa, out, country, set.placement, font, colors);
         const patch: f64 = if (names.drape) largest_draped_patch else largest_flat_patch;
         const fills = colors.country_fills;
         const halo: [4]u8 = if (fills.len > 0) fills[country.color % fills.len] else .{ 255, 255, 255, 255 };
-        if (placement) |found| try emitText(gpa, out, country.plane, found, lettering, want, patch, colors.text, halo);
+        if (set.placement) |found| try emitText(gpa, out, country.plane, found, &block, set.want, patch, colors.text, halo);
     }
 }
 
-/// Sets out the name a country is labelled with: its endonym if those are
-/// asked for and the font can write it, and otherwise its English name.
-/// `line` is left empty if the font can write neither.
-fn writeName(country: Country, names: Names, font: Font, line: *Line) void {
-    if (names.endonyms and writeEndonym(country, names.capitals, font, line)) return;
+/// A name fitted to its country.
+pub const SetName = struct {
+    want: Want,
+    /// Null if the name fits nowhere.
+    placement: ?Placement,
+};
+
+/// Sets a country's name in `block` and fits it to the country, in the
+/// number of lines that scores best. Every number up to `names.max_lines`
+/// is tried, with the breaks that leave the widest line narrowest
+/// (`line_breaks.balance`); each line after the first divides the score by
+/// `1 + names.line_break_penalty`. Null if the font cannot write the name.
+pub fn setName(country: Country, names: Names, font: Font, block: *Block) ?SetName {
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
-    if (!font.write(codepoints_zig.spell(&buffer, country.name, names.capitals), line)) line.* = .{};
+    block.count = 1;
+    const text = writeName(country, names, font, &buffer, &block.lines[0]);
+    block.measure(names.line_gap);
+    if (block.width() <= 0) return null;
+    var best: SetName = .{ .want = wantOf(block, country, names), .placement = null };
+    best.placement = placeName(country, names, best.want);
+    var best_score: f64 = if (best.placement) |found| found.score else 0;
+
+    var piece_buffer: [line_breaks.most_pieces]line_breaks.Piece = undefined;
+    const pieces = line_breaks.pieces(text, &piece_buffer);
+    const allowed: usize = @intFromFloat(std.math.clamp(@round(names.max_lines), 1, most_lines));
+    const most = @min(pieces.len, allowed);
+    if (most < 2) return best;
+
+    // Each piece's width, to balance the lines by. Kerning across a break
+    // opportunity is not in these; the lines themselves are shaped whole.
+    var widths: [line_breaks.most_pieces]f64 = undefined;
+    var spaces: [line_breaks.most_pieces]f64 = undefined;
+    var scratch: Line = .{};
+    const space: f64 = if (font.write(&[_]Codepoint{' '}, &scratch)) scratch.length else 0;
+    for (pieces, 0..) |piece, i| {
+        if (!font.write(text[piece.first..piece.last], &scratch)) return best;
+        widths[i] = scratch.length;
+        spaces[i] = if (i + 1 < pieces.len and pieces[i + 1].first > piece.last) space else 0;
+    }
+
+    var trial: Block = .{};
+    for (2..most + 1) |lines| {
+        var ends_buffer: [most_lines]usize = undefined;
+        const ends = line_breaks.balance(widths[0..pieces.len], spaces[0..pieces.len], lines, &ends_buffer);
+        trial.count = lines;
+        var first_piece: usize = 0;
+        var written = true;
+        for (ends, 0..) |end, line| {
+            written = written and font.write(text[pieces[first_piece].first..pieces[end - 1].last], &trial.lines[line]);
+            first_piece = end;
+        }
+        if (!written) continue;
+        trial.measure(names.line_gap);
+        const want = wantOf(&trial, country, names);
+        const placement = placeBlock(country, names, want) orelse continue;
+        const score = placement.score / std.math.pow(f64, 1 + @max(names.line_break_penalty, 0), @floatFromInt(lines - 1));
+        if (score <= best_score) continue;
+        best_score = score;
+        best = .{ .want = want, .placement = placement };
+        block.* = trial;
+    }
+    return best;
+}
+
+/// What a block of text asks of its place in a country.
+fn wantOf(block: *const Block, country: Country, names: Names) Want {
+    var clusters: u16 = 0;
+    var lengths: f64 = 0;
+    for (block.slice(), 0..) |*line, i| {
+        clusters = @max(clusters, line.clusters);
+        lengths += block.natural_length[i];
+    }
+    return .{
+        .natural_length = block.width(),
+        .block_height = block.height(),
+        .lines_to_widest = lengths / block.width(),
+        // A column of lines on its side is hard to read.
+        .max_tilt = std.math.degreesToRadians(if (block.count > 1) @min(names.max_tilt, names.max_block_tilt) else names.max_tilt),
+        .gaps = @floatFromInt(block.lines[block.widest].gaps),
+        .clusters = @floatFromInt(clusters),
+        .margin = names.margin,
+        .tallest = names.tallest * 2 * country.skeleton.widest_radius,
+        .max_gap = names.max_tracking,
+        .span_weight = names.span_weight,
+        .max_turn = std.math.degreesToRadians(names.max_turn),
+        .max_turn_per_cluster = std.math.degreesToRadians(names.max_turn_per_cluster),
+        .east = country.plane.eastAt(.{ 0, 0 }) orelse 0,
+    };
+}
+
+/// Sets out on one line the name a country is labelled with: its endonym
+/// if those are asked for and the font can write it, and otherwise its
+/// English name. Returns the name's code points, which are in `buffer`.
+/// They and `line` are empty if the font can write neither.
+fn writeName(country: Country, names: Names, font: Font, buffer: *[codepoints_zig.longest]Codepoint, line: *Line) []const Codepoint {
+    if (names.endonyms) {
+        const endonym = endonymText(country, names.capitals, buffer);
+        if (endonym.len > 0 and font.write(endonym, line)) return endonym;
+    }
+    const english = codepoints_zig.spell(buffer, country.name, names.capitals);
+    if (font.write(english, line)) return english;
+    line.* = .{};
+    return english[0..0];
 }
 
 /// Sets out a country's endonym. False if it has none or the font cannot
 /// write all of it.
 pub fn writeEndonym(country: Country, capitals: bool, font: Font, line: *Line) bool {
-    if (country.endonym.len == 0) return false;
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
+    const endonym = endonymText(country, capitals, &buffer);
+    return endonym.len > 0 and font.write(endonym, line);
+}
+
+/// A country's endonym as code points: empty if it has none.
+fn endonymText(country: Country, capitals: bool, buffer: *[codepoints_zig.longest]Codepoint) []const Codepoint {
+    if (country.endonym.len == 0) return buffer[0..0];
     const ready_made = capitals and country.endonym_capitals.len > 0;
-    const endonym = if (ready_made)
-        codepoints_zig.spell(&buffer, country.endonym_capitals, false)
+    return if (ready_made)
+        codepoints_zig.spell(buffer, country.endonym_capitals, false)
     else
-        codepoints_zig.spell(&buffer, country.endonym, capitals);
-    return font.write(endonym, line);
+        codepoints_zig.spell(buffer, country.endonym, capitals);
 }
 
 /// What makes one place for a name better than another.
 pub const Want = struct {
-    /// The name's length at normal letter spacing, in capital letter heights.
+    /// The length of the name's widest line with no tracking, in cap heights.
     natural_length: f64,
-    /// How many gaps there are between its letters: the places where it
-    /// may be pulled apart (`Line.gaps`).
+    /// The height of the name's lines together, from the last baseline to
+    /// the first cap line, in cap heights: 1 for a name on one line.
+    block_height: f64 = 1,
+    /// The lengths of all the name's lines together, as a multiple of the
+    /// widest line's: 1 for a name on one line.
+    lines_to_widest: f64 = 1,
+    /// How many gaps there are between that line's clusters: the places
+    /// where tracking may be added (`Line.gaps`).
     gaps: f64 = 0,
-    /// How many letters it has, where that is not one more than the gaps:
-    /// a name in joined letters has no gaps, but bends like any other.
-    letters: f64 = 0,
+    /// How many grapheme clusters the name's longest line has, where that
+    /// is not one more than the gaps: a name in a joined script has no
+    /// gaps, but bends like any other.
+    clusters: f64 = 0,
     /// The share of the bounds' height left empty round the name (the same
     /// distance is left at each end).
     margin: f64,
-    /// The tallest the letters may be.
+    /// The greatest cap height.
     tallest: f64,
-    /// The widest gap that may be opened between two letters to make the
-    /// name span more of its country, in capital letter heights.
+    /// The most tracking: the widest gap that may be opened between two
+    /// clusters to make the name span more of its country, in cap heights.
     max_gap: f64 = 0,
     /// How much a long name counts for against a tall one: 0 goes for the
-    /// tallest letters wherever they fit, 1 for the longest span however
-    /// small that makes them.
+    /// greatest cap height wherever it fits, 1 for the longest span
+    /// however small that makes the name.
     span_weight: f64 = 0.5,
     /// The most the baseline may change direction from one end of the
     /// name to the other, in radians: this much altogether, and this much
-    /// from each letter to the next. A long name can follow a bend that
-    /// would pull the few letters of a short one apart.
+    /// from each cluster to the next. A long name can follow a bend that
+    /// would pull the few glyphs of a short one apart.
     max_turn: f64 = std.math.pi,
     max_turn_per_cluster: f64 = std.math.pi,
     /// The steepest the name may be tilted away from level, in radians,
@@ -428,7 +608,7 @@ pub const Want = struct {
 
     /// The most the baseline may turn under this name.
     fn mostTurn(want: Want) f64 {
-        return @min(want.max_turn, want.max_turn_per_cluster * @max(@max(want.gaps, want.letters - 1), 1));
+        return @min(want.max_turn, want.max_turn_per_cluster * @max(@max(want.gaps, want.clusters - 1), 1));
     }
 
     /// Whether a name written in this direction is within `max_tilt`.
@@ -447,33 +627,36 @@ pub const Want = struct {
         return std.math.atan(@tan(angle - want.east));
     }
 
-    /// The height of the capital letters of the name written as large as
-    /// bounds of this size allow.
-    pub fn letterHeight(want: Want, length: f64, height: f64) f64 {
-        const fits_length = length / (want.natural_length * (1 - want.margin) + want.margin);
-        return @min(@min(height, fits_length) * (1 - want.margin), want.tallest);
+    /// The cap height of the name written as large as bounds of this size
+    /// allow.
+    pub fn capHeight(want: Want, length: f64, height: f64) f64 {
+        const fits_length = length / (want.natural_length * (1 - want.margin) + want.block_height * want.margin);
+        const fits_height = height / want.block_height;
+        return @min(@min(fits_height, fits_length) * (1 - want.margin), want.tallest);
     }
 
-    /// How long the name is, written in bounds this long with letters this
-    /// tall: spread out to span the bounds, but no further than `max_gap`
-    /// allows.
-    pub fn span(want: Want, length: f64, letters: f64) f64 {
-        const natural = letters * want.natural_length;
-        const ends = letters * want.margin / (1 - want.margin);
-        return std.math.clamp(length - ends, natural, natural + letters * want.max_gap * want.gaps);
+    /// How long the name is, written in bounds this long at this cap
+    /// height: tracked out to span the bounds, but no further than
+    /// `max_gap` allows.
+    pub fn span(want: Want, length: f64, cap_height: f64) f64 {
+        const natural = cap_height * want.natural_length;
+        const ends = cap_height * want.block_height * want.margin / (1 - want.margin);
+        return std.math.clamp(length - ends, natural, natural + cap_height * want.max_gap * want.gaps);
     }
 
     /// How good bounds of this size are (more is better), or null if no
-    /// name fits in them at all. A name is better the taller its letters
-    /// are and the more of its country it spans; `span_weight` sets how
-    /// much each counts.
+    /// name fits in them at all. A name is better the greater its cap
+    /// height and the more of its country it spans; `span_weight` sets how
+    /// much each counts. What a name of several lines spans is its lines'
+    /// lengths together, so at an even weight the score is the square root
+    /// of the area of text, however many lines that is set in.
     pub fn score(want: Want, length: f64, height: f64) ?f64 {
         if (height <= 0) return null;
-        const letters = want.letterHeight(length, height);
-        if (letters <= 0) return null;
-        // letters ^ (1 - weight) x span ^ weight, with one power to work out.
+        const cap_height = want.capHeight(length, height);
+        if (cap_height <= 0) return null;
+        // cap_height ^ (1 - weight) x span ^ weight, with one power to work out.
         const weight = std.math.clamp(want.span_weight, 0, 1);
-        return letters * std.math.pow(f64, want.span(length, letters) / letters, weight);
+        return cap_height * std.math.pow(f64, want.span(length, cap_height) * want.lines_to_widest / cap_height, weight);
     }
 };
 
@@ -658,6 +841,20 @@ pub fn placeName(country: Country, names: Names, want: Want) ?Placement {
     const direction = want.nearestAllowed(std.math.atan2(to[1] - from[1], to[0] - from[0]));
     const line = straightBaseline(country, names, direction) orelse return null;
     return bestRun(&line, want);
+}
+
+/// Fits a name of several lines to its country: as `placeName` does, or
+/// along a level line through the country's widest place, whichever scores
+/// better. A block is nearer square than a line of text, and the widest
+/// place often has room for it where the spine does not (a country that is
+/// long on the diagonal, or one whose spine is steeper than
+/// `Names.max_block_tilt`).
+pub fn placeBlock(country: Country, names: Names, want: Want) ?Placement {
+    const along_spine = placeName(country, names, want);
+    const level_line = straightBaseline(country, names, want.east) orelse return along_spine;
+    const level = bestRun(&level_line, want) orelse return along_spine;
+    const spine = along_spine orelse return level;
+    return if (level.score > spine.score) level else spine;
 }
 
 // ---------------------------------------------------------------------------
@@ -910,71 +1107,85 @@ pub fn bestRun(baseline: *const Baseline, want: Want) ?Placement {
     return .{ .baseline = baseline.*, .first = found.first, .last = found.last, .above = found.above, .below = found.below, .score = best_score };
 }
 
-/// A name ready to be written: its glyphs and how they are measured.
-const Lettering = struct {
-    line: *const Line,
-    /// The text's length at normal letter spacing, in letter heights.
-    natural_length: f64 = 0,
-    /// Chinese, Japanese and Korean: characters that fill a square, with no
-    /// capitals among them. The letter height of such a name is the height
-    /// of its tallest character, and `scale` and `foot` take a glyph's
-    /// lengths (which are in the font's capital letter heights, from the
-    /// line the font writes on) to that.
-    square: bool = false,
-    scale: f64 = 1,
-    foot: f64 = 0,
-
-    fn of(line: *const Line) Lettering {
-        var lettering: Lettering = .{ .line = line };
-        if (line.count == 0) return lettering;
-        lettering.square = line.glyphs[0].square;
-        if (lettering.square) {
-            var foot = std.math.inf(f64);
-            var head = -std.math.inf(f64);
-            for (line.slice()) |set| {
-                const glyph = set.picture;
-                if (glyph.x1 <= glyph.x0) continue; // a space
-                foot = @min(foot, set.y + glyph.y0 + glyph.margin);
-                head = @max(head, set.y + glyph.y1 - glyph.margin);
-            }
-            if (head > foot) {
-                lettering.scale = 1 / (head - foot);
-                lettering.foot = foot;
-            }
-        }
-        lettering.natural_length = line.length * lettering.scale;
-        return lettering;
-    }
-};
-
-/// Writes a name in its text bounds. The name is set out flat, as a
-/// rectangle of text with its letters spread to span the bounds
-/// (`Want.span`), and the rectangle is then bent along the baseline
-/// (`Placement.bend`), so the letters lean and widen with the bend instead
-/// of standing stiffly on it, and joined letters stay joined.
-fn emitText(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, placement: Placement, lettering: Lettering, want: Want, largest_patch: f64, color: [4]u8, halo: [4]u8) !void {
-    const line = lettering.line;
-    const height = want.letterHeight(placement.length(), placement.height());
+/// Writes a name in its text bounds. Each line is set out flat, as a
+/// rectangle of text tracked out to span the bounds (`Want.span`), and the
+/// rectangles are then bent along the baseline (`Placement.bend`), so the
+/// glyphs lean and widen with the bend instead of standing stiffly on it,
+/// and joined glyphs stay joined.
+fn emitText(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, placement: Placement, block: *const Block, want: Want, largest_patch: f64, color: [4]u8, halo: [4]u8) !void {
+    const height = want.capHeight(placement.length(), placement.height());
     if (height <= 0) return;
     // One of the glyphs' units, on the map.
-    const unit = height * lettering.scale;
+    const unit = height * block.scale;
 
-    // The letters are spread out to span the bounds, as far as they may be.
-    const length = want.span(placement.length(), height);
-    const gap = if (want.gaps > 0) (length - want.natural_length * height) / want.gaps else 0;
+    // The widest line is tracked out to span the bounds, as far as it may
+    // be, and the other lines are given the same tracking.
+    const span = want.span(placement.length(), height);
+    var gap = want.max_gap * height;
+    var tracked = false;
+    for (block.slice(), 0..) |*line, i| {
+        if (line.gaps == 0) continue;
+        gap = @min(gap, (span - block.natural_length[i] * height) / @as(f64, @floatFromInt(line.gaps)));
+        tracked = true;
+    }
+    gap = if (tracked) @max(gap, 0) else 0;
 
     // Chinese, Japanese and Korean are written in a row or in a column.
     // Along a baseline steeper than 45 degrees the name is a column, read
     // from the top, so that no character lies on its side.
     const middle = placement.baseline.at(placement.start() + placement.length() / 2);
     const climb = std.math.atan2(middle.tangent[1], middle.tangent[0]) - (plane.eastAt(middle.point) orelse 0);
-    const column = lettering.square and @abs(@sin(climb)) > @sin(std.math.degreesToRadians(45.0));
+    // Lines of a block are then columns side by side, the first at the right.
+    const column = block.square and @abs(@sin(climb)) > @sin(std.math.degreesToRadians(45.0));
     // A baseline runs from west to east, so the top of one that climbs is its end.
     const top_is_the_end = column and @sin(climb) > 0;
+
+    for (block.slice(), 0..) |*line, line_index| {
+        const length = block.natural_length[line_index] * height + gap * @as(f64, @floatFromInt(line.gaps));
+        const start = placement.start() + (placement.length() - length) / 2;
+        // How far the line's baseline is above the middle of the block.
+        const lift = (block.baselineOf(line_index) - block.height() / 2) * height;
+        try emitLineOfText(gpa, out, plane, &placement, line, .{
+            .unit = unit,
+            .height = height,
+            .foot = block.foot,
+            .gap = gap,
+            .start = start,
+            .length = length,
+            .lift = lift,
+            .column = column,
+            .top_is_the_end = top_is_the_end,
+        }, largest_patch, color, halo);
+    }
+}
+
+/// How one line of a block is written; see `emitText`.
+const LineSetting = struct {
+    /// One of the glyphs' units, and the cap height, on the map.
+    unit: f64,
+    height: f64,
+    foot: f64,
+    /// The tracking: what is added at each of the line's gaps.
+    gap: f64,
+    /// Where along the baseline the line starts, and how long it is.
+    start: f64,
+    length: f64,
+    /// How far the line's baseline is above the middle of the block.
+    lift: f64,
+    column: bool,
+    top_is_the_end: bool,
+};
+
+fn emitLineOfText(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, placement: *const Placement, line: *const Line, setting: LineSetting, largest_patch: f64, color: [4]u8, halo: [4]u8) !void {
+    const unit = setting.unit;
+    const height = setting.height;
+    const gap = setting.gap;
+    const start = setting.start;
+    const length = setting.length;
+    const column = setting.column;
+    const top_is_the_end = setting.top_is_the_end;
     // Which way a column's characters face: their heads toward the top.
     const facing: f64 = if (top_is_the_end) -1 else 1;
-
-    const start = placement.start() + (placement.length() - length) / 2;
     for (line.slice()) |set| {
         const glyph = set.picture;
         if (glyph.x1 <= glyph.x0) continue; // a space
@@ -1017,12 +1228,10 @@ fn emitText(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, placement
                     // Each character is centred in its square of the column.
                     placement.bend(
                         pen + advance / 2 - facing * (y - (glyph.y0 + glyph.y1) / 2) * unit,
-                        facing * (x - set.advance / 2) * unit,
+                        facing * (setting.lift + height / 2 + (x - set.advance / 2) * unit),
                     )
                 else
-                    // The letters' feet are half a letter height below the
-                    // middle of the bounds.
-                    placement.bend(pen + x * unit, (set.y + y - lettering.foot) * unit - height / 2);
+                    placement.bend(pen + x * unit, setting.lift + (set.y + y - setting.foot) * unit);
             }
             try emitPatch(gpa, out, plane, on_plane, uvs, @floatCast(height), color, halo, largest_patch);
         }
@@ -1198,19 +1407,25 @@ test "east on a flat map follows the parallels" {
     try testing.expect(plane.eastAt(plane.flatten(.{ 0, 1, 0 })) == null);
 }
 
-test "letters are as large as their bounds allow" {
+test "the cap height is as great as the bounds allow" {
     const want: Want = .{ .natural_length = 4, .margin = 0.25, .tallest = 1 };
-    // Long bounds: the letters fill the height, less the margin.
-    try testing.expectApproxEqAbs(@as(f64, 0.75), want.letterHeight(100, 1), 1e-12);
+    // Long bounds: the cap height is the bounds' height, less the margin.
+    try testing.expectApproxEqAbs(@as(f64, 0.75), want.capHeight(100, 1), 1e-12);
     // Short bounds: the name's length (4 x 0.75 = 3) plus the end margins
     // (0.25) has to fit.
-    try testing.expectApproxEqAbs(@as(f64, 0.75), want.letterHeight(3.25, 2), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.75), want.capHeight(3.25, 2), 1e-12);
     // And never taller than the limit.
-    try testing.expectApproxEqAbs(@as(f64, 1), want.letterHeight(100, 8), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 1), want.capHeight(100, 8), 1e-12);
+
+    // A block of lines 2.5 cap heights tall has to fit the height whole,
+    // and its end margins are as wide as those above and below it.
+    const block: Want = .{ .natural_length = 4, .block_height = 2.5, .margin = 0.25, .tallest = 10 };
+    try testing.expectApproxEqAbs(@as(f64, 0.3), block.capHeight(100, 1), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 0.3), block.capHeight(0.3 * 4 + 0.25, 100), 1e-12);
 }
 
-test "letters are spread out to span their bounds, up to a limit" {
-    // Five letters, so four gaps, each of which may open by one letter height.
+test "a name is tracked out to span its bounds, up to a limit" {
+    // Five clusters, so four gaps, each of which may open by one cap height.
     var want: Want = .{ .natural_length = 4, .gaps = 4, .margin = 0, .tallest = 1, .max_gap = 1 };
     try testing.expectApproxEqAbs(@as(f64, 4), want.span(4, 1), 1e-12);
     try testing.expectApproxEqAbs(@as(f64, 6), want.span(6, 1), 1e-12);
@@ -1236,7 +1451,7 @@ test "a rectangular country gets a name along its middle that fills it" {
     try testing.expect(placement.height() > 1.8);
     try testing.expect(placement.height() < 2.01);
     try testing.expectApproxEqAbs(@as(f64, 0), placement.baseline.points[samples / 2][1], 0.01);
-    try testing.expect(want.letterHeight(placement.length(), placement.height()) > 1.8);
+    try testing.expect(want.capHeight(placement.length(), placement.height()) > 1.8);
 
     // Allowed to overlap the border, the bounds are taller by that much
     // on each side (the widest radius here is 1).
@@ -1424,10 +1639,10 @@ test "a large glyph is split up so that it stays on the globe" {
     try testing.expectEqual(@as(usize, 6), out.items.len);
 }
 
-/// A stand-in for a font, which can write the letters it is given and no
-/// others, one glyph a letter. It leaves each letter in its glyph's `x`.
+/// A stand-in for a font, which has the code points it is given and no
+/// others, one glyph each. It leaves each code point in its glyph's `x`.
 const TestFont = struct {
-    letters: []const Codepoint,
+    codepoints: []const Codepoint,
 
     fn font(test_font: *TestFont) Font {
         return .{ .context = test_font, .writeFn = write };
@@ -1436,47 +1651,134 @@ const TestFont = struct {
     fn write(context: *anyopaque, text: []const Codepoint, line: *Line) bool {
         const test_font: *const TestFont = @ptrCast(@alignCast(context));
         line.* = .{};
-        for (text) |letter| {
-            if (std.mem.indexOfScalar(Codepoint, test_font.letters, letter) == null) return false;
-            line.glyphs[line.count] = .{ .x = @floatFromInt(letter), .advance = 1 };
+        for (text) |codepoint| {
+            if (std.mem.indexOfScalar(Codepoint, test_font.codepoints, codepoint) == null) return false;
+            line.glyphs[line.count] = .{ .x = @floatFromInt(codepoint), .advance = 1 };
             line.count += 1;
         }
+        // Every code point is one cap height wide and a cluster of its own.
+        line.length = @floatFromInt(line.count);
+        line.clusters = @intCast(line.count);
+        line.gaps = @intCast(line.count -| 1);
         return true;
     }
 
     fn expectWritten(expected: []const Codepoint, line: *const Line) !void {
         try testing.expectEqual(expected.len, line.count);
-        for (expected, line.slice()) |letter, glyph| try testing.expectEqual(@as(f32, @floatFromInt(letter)), glyph.x);
+        for (expected, line.slice()) |codepoint, glyph| try testing.expectEqual(@as(f32, @floatFromInt(codepoint)), glyph.x);
     }
 };
 
 test "a country is given its endonym only if the font can write all of it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    var test_font: TestFont = .{ .letters = &.{ 'J', 'A', 'P', 'N', 0xDC } };
+    var test_font: TestFont = .{ .codepoints = &.{ 'J', 'A', 'P', 'N', 0xDC } };
 
     var country = try testCountry(arena_state.allocator(), &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } });
     country.name = "Japan";
     country.endonym = "日本";
     var line: Line = .{};
-    writeName(country, .{ .endonyms = true }, test_font.font(), &line);
+    var buffer: [codepoints_zig.longest]Codepoint = undefined;
+    try testing.expectEqualSlices(Codepoint, &.{ 'J', 'A', 'P', 'A', 'N' }, writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line));
     try TestFont.expectWritten(&.{ 'J', 'A', 'P', 'A', 'N' }, &line);
 
-    test_font.letters = &.{ 'J', 'A', 'P', 'N', 0xDC, '日', '本' };
-    writeName(country, .{ .endonyms = true }, test_font.font(), &line);
+    test_font.codepoints = &.{ 'J', 'A', 'P', 'N', 0xDC, '日', '本' };
+    try testing.expectEqualSlices(Codepoint, &.{ '日', '本' }, writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line));
     try TestFont.expectWritten(&.{ '日', '本' }, &line);
-    writeName(country, .{ .endonyms = false }, test_font.font(), &line);
+    _ = writeName(country, .{ .endonyms = false }, test_font.font(), &buffer, &line);
     try TestFont.expectWritten(&.{ 'J', 'A', 'P', 'A', 'N' }, &line);
 
     // Capitals that are given ready-made are used as they are.
     country.endonym = "N\u{fc}";
     country.endonym_capitals = "NAP\u{dc}";
-    writeName(country, .{ .endonyms = true }, test_font.font(), &line);
+    _ = writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line);
     try TestFont.expectWritten(&.{ 'N', 'A', 'P', 0xDC }, &line);
 
     // A name the font can write in neither language is left out.
     country.name = "Xyz";
     country.endonym = "";
-    writeName(country, .{ .endonyms = true }, test_font.font(), &line);
+    try testing.expectEqual(@as(usize, 0), writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line).len);
     try testing.expectEqual(@as(usize, 0), line.count);
+}
+
+test "a long name in a compact country is set in lines, and a short one is not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var test_font: TestFont = .{ .codepoints = &.{ 'A', 'B', 'C', ' ' } };
+    const names: Names = .{ .overlap = 0, .margin = 0, .line_gap = 0.5, .line_break_penalty = 0.1 };
+    var block: Block = .{};
+
+    // 6 by 4: 17 code points on one line, or two lines of 8, a pitch of
+    // 1.5 apart, with twice the cap height.
+    var country = try testCountry(arena_state.allocator(), &.{ .{ -3, -2 }, .{ 3, -2 }, .{ 3, 2 }, .{ -3, 2 } });
+    country.name = "AAAAAAAA BBBBBBBB";
+    const stacked = setName(country, names, test_font.font(), &block).?;
+    try testing.expectEqual(@as(usize, 2), block.count);
+    try testing.expectEqual(@as(usize, 8), block.lines[0].count);
+    try testing.expectEqual(@as(f32, 'A'), block.lines[0].glyphs[0].x);
+    try testing.expectEqual(@as(f32, 'B'), block.lines[1].glyphs[0].x);
+    try testing.expectApproxEqAbs(@as(f64, 2.5), block.height(), 1e-12);
+    const placement = stacked.placement.?;
+    const stacked_height = stacked.want.capHeight(placement.length(), placement.height());
+
+    // No more lines than are allowed.
+    var one_line = names;
+    one_line.max_lines = 1;
+    const single = setName(country, one_line, test_font.font(), &block).?;
+    try testing.expectEqual(@as(usize, 1), block.count);
+    try testing.expect(stacked_height > 1.5 * single.want.capHeight(single.placement.?.length(), single.placement.?.height()));
+
+    // Three words go in three lines where that is what fits best.
+    country.name = "AAAAAAAA BBBBBBBB CCCCCCCC";
+    _ = setName(country, names, test_font.font(), &block).?;
+    try testing.expectEqual(@as(usize, 3), block.count);
+
+    // 10 by 2: "AA BB" already fills it on one line.
+    country = try testCountry(arena_state.allocator(), &.{ .{ -5, -1 }, .{ 5, -1 }, .{ 5, 1 }, .{ -5, 1 } });
+    country.name = "AA BB";
+    _ = setName(country, names, test_font.font(), &block).?;
+    try testing.expectEqual(@as(usize, 1), block.count);
+}
+
+test "the lines of a block are written one above the other, the first on top" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var out: std.ArrayList(Vertex) = .empty;
+    defer out.deinit(testing.allocator);
+    // The test font's glyphs have no pictures; give each a square one.
+    const Pictured = struct {
+        fn write(context: *anyopaque, text: []const Codepoint, line: *Line) bool {
+            if (!TestFont.write(context, text, line)) return false;
+            for (line.glyphs[0..line.count], 0..) |*glyph, i| {
+                glyph.picture = .{ .x1 = 1, .y1 = 1 };
+                glyph.x = @floatFromInt(i);
+                glyph.gaps_before = @intCast(i);
+                if (text[i] == ' ') glyph.picture = .{};
+            }
+            return true;
+        }
+    };
+    var test_font: TestFont = .{ .codepoints = &.{ 'A', 'B', ' ' } };
+    const font: Font = .{ .context = &test_font, .writeFn = Pictured.write };
+
+    // 6 by 4 hundredths of a radian, on the equator.
+    var country = try testCountry(arena_state.allocator(), &.{ .{ -0.03, -0.02 }, .{ 0.03, -0.02 }, .{ 0.03, 0.02 }, .{ -0.03, 0.02 } });
+    country.name = "AAAAAAAA BBBBBBBB";
+    const names: Names = .{ .overlap = 0, .margin = 0, .line_gap = 0.5, .max_tracking = 0 };
+    var block: Block = .{};
+    const set = setName(country, names, font, &block).?;
+    const cap_height = set.want.capHeight(set.placement.?.length(), set.placement.?.height());
+    try build(testing.allocator, &out, &.{country}, font, names, .{ .text = @splat(255), .medial_axis = @splat(0), .baseline = @splat(0), .bounds = @splat(0) });
+
+    // Sixteen glyphs, six vertices each. The first eight (the A's) lie
+    // north of the last eight, and both lines are centred on the country.
+    try testing.expectEqual(@as(usize, 16 * 6), out.items.len);
+    var middle: [2]Vec3 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    for (out.items, 0..) |vertex, i| middle[i / (8 * 6)] += Vec3{ vertex.position[0], vertex.position[1], vertex.position[2] };
+    const upper = math.normalize(middle[0]);
+    const lower = math.normalize(middle[1]);
+    // The lines are a pitch of 1.5 cap heights apart.
+    try testing.expectApproxEqAbs(cap_height * 1.5, std.math.degreesToRadians(latitudeOf(upper) - latitudeOf(lower)), 1e-5);
+    try testing.expectApproxEqAbs(@as(f64, 0), std.math.degreesToRadians(latitudeOf(upper) + latitudeOf(lower)), 1e-5);
+    try testing.expectApproxEqAbs(longitudeOf(upper), longitudeOf(lower), 0.01);
 }

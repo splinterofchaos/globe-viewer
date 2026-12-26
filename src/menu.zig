@@ -273,6 +273,10 @@ fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font)
     column.slider("Maximum cap height", &names.tallest, .{ .min = 0.05, .max = 1 });
     column.slider("Weight of span against cap height", &names.span_weight, .{});
     column.slider("Maximum tracking (of cap height)", &names.max_tracking, .{ .max = 4 });
+    column.slider("Maximum lines", &names.max_lines, .{ .min = 1, .max = 4, .unit = .count });
+    column.slider("Line break penalty", &names.line_break_penalty, .{});
+    column.slider("Line gap (of cap height)", &names.line_gap, .{ .max = 1.5 });
+    column.slider("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
     column.divider();
