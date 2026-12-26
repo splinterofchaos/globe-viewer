@@ -113,6 +113,14 @@ Compiled into the app:
   and rasterisation, PNG decoding. stb_truetype has one local addition,
   marked in the file: cubic Bézier outlines are converted to quadratics so
   that its distance-field generator accepts OpenType/CFF fonts.
+- utf8proc 2.12.0 (<https://github.com/JuliaStrings/utf8proc>), by Jan
+  Behrens and the Public Software Group, now maintained by the Julia
+  language's developers, MIT licence: Unicode character properties. Its tables are derived from the Unicode Character Database
+  18.0.0 by Unicode, Inc. (<https://www.unicode.org/ucd/>), under the
+  Unicode data licence. They give the capitals of names set in uppercase,
+  the case folding and decomposition by which a search ignores capitals
+  and diacritics, and the grapheme cluster boundaries the search box's
+  caret moves by.
 - The mingw-w64 runtime (<https://www.mingw-w64.org>), Zope Public License
   2.1, and LLVM's libc++, libc++abi and libunwind
   (<https://libcxx.llvm.org>), Apache 2.0 with LLVM exceptions: the C and
@@ -228,16 +236,11 @@ with an input method editor goes through the
 Win32 Input Method Manager
 (<https://learn.microsoft.com/en-us/windows/win32/intl/input-method-manager>).
 
-The search box moves its caret by a code point together with the combining
-marks that follow it. Which code points those are comes from the
-Grapheme_Cluster_Break property (values Extend and ZWJ) for a few scripts;
-it is not the full grapheme cluster segmentation of the annex.
+The search box moves its caret by extended grapheme clusters, which
+utf8proc finds by the rules of the annex.
 
 - Hadley, J. (ed.) (2026). *Unicode Standard Annex 29: Unicode Text
   Segmentation*, revision 49. <https://www.unicode.org/reports/tr29/>
-- Unicode, Inc. (2026). *GraphemeBreakProperty-18.0.0.txt*, Unicode
-  Character Database.
-  <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakProperty.txt>
 
 ## Additional sources
 
@@ -265,6 +268,7 @@ below, from these files:
 - mingw-w64 runtime: `licences/mingw-w64.txt`
 - sokol and sokol-zig: `licences/sokol.txt`, `licences/sokol-zig.txt`
 - stb: `licences/stb.txt`
+- utf8proc and its Unicode data: `licences/utf8proc.md`
 - Noto fonts: `assets/fonts/OFL.txt`
 
 CDT's licence (MPL 2.0) covers its source and stays with it in

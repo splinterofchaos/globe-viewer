@@ -3,15 +3,21 @@
 //! search_box.zig maps the mouse and the keys onto this.
 //!
 //! Offsets are byte offsets into the buffer and always lie on a cluster
-//! boundary. A cluster here is a code point with the combining marks that
-//! follow it, for the marks listed in `isExtend`; it is not the extended
-//! grapheme cluster of UAX #29, which needs the Unicode property tables.
-//! Scripts whose marks are not listed step one code point at a time, which
-//! is also how the menu's font draws them (text.zig does no shaping).
+//! boundary. A cluster is the extended grapheme cluster of UAX #29, found
+//! by utf8proc (unicode.zig): a base with its combining marks, a Hangul
+//! syllable in jamo, an Indic conjunct, a pair of regional indicators, an
+//! emoji ZWJ sequence. The menu's font draws the code points of a cluster
+//! side by side all the same (text.zig does no shaping).
 //!
-//! Words, for Ctrl+arrow and double click, are runs of one `Class`.
+//! Words, for Ctrl+arrow and double click, are runs of one `Class`, which
+//! is a coarsening of General_Category. That is not the word segmentation
+//! of UAX #29, which utf8proc does not have.
+//!
+//! Reference: Hadley, J. (ed.) (2026). Unicode Standard Annex 29: Unicode
+//! Text Segmentation, revision 49. https://www.unicode.org/reports/tr29/
 
 const std = @import("std");
+const unicode = @import("unicode.zig");
 
 pub const Range = struct {
     start: usize,
@@ -79,10 +85,23 @@ pub fn TextField(comptime capacity: usize) type {
             return std.unicode.utf8Decode(field.bytes[offset..][0..count]) catch 0xFFFD;
         }
 
+        /// Whether a cluster starts at `offset`. The cluster rules look
+        /// back further than one code point (see `unicode.ClusterBreaks`),
+        /// so the text is walked from its start; it is one short line.
         fn isBoundary(field: *const Field, offset: usize) bool {
             if (offset == 0 or offset >= field.length) return true;
             if (field.bytes[offset] & 0xC0 == 0x80) return false;
-            return !isExtend(field.codepointAt(offset));
+            var breaks: unicode.ClusterBreaks = .{};
+            var at: usize = 0;
+            var before = field.codepointAt(0);
+            while (true) {
+                at += std.unicode.utf8ByteSequenceLength(field.bytes[at]) catch 1;
+                at = @min(at, offset);
+                const after = field.codepointAt(at);
+                const ends_cluster = breaks.between(before, after);
+                if (at >= offset) return ends_cluster;
+                before = after;
+            }
         }
 
         /// The boundary after `offset`, or the end.
@@ -299,30 +318,15 @@ pub fn TextField(comptime capacity: usize) type {
     };
 }
 
-/// Whether the code point stays with the one before it: combining marks of
-/// Latin, Greek, Cyrillic, Hebrew, Arabic, Thai and Lao, the variation
-/// selectors, and the zero-width joiner and non-joiner.
-pub fn isExtend(codepoint: u21) bool {
-    return switch (codepoint) {
-        0x0300...0x036F => true, // Combining Diacritical Marks
-        0x0483...0x0489 => true, // Cyrillic
-        0x0591...0x05BD, 0x05BF, 0x05C1, 0x05C2, 0x05C4, 0x05C5, 0x05C7 => true, // Hebrew points
-        0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7, 0x06E8, 0x06EA...0x06ED => true, // Arabic
-        0x0E31, 0x0E34...0x0E3A, 0x0E47...0x0E4E => true, // Thai
-        0x0EB1, 0x0EB4...0x0EBC, 0x0EC8...0x0ECE => true, // Lao
-        0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20FF => true, // more combining marks
-        0x200C, 0x200D => true, // ZWNJ, ZWJ
-        0xFE00...0xFE0F, 0xFE20...0xFE2F => true, // variation selectors, combining half marks
-        else => false,
-    };
-}
-
 pub fn classOf(codepoint: u21) Class {
-    return switch (codepoint) {
-        ' ', '\t', 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => .space,
-        '!'...'/', ':'...'@', '['...'`', '{'...'~' => .punctuation,
-        0x00A1...0x00BF, 0x2010...0x2027, 0x2030...0x205E, 0x3001...0x3003, 0x3008...0x3011, 0xFF01...0xFF0F => .punctuation,
-        else => .word,
+    const category = unicode.categoryOf(codepoint);
+    return switch (category.major()) {
+        .separator => .space,
+        .punctuation, .symbol => .punctuation,
+        .letter, .mark, .number => .word,
+        // Tab is a control code; other controls and formats (ZWJ) are
+        // not typed on their own.
+        .other => if (category == .Cc) .space else .word,
     };
 }
 
@@ -378,6 +382,22 @@ test "the caret steps over a base and its combining marks together" {
     try testing.expect(field.erase(.backward, false));
     try testing.expect(field.erase(.backward, false));
     try testing.expectEqualStrings("e\u{301}", field.text());
+}
+
+test "the caret steps over a pair of regional indicators, a conjunct and a syllable in jamo" {
+    // The flags of Japan and Korea; क्ष (ka, virama, ssa); 한 as three jamo.
+    var field: TextField(40) = .{};
+    field.set("\u{1F1EF}\u{1F1F5}\u{1F1F0}\u{1F1F7}\u{915}\u{94D}\u{937}\u{1112}\u{1161}\u{11AB}");
+    field.moveTo(0, false);
+    for ([_]usize{ 8, 16, 25, 34 }) |boundary| {
+        field.move(.right, false);
+        try testing.expectEqual(boundary, field.caret);
+    }
+    for ([_]usize{ 25, 16, 8, 0 }) |boundary| {
+        field.move(.left, false);
+        try testing.expectEqual(boundary, field.caret);
+    }
+    try testing.expectEqual(@as(usize, 16), field.snap(22)); // at the virama's lead byte
 }
 
 test "shift extends the selection, and an arrow alone collapses it to that end" {

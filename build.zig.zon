@@ -8,6 +8,10 @@
             .url = "git+https://github.com/floooh/sokol-zig#3987ed15074dd93235a6e4e9f267bb53f9b8f3ab",
             .hash = "sokol-0.1.0-pb1HKxl_RAB1wxDeJMbeMcIaiu323ihfxipRfM5ZDGZg",
         },
+        .utf8proc = .{
+            .url = "https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v2.12.0.tar.gz",
+            .hash = "utf8proc-2.12.0-xFSJu938JQDM47JNh9SNXvUSz3ZN6cErXn_Ji3XU0I1_",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "third_party", "assets", "data" },
 }

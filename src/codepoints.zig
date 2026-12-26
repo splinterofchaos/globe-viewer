@@ -2,10 +2,9 @@
 //! order they are read (logical order), mapped to uppercase if asked.
 //!
 //! A code point is the number Unicode gives a character: 0x41 for A,
-//! 0x65E5 for 日. This is as much of Unicode as the names of countries
-//! need: capitals for Latin, Greek, Cyrillic and Armenian. Scripts with no
-//! capitals (Chinese, Korean, Georgian, Arabic, Thai...) pass through as
-//! they are.
+//! 0x65E5 for 日. Capitals are the Unicode Character Database's uppercase
+//! mapping (unicode.zig); code points of scripts without case (Chinese,
+//! Korean, Arabic, Thai...) pass through as they are.
 //!
 //! Which glyphs the code points are drawn with, and in which order, comes
 //! after this: that is "shaping" (shaping.zig), which joins Arabic
@@ -13,6 +12,7 @@
 //! written from right to left.
 
 const std = @import("std");
+const unicode = @import("unicode.zig");
 
 /// A Unicode code point.
 pub const Codepoint = u21;
@@ -45,23 +45,14 @@ pub fn isSquare(codepoint: Codepoint) bool {
     };
 }
 
-/// The uppercase mapping of a lowercase code point; any other code point is
-/// returned as it is.
+/// The uppercase mapping of a code point for a name set in capitals: the
+/// simple uppercase mapping of the Unicode Character Database
+/// (unicode.zig), with two tailorings.
 pub fn capital(codepoint: Codepoint) Codepoint {
     return switch (codepoint) {
-        'a'...'z' => codepoint - 0x20,
-        // à to þ, without the division sign among them.
-        0xE0...0xF6, 0xF8...0xFE => codepoint - 0x20,
-        0xFF => 0x178, // ÿ
-
-        // Further Latin mostly comes in pairs, uppercase then lowercase...
-        0x100...0x12F, 0x132...0x137, 0x14A...0x177, 0x1E00...0x1E95, 0x1EA0...0x1EFF => codepoint & ~@as(Codepoint, 1),
-        // ...and in a few stretches the pairs start on an odd number.
-        0x139...0x148, 0x179...0x17E => codepoint - 1 + (codepoint & 1),
-        0x131 => 'I', // ı, the Turkish dotless i
-        0x259 => 0x18F, // ə
-
-        // Greek. Capitals are written without the accent: Ελλάδα, ΕΛΛΑΔΑ.
+        // Greek capitals are written without the tonos: Ελλάδα, ΕΛΛΑΔΑ.
+        // The database's mapping keeps it (ά to Ά); dropping it is the
+        // el-Upper tailoring of CLDR, which utf8proc does not carry.
         0x3AC => 0x391, // ά
         0x3AD => 0x395, // έ
         0x3AE => 0x397, // ή
@@ -69,19 +60,13 @@ pub fn capital(codepoint: Codepoint) Codepoint {
         0x3CC => 0x39F, // ό
         0x3CD => 0x3A5, // ύ
         0x3CE => 0x3A9, // ώ
-        0x3C2 => 0x3A3, // ς, the sigma that ends a word
-        0x3B1...0x3C1, 0x3C3...0x3C9 => codepoint - 0x20,
 
-        // Cyrillic: the Russian alphabet, the code points other Slavic languages
-        // add (ј, ї), and those of central Asia (қ, ҷ), which are in pairs.
-        0x430...0x44F => codepoint - 0x20,
-        0x450...0x45F => codepoint - 0x50,
-        0x48A...0x4BF, 0x4D0...0x52F => codepoint & ~@as(Codepoint, 1),
+        // Georgian. The database maps Mkhedruli to the Mtavruli block
+        // (U+1C90), added in Unicode 11 for emphasis and headings; a
+        // country's name is not written in it, and few fonts have it.
+        0x10D0...0x10FF => codepoint,
 
-        // Armenian
-        0x561...0x586 => codepoint - 0x30,
-
-        else => codepoint,
+        else => unicode.toUpper(codepoint),
     };
 }
 

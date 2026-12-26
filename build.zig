@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) !void {
     app_module.addIncludePath(b.path("third_party"));
     app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
+    addUtf8proc(b, app_module);
     addDocuments(b, app_module);
 
     const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
@@ -84,11 +85,12 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,
         });
+        addUtf8proc(b, test_module);
         if (std.mem.eql(u8, file, "src/documents.zig")) addDocuments(b, test_module);
         const tests = b.addTest(.{ .root_module = test_module });
         const run_tests = b.addRunArtifact(tests);
@@ -107,6 +109,7 @@ pub fn build(b: *std.Build) !void {
     shaping_module.addIncludePath(b.path("third_party"));
     shaping_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, shaping_module);
+    addUtf8proc(b, shaping_module);
     const run_shaping_tests = b.addRunArtifact(b.addTest(.{ .root_module = shaping_module }));
     run_shaping_tests.setCwd(b.path("."));
     test_step.dependOn(&run_shaping_tests.step);
@@ -153,10 +156,23 @@ fn addDocuments(b: *std.Build, module: *std.Build.Module) void {
         .{ "licence_sokol", "licences/sokol.txt" },
         .{ "licence_sokol_zig", "licences/sokol-zig.txt" },
         .{ "licence_stb", "licences/stb.txt" },
+        .{ "licence_utf8proc", "licences/utf8proc.md" },
         .{ "licence_fonts", "assets/fonts/OFL.txt" },
     }) |document| {
         module.addAnonymousImport(document[0], .{ .root_source_file = b.path(document[1]) });
     }
+}
+
+/// Compiles utf8proc, the Unicode property tables (see src/unicode.zig),
+/// into a module. utf8proc.c includes its data file.
+fn addUtf8proc(b: *std.Build, module: *std.Build.Module) void {
+    const utf8proc = b.dependency("utf8proc", .{});
+    module.link_libc = true;
+    module.addCSourceFile(.{
+        .file = utf8proc.path("utf8proc.c"),
+        // Without this the functions are declared `dllimport` on Windows.
+        .flags = &.{ "-O2", "-DUTF8PROC_STATIC" },
+    });
 }
 
 /// Compiles HarfBuzz, the text shaper (see src/shaping.zig), into a module.

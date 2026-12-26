@@ -4,8 +4,8 @@
 //! A place is a country, a sea or a lake from the world file, or one of
 //! its continents and oceans.
 //!
-//! 1. Names are compared in a plain form (`fold`): without capitals or
-//!    accents, so that "cote d'ivoire" finds "Côte d'Ivoire".
+//! 1. Names are compared as search keys (`fold`): case folded, without
+//!    diacritics, so that "cote d'ivoire" finds "Côte d'Ivoire".
 //! 2. A name that starts with what was typed comes before one that has it
 //!    at the start of a later word, and that before one that merely
 //!    contains it (`find`).
@@ -18,7 +18,7 @@ const std = @import("std");
 const wf = @import("worldfile.zig");
 const math = @import("math.zig");
 const picking = @import("picking.zig");
-const codepoints = @import("codepoints.zig");
+const unicode = @import("unicode.zig");
 const Allocator = std.mem.Allocator;
 const Vec3 = math.Vec3;
 
@@ -185,79 +185,70 @@ fn comesBefore(places: []const Place, a: Match, b: Match) bool {
     return std.mem.lessThan(u8, place_a.key, place_b.key);
 }
 
-/// Folds a name into the form names are compared in: lowercase ASCII with
-/// diacritics removed, an apostrophe dropped, and anything else that is
-/// neither alphabetic nor a digit turned into one space. That is for
-/// Latin; code points of other scripts are mapped to uppercase where the
-/// script has case, which for Greek removes the diacritics too. The result is never
-/// longer than `name`.
+/// Folds a name into the form names are compared in (a search key): case
+/// folded and decomposed by compatibility (NFKD, unicode.zig), nonspacing
+/// marks removed, an apostrophe dropped, and every run of anything else
+/// that is neither a letter nor a number turned into one space. So "cote
+/// divoire" finds "Côte d'Ivoire", and "viet nam" finds "Việt Nam".
+///
+/// The result is cut short at the end of `buffer`. It can be longer than
+/// `name`: a Hangul syllable of 3 bytes is three jamo of 3 bytes each.
 pub fn fold(buffer: []u8, name: []const u8) []const u8 {
     var length: usize = 0;
     var gap = false; // something that separates words has been passed
     var code_points = std.unicode.Utf8View.initUnchecked(name).iterator();
     while (code_points.nextCodepoint()) |code_point| {
-        var capital: [4]u8 = undefined;
-        const plain: []const u8 = switch (foldToAscii(code_point)) {
-            .ascii => |ascii| &.{ascii},
-            // An uppercase code point takes as many UTF-8 bytes as its lowercase.
-            .other_script => capital[0 .. std.unicode.utf8Encode(codepoints.capital(code_point), &capital) catch continue],
-            .dropped => continue,
-            .separator => {
-                gap = true;
-                continue;
-            },
-        };
-        if (gap and length > 0) {
-            buffer[length] = ' ';
-            length += 1;
+        var parts: [unicode.longest_decomposition]u21 = undefined;
+        for (unicode.caseFoldNfkd(&parts, code_point)) |part| {
+            const plain = unstroked(part);
+            if (plain == '\'' or plain == 0x2019) continue; // the apostrophe, straight or curly
+            const category = unicode.categoryOf(plain);
+            switch (category.major()) {
+                .letter, .number => {},
+                .mark => if (category == .Mc) {} else continue,
+                .punctuation, .symbol, .separator, .other => {
+                    gap = true;
+                    continue;
+                },
+            }
+            var encoded: [4]u8 = undefined;
+            const encoded_length = std.unicode.utf8Encode(plain, &encoded) catch continue;
+            const space: usize = if (gap and length > 0) 1 else 0;
+            if (length + space + encoded_length > buffer.len) return buffer[0..length];
+            if (space == 1) {
+                buffer[length] = ' ';
+                length += 1;
+            }
+            gap = false;
+            @memcpy(buffer[length..][0..encoded_length], encoded[0..encoded_length]);
+            length += encoded_length;
         }
-        gap = false;
-        @memcpy(buffer[length..][0..plain.len], plain);
-        length += plain.len;
     }
     return buffer[0..length];
 }
 
 fn foldAlloc(arena: Allocator, name: []const u8) ![]const u8 {
-    const buffer = try arena.alloc(u8, name.len);
-    return fold(buffer, name);
+    var buffer: [3 * longest_typed]u8 = undefined;
+    return arena.dupe(u8, fold(&buffer, name));
 }
 
-const Plain = union(enum) { ascii: u8, other_script, dropped, separator };
-
-fn foldToAscii(code_point: u21) Plain {
-    switch (code_point) {
-        'a'...'z', '0'...'9' => return .{ .ascii = @intCast(code_point) },
-        'A'...'Z' => return .{ .ascii = std.ascii.toLower(@intCast(code_point)) },
-        '\'', 0x2019 => return .dropped, // the apostrophe, straight or curly
-        0...'\'' - 1, '\'' + 1...'0' - 1, '9' + 1...'A' - 1, 'Z' + 1...'a' - 1, 'z' + 1...0xBF => return .separator,
-        // Latin-1: À to ß, then the same again in lowercase.
-        0xC0...0xFE => {
-            const ascii = "aaaaaaaceeeeiiiidnooooo ouuuuyts"[(code_point - 0xC0) % 32];
-            return if (ascii == ' ') .separator else .{ .ascii = ascii }; // the multiplication and division signs
-        },
-        0xFF => return .{ .ascii = 'y' },
-        // What an input method editor types at full width: a space as wide
-        // as a Chinese character, and Latin to match.
-        0x3000 => return .separator,
-        0xFF01...0xFF5E => return foldToAscii(code_point - 0xFEE0),
-        // Latin Extended-A, where the code points of one base stand together:
-        // Ā ā Ă ă Ą ą, then the Cs, and so on.
-        0x100...0x17F => {
-            const runs = [_]struct { last: u21, ascii: u8 }{
-                .{ .last = 0x105, .ascii = 'a' }, .{ .last = 0x10D, .ascii = 'c' }, .{ .last = 0x111, .ascii = 'd' },
-                .{ .last = 0x11B, .ascii = 'e' }, .{ .last = 0x123, .ascii = 'g' }, .{ .last = 0x127, .ascii = 'h' },
-                .{ .last = 0x133, .ascii = 'i' }, .{ .last = 0x135, .ascii = 'j' }, .{ .last = 0x138, .ascii = 'k' },
-                .{ .last = 0x142, .ascii = 'l' }, .{ .last = 0x14B, .ascii = 'n' }, .{ .last = 0x153, .ascii = 'o' },
-                .{ .last = 0x159, .ascii = 'r' }, .{ .last = 0x161, .ascii = 's' }, .{ .last = 0x167, .ascii = 't' },
-                .{ .last = 0x173, .ascii = 'u' }, .{ .last = 0x175, .ascii = 'w' }, .{ .last = 0x178, .ascii = 'y' },
-                .{ .last = 0x17E, .ascii = 'z' }, .{ .last = 0x17F, .ascii = 's' },
-            };
-            for (runs) |run| if (code_point <= run.last) return .{ .ascii = run.ascii };
-            unreachable;
-        },
-        else => return .other_script,
-    }
+/// Latin letters written with a stroke, and ligatures, have no
+/// decomposition mapping in the Unicode Character Database: ø is not o
+/// with a combining stroke. They are given their base here. `code_point`
+/// is case folded already.
+fn unstroked(code_point: u21) u21 {
+    return switch (code_point) {
+        0xE6 => 'a', // æ
+        0xF0, 0x111 => 'd', // ð, đ
+        0xF8, 0x153 => 'o', // ø, œ
+        0xFE, 0x167 => 't', // þ, ŧ
+        0x127 => 'h', // ħ
+        0x131 => 'i', // ı, the Turkish dotless i
+        0x138 => 'k', // ĸ
+        0x142 => 'l', // ł
+        0x14B => 'n', // ŋ
+        else => code_point,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -409,8 +400,13 @@ test "names are compared without capitals, accents or punctuation" {
     try testing.expectEqualStrings("st helena bay", fold(&buffer, "St. Helena Bay"));
     try testing.expectEqualStrings("cesko", fold(&buffer, "Česko"));
     try testing.expectEqualStrings("日本", fold(&buffer, "日本"));
-    try testing.expectEqualStrings("РОССИЯ", fold(&buffer, "Россия"));
-    try testing.expectEqualStrings("ΕΛΛΑΔΑ", fold(&buffer, "Ελλάδα"));
+    try testing.expectEqualStrings("россия", fold(&buffer, "Россия"));
+    try testing.expectEqualStrings("ελλαδα", fold(&buffer, "Ελλάδα"));
+    try testing.expectEqualStrings("viet nam", fold(&buffer, "Việt Nam"));
+    try testing.expectEqualStrings("azərbaycan", fold(&buffer, "Azərbaycan"));
+    try testing.expectEqualStrings("kobenhavn", fold(&buffer, "København"));
+    try testing.expectEqualStrings("\u{1112}\u{1161}\u{11AB}", fold(&buffer, "한"));
+    try testing.expectEqualStrings("भारत", fold(&buffer, "भारत"));
     try testing.expectEqualStrings("new zealand", fold(&buffer, "Ｎｅｗ　Ｚｅａｌａｎｄ"));
     try testing.expectEqualStrings("", fold(&buffer, " - "));
 }

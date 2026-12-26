@@ -48,9 +48,8 @@ single-line edit control:
 
 After the globe has gone to a place, its name stays in the box, selected, so
 that typing replaces it; `/` and `Ctrl`+`F` likewise select what was left in
-the box. A grapheme cluster here is a code point with the combining marks
-that follow it, not the full segmentation of UAX #29 (`src/text_field.zig`
-lists the marks).
+the box. A grapheme cluster is the extended grapheme cluster of UAX #29,
+as utf8proc finds it.
 
 ## Settings
 
@@ -165,7 +164,8 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
-| `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
+| `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, in capitals if asked |
+| `src/unicode.zig` | Unicode character properties from utf8proc: case mapping, general category, case folding with NFKD, grapheme cluster boundaries |
 | `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joining forms, conjuncts, right-to-left (HarfBuzz) |
 | `src/sdf_font.zig`, `src/fonts.zig` | the names' font at any size, the list of fonts on offer, and the fonts that fill in for other scripts |
 | `src/canvas.zig`, `src/text.zig` | text and flat shapes drawn over the globe, and their font |
@@ -175,7 +175,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
-| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol and stb (HarfBuzz's and the fonts' stay beside their files) |
+| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb and utf8proc (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
 sphere, which gives the ocean, the sky glow and the grid lines. Countries and
