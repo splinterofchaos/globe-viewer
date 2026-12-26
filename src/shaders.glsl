@@ -851,7 +851,7 @@ void main() {
 layout(binding=1) uniform label_fs_params {
     vec4 eye;  // the camera's position
     // x = the halo's strength, y = how far it is lightened toward white,
-    // z = 1 to draw the halos and 0 to draw the letters
+    // z = 1 to draw the halos and 0 to draw the glyphs
     vec4 halo;
     // rgb = a halo colour to use instead of the countries' own, when a = 1
     vec4 plain_halo;
@@ -865,13 +865,13 @@ in vec4 halo_color;
 in vec3 raised_position;
 out vec4 frag_color;
 
-// The halo is a soft patch of the country's own colour under each letter,
-// which covers the shading of the mountains there, so that dark letters
-// are not lost among dark slopes. It is solid at a letter's outline and
+// The halo is a soft patch of the country's own colour under each glyph,
+// which covers the shading of the mountains there, so that dark glyphs
+// are not lost among dark slopes. It is solid at a glyph's outline and
 // fades out toward where the atlas holds HALO_REACH.
 //
-// Halos and letters are drawn in two goes, all the halos first: otherwise
-// one letter's halo would cover the edge of the letter before it.
+// Halos and glyphs are drawn in two goes, all the halos first: otherwise
+// one glyph's halo would cover the edge of the glyph before it.
 const float HALO_REACH = 0.03;
 const float HALO_SOLID = 0.42;
 

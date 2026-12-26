@@ -47,12 +47,12 @@ pub const Vertex = extern struct {
     size: f32,
     color: [4]u8,
     /// The colour of the country the name lies on, for the halo round its
-    /// letters. No opacity means no halo (the lines that show the fit).
+    /// glyphs. No opacity means no halo (the lines that show the fit).
     halo: [4]u8,
 };
 
 /// The picture of one glyph of a font. Lengths are in units of the font's
-/// capital letter height; the rectangle is where the picture goes relative
+/// cap height; the rectangle is where the picture goes relative
 /// to the pen position on the line, y upward.
 pub const Glyph = struct {
     x0: f32 = 0,
@@ -73,10 +73,10 @@ pub const Glyph = struct {
 pub const SetGlyph = struct {
     picture: Glyph = .{},
     /// Where the pen is when the glyph is drawn: along the line from the
-    /// start of the name, and above the line. In capital letter heights.
+    /// start of the name, and above the line. In cap heights.
     x: f32 = 0,
     y: f32 = 0,
-    /// How far the glyph moves the pen on. Nothing for an accent.
+    /// The glyph's advance (how far it moves the pen); 0 for a combining mark.
     advance: f32 = 0,
     /// How many of the name's gaps come before it (see `Line.gaps`).
     gaps_before: u16 = 0,
@@ -90,17 +90,18 @@ pub const Line = struct {
     glyphs: [most_glyphs]SetGlyph = undefined,
     count: usize = 0,
     /// From the start of the first glyph to the end of the last, in
-    /// capital letter heights.
+    /// cap heights.
     length: f32 = 0,
-    /// How many letters there are, counting a letter with its accents as one.
-    letters: u16 = 0,
+    /// How many grapheme clusters there are (a base with its combining
+    /// marks is one).
+    clusters: u16 = 0,
     /// The places where the name may be pulled apart to span more of its
-    /// country: between any two letters, except in scripts whose letters
+    /// country: between any two clusters, except in scripts whose glyphs
     /// are joined to each other (Arabic, Hindi), where it is only at the
     /// spaces between words.
     gaps: u16 = 0,
 
-    /// Some scripts take more glyphs than letters.
+    /// Some scripts take more glyphs than code points.
     pub const most_glyphs = 2 * codepoints_zig.longest;
 
     pub fn slice(line: *const Line) []const SetGlyph {
@@ -350,13 +351,13 @@ pub fn build(gpa: Allocator, out: *std.ArrayList(Vertex), countries: []const Cou
         const want: Want = .{
             .natural_length = lettering.natural_length,
             .gaps = @floatFromInt(line.gaps),
-            .letters = @floatFromInt(line.letters),
+            .letters = @floatFromInt(line.clusters),
             .margin = names.margin,
             .tallest = names.tallest * 2 * country.skeleton.widest_radius,
-            .max_gap = names.max_spacing,
+            .max_gap = names.max_tracking,
             .span_weight = names.span_weight,
             .max_turn = std.math.degreesToRadians(names.max_turn),
-            .max_turn_per_letter = std.math.degreesToRadians(names.max_turn_per_letter),
+            .max_turn_per_cluster = std.math.degreesToRadians(names.max_turn_per_cluster),
             .max_tilt = std.math.degreesToRadians(names.max_tilt),
             .east = country.plane.eastAt(.{ 0, 0 }) orelse 0,
         };
@@ -418,7 +419,7 @@ pub const Want = struct {
     /// from each letter to the next. A long name can follow a bend that
     /// would pull the few letters of a short one apart.
     max_turn: f64 = std.math.pi,
-    max_turn_per_letter: f64 = std.math.pi,
+    max_turn_per_cluster: f64 = std.math.pi,
     /// The steepest the name may be tilted away from level, in radians,
     /// and which way level is: the direction of east at the middle of the
     /// country's flat map, in radians anticlockwise from x.
@@ -427,7 +428,7 @@ pub const Want = struct {
 
     /// The most the baseline may turn under this name.
     fn mostTurn(want: Want) f64 {
-        return @min(want.max_turn, want.max_turn_per_letter * @max(@max(want.gaps, want.letters - 1), 1));
+        return @min(want.max_turn, want.max_turn_per_cluster * @max(@max(want.gaps, want.letters - 1), 1));
     }
 
     /// Whether a name written in this direction is within `max_tilt`.
@@ -483,7 +484,7 @@ pub const Baseline = struct {
     distance: [samples]f64,
     /// How far the text bounds may reach from the line at each point
     /// before they meet the border: [0] to the left of the way the line
-    /// runs (above the letters), [1] to the right (below them).
+    /// runs (above the glyphs), [1] to the right (below them).
     room: [2][samples]f64,
     /// The direction of the line at each point, in radians, counted on
     /// through whole turns (so that a line going round in a circle keeps
@@ -532,7 +533,7 @@ pub const Baseline = struct {
     /// The bounds may cross the border by `overlap`. Where the line bends,
     /// they may also be no taller than `bend_limit` times the radius of
     /// the bend: the text is bent with the line, which squeezes the
-    /// letters on the inside of the bend and stretches them on the outside.
+    /// glyphs on the inside of the bend and stretches them on the outside.
     fn measureRoom(baseline: *Baseline, border: []const []const Vec2, bend_limit: f64, overlap: f64) void {
         for (&baseline.room) |*side| @memset(side, std.math.inf(f64));
         for (border) |ring| {
@@ -605,7 +606,7 @@ pub const Placement = struct {
     /// The bounds run from this point of the baseline to that one...
     first: usize,
     last: usize,
-    /// ...and reach this far from it on its left (above the letters) and
+    /// ...and reach this far from it on its left (above the glyphs) and
     /// on its right (below them).
     above: f64,
     below: f64,
@@ -1000,7 +1001,7 @@ fn emitText(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, placement
             var uvs: [4][2]f32 = undefined;
             // The strip's corners, as shares of the glyph's picture from
             // its left and from its bottom. A row is cut across its
-            // letters' width and a column across their height.
+            // glyphs' width and a column across their height.
             const corners: [4][2]f64 = if (column)
                 .{ .{ 0, cuts[0] }, .{ 1, cuts[0] }, .{ 1, cuts[1] }, .{ 0, cuts[1] } }
             else
@@ -1084,7 +1085,7 @@ fn emitLine(gpa: Allocator, out: *std.ArrayList(Vertex), plane: Plane, points: [
 /// order round it) and their places in the font atlas.
 ///
 /// Two triangles are flat, and the globe is not: a patch the size of one
-/// of Russia's letters would cut through the globe like a chord through a
+/// of Russia's glyphs would cut through the globe like a chord through a
 /// circle, with its middle under the surface. So a large patch is split
 /// into a grid of small ones, each of whose corners is put on the globe.
 /// `largest_patch` is the longest side a piece may have.
@@ -1287,7 +1288,7 @@ test "a short name turns less than a long one" {
     }
     const country = try testCountry(arena_state.allocator(), &outline);
     const ten_degrees = std.math.degreesToRadians(10.0);
-    var want: Want = .{ .natural_length = 4, .margin = 0, .tallest = 10, .max_gap = 4, .span_weight = 1, .max_turn_per_letter = ten_degrees };
+    var want: Want = .{ .natural_length = 4, .margin = 0, .tallest = 10, .max_gap = 4, .span_weight = 1, .max_turn_per_cluster = ten_degrees };
     for ([_]f64{ 3, 9 }) |gaps| {
         want.gaps = gaps;
         const placement = placeName(country, .{ .smoothing = 0.03 }, want).?;
@@ -1400,7 +1401,7 @@ test "an arc-shaped country gets a curved name" {
     }
 }
 
-test "a large letter is split up so that it stays on the globe" {
+test "a large glyph is split up so that it stays on the globe" {
     var out: std.ArrayList(Vertex) = .empty;
     defer out.deinit(testing.allocator);
     const plane: Plane = .around(&.{.{ .lon = 100, .lat = 60 }});

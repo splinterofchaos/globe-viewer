@@ -74,7 +74,7 @@ pub const lake_shore_width: f32 = 0.8;
 
 /// Country names written on the map.
 pub const name_text = rgb(0x1B2030);
-/// The halo round a name's letters is the colour of the country beneath,
+/// The halo round a name's glyphs is the colour of the country beneath,
 /// lightened this far toward white. Over a base map image, where the
 /// countries are not painted, it is `name_halo`.
 pub const name_halo = rgb(0xFFFFFF);
@@ -87,7 +87,7 @@ pub const name_bounds = withAlpha(rgb(0xD0342C), 0.9);
 /// window's height: zoomed in that far it only gets in the way.
 pub const name_tallest_on_screen: f32 = 0.22;
 /// Names ride on the raised land; reading a blurrier level of the heights
-/// than the land does keeps the letters from being crumpled by it.
+/// than the land does keeps the glyphs from being crumpled by it.
 pub const name_relief_mip_level: f32 = 5.5;
 /// Names draped over the terrain are nudged this far toward the camera (in
 /// depth-buffer units), which has to cover the difference between the

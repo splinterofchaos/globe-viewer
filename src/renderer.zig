@@ -485,7 +485,7 @@ pub const Renderer = struct {
 
         // 4. Country names. Normally they lie on a smoothed version of the
         // terrain and are drawn over everything, so that no hill cuts into
-        // a letter. Draped, they lie on the terrain itself (their triangles
+        // a glyph. Draped, they lie on the terrain itself (their triangles
         // are then as small as the land's) and it can hide them.
         if (frame.name_atlas) |atlas| if (r.label_vertices) |label_vertices| {
             const names = frame.settings.names;
@@ -517,7 +517,7 @@ pub const Renderer = struct {
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_label_vs_params, sg.asRange(&vs_params));
-            // All the halos, then all the letters over them.
+            // All the halos, then all the glyphs over them.
             if (names.halo > 0) {
                 sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
                 sg.draw(0, r.num_label_vertices, 1);

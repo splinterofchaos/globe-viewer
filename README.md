@@ -127,16 +127,16 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
-| `src/labels.zig` | country names: where each goes, and its letters as triangles |
+| `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
-| `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joined and stacked letters, right-to-left (HarfBuzz) |
+| `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joining forms, conjuncts, right-to-left (HarfBuzz) |
 | `src/sdf_font.zig`, `src/fonts.zig` | the names' font at any size, the list of fonts on offer, and the fonts that fill in for other scripts |
 | `src/canvas.zig`, `src/text.zig` | text and flat shapes drawn over the globe, and their font |
-| `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it letters, for both of the above |
+| `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it glyphs, for both of the above |
 | `src/style.zig` | every colour and line width, in one place |
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
@@ -243,11 +243,12 @@ country's medial axis: the line down the middle of every limb of its shape.
    little past it, so they need not be centred on the baseline. Where the
    baseline bends, the bounds are also kept from being too tall for the
    bend. The stretch chosen is the one where the name is both tall and
-   long: its score is the letter height times the length the name spans,
+   long: its score is the cap height times the length the name spans,
    each weighted as the menu sets.
-6. The name is set out flat, as a rectangle of text, with its letters
-   spread apart to span the bounds (up to a limit). The rectangle is then
-   bent along the baseline, so the letters lean and widen with the bend.
+6. The name is set out flat, as a rectangle of text, tracked out (its
+   grapheme clusters spaced apart) to span the bounds, up to a limit. The
+   rectangle is then bent along the baseline, so the glyphs lean and widen
+   with the bend.
 
 Each country is fitted on a flat map of its own, centred on the middle of
 its area (not the average of its border points, which crowd along intricate
@@ -257,23 +258,23 @@ The Names section of the menu sets how this is done:
 
 - Baseline smoothing, and how far its ends are cut back.
 - How far a baseline may turn along one name, altogether and for each
-  letter (a short name is pulled apart by a bend that a long one follows
+  grapheme cluster (a short name is pulled apart by a bend that a long one follows
   easily), and how steeply a name may be tilted away from level.
 - How tall the bounds may be on a bend, how far they may cross the border,
   and the margin inside them.
-- The largest letter size, how much a long span counts against tall
-  letters, and how far apart letters may be spread.
+- The greatest cap height, how much a long span counts against cap
+  height, and the most tracking.
 
 "Show medial axes and
 bounds" draws the medial axis (grey), baseline (blue) and text bounds (red)
 of every country.
 
 Names normally lie on a smoothed version of the raised land and are drawn
-over everything, which keeps the letters even. "Drape over the terrain"
+over everything, which keeps the glyphs even. "Drape over the terrain"
 lays them on the land itself instead: they follow every rise, and
 mountains in front of them hide them.
 
-The letters are drawn from a distance-field atlas, so one texture stays
+The glyphs are drawn from a signed-distance-field atlas, so one texture stays
 sharp from a few pixels tall to hundreds. Any `.ttf` or `.otf` put in
 `assets/fonts` appears in the menu's font list, after which come the common
 Windows fonts found on the computer.
@@ -284,29 +285,30 @@ a table in `tools/endonyms.zig` (the everyday short form, in the language
 most of the country speaks), baked into the map files beside the English
 ones.
 
-The chosen font rarely has every script, so a letter it lacks is taken
-from the first of a list of fonts that has it (`fonts.zig`). First in the
+The chosen font rarely has every script, so a code point it lacks is taken
+from the first of a list of fonts that has a glyph for it (`fonts.zig`). First in the
 list are the app's own, in `assets/fonts/scripts`: Noto fonts for Armenian,
 Georgian, Hebrew, Ethiopic, Thai, Lao, Chinese, Korean, Arabic, Devanagari,
 Bengali, Sinhala, Thaana, Tibetan, Khmer and Burmese, in the weight of the
 app's Noto Sans. After them come some that Windows has. This is font
 fallback, the way a browser shows mixed scripts. A font for one script has
-no Latin capitals to measure, so its letters are sized as they would be
+no Latin capitals to measure, so its glyphs are sized as they would be
 beside the chosen font's in a line of text.
 
-Every name, English ones too, is shaped: turned from letters into the
-font's glyphs and the place of each (`shaping.zig`). This is what kerns
-"AV", joins Arabic letters and runs them from the right, and stacks the
-parts of a syllable in the scripts of India and its neighbours. The rules
+Every name, English ones too, is shaped: turned from code points into the
+font's glyphs and the position of each (`shaping.zig`). This is what kerns
+"AV", picks Arabic's joining forms and runs them from the right, and
+reorders and stacks the parts of a syllable in the scripts of India and its
+neighbours. The rules
 are in the fonts; [HarfBuzz](https://github.com/harfbuzz/harfbuzz), the
 shaper that browsers use, follows them. The shaped line is then bent along
-the country's baseline as one piece, so joined letters stay joined round a
-curve. Scripts whose letters stand apart are spread out to fill a long
-country; Arabic, Devanagari and Bengali are only spread between words,
-since their letters are joined by a line that spreading would break.
+the country's baseline as one piece, so joined glyphs stay joined round a
+curve. Scripts whose glyphs do not join are tracked out to fill a long
+country; Arabic, Devanagari and Bengali are only spaced between words,
+since tracking would break the strokes that join their glyphs.
 
-A country keeps its English name when no font has all the letters of its
-endonym.
+A country keeps its English name when the fonts lack a glyph for any code point of
+its endonym.
 
 Where every font came from (the exact file, its version, licence and
 SHA-256) is recorded in `assets/fonts/PROVENANCE.md`.
@@ -316,8 +318,8 @@ any that are missing, and writes the record again.
 Chinese, Japanese and Korean names
 follow the baseline like any other, as a row of characters, or as a column
 read from the top where the baseline is steeper than 45 degrees, so that
-no character lies on its side. Their letter height is the height of the
-characters themselves, since they have no capitals. The name tag at the cursor stays in English, so
+no character lies on its side. What stands for their cap height is the height of the
+glyphs themselves, since they have no capitals. The name tag at the cursor stays in English, so
 pointing at a country translates its label.
 
 ### Searching for a place
@@ -325,8 +327,8 @@ pointing at a country translates its label.
 What can be found is every country, sea and lake in the detailed map file,
 and its continents and oceans (`places.zig`).
 
-1. **Matching.** Names are compared in a plain form: small letters with
-   their accents taken off and punctuation dropped, so `cote divoire`
+1. **Matching.** Names are compared folded: in lowercase with
+   diacritics removed and punctuation dropped, so `cote divoire`
    finds Côte d'Ivoire. A name that *is* what was typed comes first, then
    names that start with it, then names with a later word that starts with
    it, then names that merely contain it; countries come before seas, and
@@ -366,12 +368,12 @@ The Search section of the menu sets:
 - What is found: countries, continents, seas, oceans, lakes, and countries
   by their endonyms; and how many matches are listed.
 
-The box takes any script. The menu's font has Latin, Greek and Cyrillic
-letters; the pictures of any others are drawn the first time they are
+The box takes any script. The menu's font has Latin, Greek and Cyrillic;
+the glyphs of any other code points are rasterised the first time they are
 wanted, from the same fallback fonts the names on the map use (`text.zig`,
 `faces.zig`). Names in other scripts are compared without regard to
 capitals, like Latin ones (`росс` finds Россия), and what an IME types at
-full width (`Ｎｅｗ`) counts as the plain letters.
+full width (`Ｎｅｗ`) counts as its ASCII equivalent.
 
 Typing with an IME (`ime.zig`, Windows only): sokol's window does not
 handle one, so the app puts its own window procedure in front of sokol's.

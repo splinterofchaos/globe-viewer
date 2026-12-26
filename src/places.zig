@@ -185,11 +185,11 @@ fn comesBefore(places: []const Place, a: Match, b: Match) bool {
     return std.mem.lessThan(u8, place_a.key, place_b.key);
 }
 
-/// Writes a name in the plain form names are compared in: small letters
-/// without their accents, an apostrophe dropped, and anything else that is
-/// neither a letter nor a digit turned into one space. That is for Latin
-/// letters; those of other scripts are made capitals where the script has
-/// them, which for Greek takes the accents off too. The result is never
+/// Folds a name into the form names are compared in: lowercase ASCII with
+/// diacritics removed, an apostrophe dropped, and anything else that is
+/// neither alphabetic nor a digit turned into one space. That is for
+/// Latin; code points of other scripts are mapped to uppercase where the
+/// script has case, which for Greek removes the diacritics too. The result is never
 /// longer than `name`.
 pub fn fold(buffer: []u8, name: []const u8) []const u8 {
     var length: usize = 0;
@@ -197,9 +197,9 @@ pub fn fold(buffer: []u8, name: []const u8) []const u8 {
     var code_points = std.unicode.Utf8View.initUnchecked(name).iterator();
     while (code_points.nextCodepoint()) |code_point| {
         var capital: [4]u8 = undefined;
-        const plain: []const u8 = switch (plainLetter(code_point)) {
-            .letter => |letter| &.{letter},
-            // A capital takes as many bytes as its small letter does.
+        const plain: []const u8 = switch (foldToAscii(code_point)) {
+            .ascii => |ascii| &.{ascii},
+            // An uppercase code point takes as many UTF-8 bytes as its lowercase.
             .other_script => capital[0 .. std.unicode.utf8Encode(codepoints.capital(code_point), &capital) catch continue],
             .dropped => continue,
             .separator => {
@@ -223,37 +223,37 @@ fn foldAlloc(arena: Allocator, name: []const u8) ![]const u8 {
     return fold(buffer, name);
 }
 
-const Plain = union(enum) { letter: u8, other_script, dropped, separator };
+const Plain = union(enum) { ascii: u8, other_script, dropped, separator };
 
-fn plainLetter(code_point: u21) Plain {
+fn foldToAscii(code_point: u21) Plain {
     switch (code_point) {
-        'a'...'z', '0'...'9' => return .{ .letter = @intCast(code_point) },
-        'A'...'Z' => return .{ .letter = std.ascii.toLower(@intCast(code_point)) },
+        'a'...'z', '0'...'9' => return .{ .ascii = @intCast(code_point) },
+        'A'...'Z' => return .{ .ascii = std.ascii.toLower(@intCast(code_point)) },
         '\'', 0x2019 => return .dropped, // the apostrophe, straight or curly
         0...'\'' - 1, '\'' + 1...'0' - 1, '9' + 1...'A' - 1, 'Z' + 1...'a' - 1, 'z' + 1...0xBF => return .separator,
-        // Latin-1: À to ß, then the same again in small letters.
+        // Latin-1: À to ß, then the same again in lowercase.
         0xC0...0xFE => {
-            const letter = "aaaaaaaceeeeiiiidnooooo ouuuuyts"[(code_point - 0xC0) % 32];
-            return if (letter == ' ') .separator else .{ .letter = letter }; // the multiplication and division signs
+            const ascii = "aaaaaaaceeeeiiiidnooooo ouuuuyts"[(code_point - 0xC0) % 32];
+            return if (ascii == ' ') .separator else .{ .ascii = ascii }; // the multiplication and division signs
         },
-        0xFF => return .{ .letter = 'y' },
+        0xFF => return .{ .ascii = 'y' },
         // What an input method editor types at full width: a space as wide
-        // as a Chinese character, and Latin letters to match.
+        // as a Chinese character, and Latin to match.
         0x3000 => return .separator,
-        0xFF01...0xFF5E => return plainLetter(code_point - 0xFEE0),
-        // Latin Extended-A, where the letters of one base stand together:
+        0xFF01...0xFF5E => return foldToAscii(code_point - 0xFEE0),
+        // Latin Extended-A, where the code points of one base stand together:
         // Ā ā Ă ă Ą ą, then the Cs, and so on.
         0x100...0x17F => {
-            const runs = [_]struct { last: u21, letter: u8 }{
-                .{ .last = 0x105, .letter = 'a' }, .{ .last = 0x10D, .letter = 'c' }, .{ .last = 0x111, .letter = 'd' },
-                .{ .last = 0x11B, .letter = 'e' }, .{ .last = 0x123, .letter = 'g' }, .{ .last = 0x127, .letter = 'h' },
-                .{ .last = 0x133, .letter = 'i' }, .{ .last = 0x135, .letter = 'j' }, .{ .last = 0x138, .letter = 'k' },
-                .{ .last = 0x142, .letter = 'l' }, .{ .last = 0x14B, .letter = 'n' }, .{ .last = 0x153, .letter = 'o' },
-                .{ .last = 0x159, .letter = 'r' }, .{ .last = 0x161, .letter = 's' }, .{ .last = 0x167, .letter = 't' },
-                .{ .last = 0x173, .letter = 'u' }, .{ .last = 0x175, .letter = 'w' }, .{ .last = 0x178, .letter = 'y' },
-                .{ .last = 0x17E, .letter = 'z' }, .{ .last = 0x17F, .letter = 's' },
+            const runs = [_]struct { last: u21, ascii: u8 }{
+                .{ .last = 0x105, .ascii = 'a' }, .{ .last = 0x10D, .ascii = 'c' }, .{ .last = 0x111, .ascii = 'd' },
+                .{ .last = 0x11B, .ascii = 'e' }, .{ .last = 0x123, .ascii = 'g' }, .{ .last = 0x127, .ascii = 'h' },
+                .{ .last = 0x133, .ascii = 'i' }, .{ .last = 0x135, .ascii = 'j' }, .{ .last = 0x138, .ascii = 'k' },
+                .{ .last = 0x142, .ascii = 'l' }, .{ .last = 0x14B, .ascii = 'n' }, .{ .last = 0x153, .ascii = 'o' },
+                .{ .last = 0x159, .ascii = 'r' }, .{ .last = 0x161, .ascii = 's' }, .{ .last = 0x167, .ascii = 't' },
+                .{ .last = 0x173, .ascii = 'u' }, .{ .last = 0x175, .ascii = 'w' }, .{ .last = 0x178, .ascii = 'y' },
+                .{ .last = 0x17E, .ascii = 'z' }, .{ .last = 0x17F, .ascii = 's' },
             };
-            for (runs) |run| if (code_point <= run.last) return .{ .letter = run.letter };
+            for (runs) |run| if (code_point <= run.last) return .{ .ascii = run.ascii };
             unreachable;
         },
         else => return .other_script,

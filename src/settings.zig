@@ -83,14 +83,14 @@ pub const Settings = struct {
         font: []const u8 = "NotoSans-Medium",
         capitals: bool = true,
         /// Write each country's endonym (its name in its own language:
-        /// "日本" for Japan) wherever the fonts have the letters for it.
+        /// "日本" for Japan) wherever the fonts have the glyphs for it.
         endonyms: bool = false,
-        /// How solid the letters are, and how solid the halo under them
+        /// How opaque the glyphs are, and how opaque the halo under them
         /// (a soft patch of the country's own colour, which covers the
         /// shading of the mountains there).
         strength: f64 = 0.8,
         halo: f64 = 0.7,
-        /// Names whose capital letters would be shorter than this many
+        /// Names whose cap height would be less than this many
         /// pixels are left out until you zoom in.
         smallest: f64 = 9,
         /// Lay the names on the terrain itself, so that they follow every
@@ -110,15 +110,15 @@ pub const Settings = struct {
         end_trim: f64 = 1.5,
         /// The most a baseline may change direction from one end of a name
         /// to the other, in degrees: altogether, and for each gap between
-        /// the name's letters (so "MALI", with three gaps, may turn three
+        /// the name's grapheme clusters (so "MALI", with three gaps, may turn three
         /// times the second figure).
         max_turn: f64 = 45,
-        max_turn_per_letter: f64 = 10,
+        max_turn_per_cluster: f64 = 10,
         /// The steepest a name may be tilted away from level (along the
         /// parallel of latitude), in degrees. 90 allows any direction.
         max_tilt: f64 = 90,
         /// Where the baseline bends, a name's bounds may be no taller than
-        /// this many times the radius of the bend. Less keeps tall letters
+        /// this many times the radius of the bend. Less keeps tall glyphs
         /// off tight bends, where they would be squeezed on the inside and
         /// stretched on the outside.
         bend_limit: f64 = 0.5,
@@ -127,18 +127,18 @@ pub const Settings = struct {
         overlap: f64 = 0.1,
         /// The share of the text bounds' height that is left empty.
         margin: f64 = 0.35,
-        /// The tallest the letters may be, as a share of the diameter of
+        /// The greatest cap height, as a share of the diameter of
         /// the largest circle that fits inside the country.
         tallest: f64 = 0.3,
         /// How much a long name counts for against a tall one when the
-        /// text bounds are chosen: at 0 the letters are as tall as they
+        /// text bounds are chosen: at 0 the cap height is as great as it
         /// can be, wherever that is; at 1 the name spans as much of the
         /// baseline as it can, however small that makes it.
         span_weight: f64 = 0.5,
-        /// The widest gap that may be opened between two letters to make
-        /// a name span its text bounds, in capital letter heights. 0
-        /// keeps normal spacing.
-        max_spacing: f64 = 1.5,
+        /// The most tracking (space added between two grapheme clusters)
+        /// to make a name span its text bounds, in cap heights. 0 adds
+        /// none.
+        max_tracking: f64 = 1.5,
         /// Draw the medial axes, baselines and text bounds themselves, to
         /// see what the settings above are doing.
         show_fit: bool = false,
@@ -233,13 +233,26 @@ pub const Settings = struct {
 /// `arena` and lives as long as it does.
 pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch return .{};
-    return std.json.parseFromSliceLeaky(Settings, arena, bytes, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    }) catch |err| {
+    return parse(arena, bytes) catch |err| {
         std.log.warn("ignoring {s}: {s}", .{ path, @errorName(err) });
         return .{};
     };
+}
+
+/// Settings that used to be saved under another name, old name first, so
+/// that a file from before still gives them.
+const renamed = [_][2][]const u8{
+    .{ "\"max_turn_per_letter\"", "\"max_turn_per_cluster\"" },
+    .{ "\"max_spacing\"", "\"max_tracking\"" },
+};
+
+fn parse(arena: Allocator, json: []const u8) !Settings {
+    var current = json;
+    for (renamed) |names| current = try std.mem.replaceOwned(u8, arena, current, names[0], names[1]);
+    return std.json.parseFromSliceLeaky(Settings, arena, current, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
 }
 
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
@@ -267,7 +280,10 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
-    const partial = try std.json.parseFromSliceLeaky(Settings, arena, "{\"render\":{\"grid\":0},\"gone\":1}", .{ .ignore_unknown_fields = true });
+    const partial = try parse(arena, "{\"render\":{\"grid\":0},\"gone\":1,\"names\":{\"max_turn_per_letter\":15,\"max_spacing\":2}}");
+    // Settings saved under their old names are still read.
+    try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
+    try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
     try std.testing.expectEqual(@as(f64, 0), partial.render.grid);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
     try std.testing.expect(partial.filter.countries);

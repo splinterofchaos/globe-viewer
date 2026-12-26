@@ -253,7 +253,7 @@ fn renderSection(column: *ui.Column, render: *Settings.Render) void {
 fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font) void {
     column.toggle("Country names", &names.show);
     column.toggle("Endonyms (names in own language)", &names.endonyms);
-    if (names.endonyms) column.note("English is kept where no font here has the letters.");
+    if (names.endonyms) column.note("English is kept where no font here has the glyphs.");
     column.toggle("In capitals", &names.capitals);
     column.slider("Opacity", &names.strength, .{});
     column.slider("Halo", &names.halo, .{});
@@ -265,14 +265,14 @@ fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font)
     column.slider("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
     column.slider("Baseline end trim (of the width there)", &names.end_trim, .{ .max = 4 });
     column.slider("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
-    column.slider("Maximum turn per letter", &names.max_turn_per_letter, .{ .max = 45, .unit = .degrees });
+    column.slider("Maximum turn per grapheme cluster", &names.max_turn_per_cluster, .{ .max = 45, .unit = .degrees });
     column.slider("Maximum tilt from level", &names.max_tilt, .{ .max = 90, .unit = .degrees });
     column.slider("Height limit on a bend (of its radius)", &names.bend_limit, .{ .min = 0.1, .max = 1.5 });
     column.slider("Bounds overlap past the border", &names.overlap, .{ .max = 0.5 });
     column.slider("Margin", &names.margin, .{ .max = 0.8 });
-    column.slider("Maximum letter height", &names.tallest, .{ .min = 0.05, .max = 1 });
-    column.slider("Weight of span against letter height", &names.span_weight, .{});
-    column.slider("Maximum letter spacing (of letter height)", &names.max_spacing, .{ .max = 4 });
+    column.slider("Maximum cap height", &names.tallest, .{ .min = 0.05, .max = 1 });
+    column.slider("Weight of span against cap height", &names.span_weight, .{});
+    column.slider("Maximum tracking (of cap height)", &names.max_tracking, .{ .max = 4 });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
     column.divider();

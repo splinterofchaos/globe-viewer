@@ -14,11 +14,11 @@
 //!   labels.zig     country names fitted to their countries (with
 //!                  skeleton.zig for each country's medial axis,
 //!                  codepoints.zig for a name's Unicode code points,
-//!                  sdf_font.zig for the letters' pictures, fonts.zig
+//!                  sdf_font.zig for the glyph atlas, fonts.zig
 //!                  for the font list)
 //!   canvas.zig     text and flat shapes drawn over the globe (text.zig
 //!                  is their font, and faces.zig the font files both
-//!                  fonts take their letters from)
+//!                  fonts take their glyphs from)
 //!   menu.zig       the settings menu; ui.zig has its switches and sliders
 //!   search_box.zig the box a place's name is typed in, with places.zig
 //!                  for which places have that name and where they are,
@@ -121,7 +121,7 @@ const App = struct {
 
     /// Country names. `countries` are the outlines and medial axes the
     /// names are fitted to; `fonts` is what the menu offers and
-    /// `fallback_fonts` what stands in for letters the chosen one lacks;
+    /// `fallback_fonts` what stands in for code points the chosen one lacks;
     /// `name_font` is the one loaded, and `names_shown` the settings the
     /// names on screen were laid out with (null before the first time).
     countries: []const labels.Country = &.{},
