@@ -79,7 +79,10 @@ fn boxContains(box: [4]f32, lon: f32, lat: f32) bool {
     return lon >= box[0] and lat >= box[1] and lon <= box[2] and lat <= box[3];
 }
 
-/// Casts a ray east from the point and counts how many ring edges it crosses.
+/// Casts a ray east from the point and counts how many ring edges it crosses
+/// (the even-odd rule). Reference: Shimrat, M. (1962). Algorithm 112:
+/// Position of point relative to polygon. Communications of the ACM, 5(8).
+/// https://doi.org/10.1145/368637.368653
 fn ringContains(points: []const wf.Point, lon: f32, lat: f32) bool {
     var inside = false;
     var a = points[points.len - 1];

@@ -105,6 +105,8 @@ def main(tile_folder, zoom, output_path):
     width, height = size, size // 2
     print(f"re-spacing rows into {width} x {height}...")
 
+    # A latitude's row of the mosaic: the tile formula of
+    # https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames
     def mercator_row(lat_degrees):
         lat = math.radians(max(min(lat_degrees, 85.0511), -85.0511))  # the tiles stop here
         return (0.5 - math.log(math.tan(math.pi / 4 + lat / 2)) / (2 * math.pi)) * size

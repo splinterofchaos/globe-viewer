@@ -2,6 +2,11 @@
 //!
 //! `framing` works out where the camera has to be to show the place, and a
 //! `Flight` is the smooth move there from wherever it is now.
+//!
+//! The standard treatment of that move is van Wijk, J.J., and Nuij, W.A.A.
+//! (2003). Smooth and efficient zooming and panning. IEEE Symposium on
+//! Information Visualization. https://doi.org/10.1109/INFVIS.2003.1249004
+//! Read for the problem; `Flight` is not their optimal path.
 
 const std = @import("std");
 const math = @import("math.zig");

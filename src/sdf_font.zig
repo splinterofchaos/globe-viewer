@@ -13,6 +13,10 @@
 //! (shaping.zig). A glyph's picture is made the first time a name needs
 //! it, and kept in the atlas from then on. The atlas on the GPU is then
 //! out of date, until `upload` sends it again.
+//!
+//! Reference: Green, C. (2007). Improved Alpha-Tested Magnification for
+//! Vector Textures and Special Effects. SIGGRAPH 2007 course notes.
+//! https://cdn.akamai.steamstatic.com/apps/valve/2007/SIGGRAPH2007_AlphaTestedMagnification.pdf
 
 const std = @import("std");
 const texture = @import("texture.zig");

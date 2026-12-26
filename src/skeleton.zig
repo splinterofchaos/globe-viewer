@@ -16,6 +16,24 @@
 //!      border. Centres of triangles that share a side are joined (`build`).
 //!   4. The longest path through the resulting tree, counting wide parts
 //!      for more than narrow ones, is the shape's spine.
+//!
+//! References:
+//!   The medial axis: Blum, H. (1967). A transformation for extracting new
+//!   descriptors of shape. In Models for the Perception of Speech and
+//!   Visual Form, MIT Press.
+//!   The triangulation: Delaunay, B. (1934). Sur la sphère vide. Bulletin de
+//!   l'Académie des Sciences de l'URSS, 6.
+//!   `triangulate`: Bowyer, A. (1981). Computing Dirichlet tessellations.
+//!   The Computer Journal, 24(2). https://doi.org/10.1093/comjnl/24.2.162
+//!   Watson, D.F. (1981). Computing the n-dimensional Delaunay tessellation
+//!   with application to Voronoi polytopes. The Computer Journal, 24(2).
+//!   https://doi.org/10.1093/comjnl/24.2.167
+//!   `simplify`: Ramer, U. (1972). An iterative procedure for the polygonal
+//!   approximation of plane curves. Computer Graphics and Image
+//!   Processing, 1(3). Douglas, D., and Peucker, T. (1973). Algorithms for
+//!   the reduction of the number of points required to represent a
+//!   digitized line or its caricature. Cartographica, 10(2).
+//!   https://doi.org/10.3138/FM57-6770-U75U-7727
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -18,6 +18,9 @@
 //! the keyboard shortcuts work whatever the input language.
 //!
 //! Only Windows has an implementation; elsewhere these do nothing.
+//!
+//! Reference: the Win32 Input Method Manager,
+//! https://learn.microsoft.com/en-us/windows/win32/intl/input-method-manager
 
 const std = @import("std");
 const builtin = @import("builtin");

@@ -141,6 +141,9 @@ bool behind_globe(vec3 point, vec3 camera) {
 // lamp, where it has set below the horizon, the ambient light is all
 // there is.
 //
+// The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
+// Photometria.
+//
 // A program that includes this block first includes the globe block and
 // defines
 //     float terrain_height(vec2 uv, float level)
@@ -208,7 +211,8 @@ float ground_radius(float height, vec4 terrain) {
 // it (they would have gaps). So it goes in fine steps, half a pixel of the
 // height map each, wherever there might be something in the way, and
 // crosses the rest in long strides. A second texture tells it which is
-// which: the highest the ground gets around each place (highest_ground.zig).
+// which: the highest the ground gets around each place (highest_ground.zig,
+// which cites the maximum mipmaps of Tevs, Ihrke and Seidel).
 //
 // `uv` is sphere_uv(point). `light` points toward the light. `level` is the
 // mip level of the heights that suits the screen, and `texture_width` the
@@ -436,7 +440,11 @@ out vec4 frag_color;
 // sunken floor can be found the same way: walk along the ray from where it
 // enters the globe and stop where it goes below the floor. (This is "relief
 // mapping"; it is as detailed as the height map at any zoom. The other way,
-// a mesh, is the seabed program below.)
+// a mesh, is the seabed program below.) Reference: Policarpo, F., Oliveira,
+// M.M., and Comba, J.L.D. (2005). Real-time relief mapping on arbitrary
+// polygonal surfaces. Symposium on Interactive 3D Graphics and Games.
+// https://doi.org/10.1145/1053427.1053453 The search here is in world
+// space, not tangent space.
 const int WALK_STEPS = 72;
 const int REFINE_STEPS = 7;
 

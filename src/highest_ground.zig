@@ -15,6 +15,14 @@
 //! blends the four pixels nearest the place asked about, and with the
 //! neighbours included each of those four already covers all four, so the
 //! blend can never come out lower than the ground really gets there.
+//!
+//! References: this is the maximum mipmap of Tevs, A., Ihrke, I., and
+//! Seidel, H.-P. (2008). Maximum mipmaps for fast, accurate, and scalable
+//! dynamic height field rendering. Symposium on Interactive 3D Graphics and
+//! Games. https://doi.org/10.1145/1342250.1342279 (the structure; the
+//! traversal in shaders.glsl is not theirs). The pyramid itself: Williams,
+//! L. (1983). Pyramidal parametrics. SIGGRAPH '83.
+//! https://doi.org/10.1145/800059.801126
 
 const std = @import("std");
 const mipmap = @import("mipmap.zig");
