@@ -60,6 +60,28 @@ pub fn fromFileBytes(gpa: Allocator, file_bytes: []const u8, format: Format) !Te
     return fromPixels(gpa, pixels, size, format);
 }
 
+/// A decoded picture: RGBA with straight alpha, rows from the top.
+pub const Pixels = struct {
+    rgba: []u8,
+    size: [2]u32,
+
+    pub fn deinit(pixels: Pixels, gpa: Allocator) void {
+        gpa.free(pixels.rgba);
+    }
+};
+
+/// Decodes a PNG or JPEG without uploading it.
+pub fn decode(gpa: Allocator, file_bytes: []const u8) !Pixels {
+    var width: c_int = 0;
+    var height: c_int = 0;
+    var channels_in_file: c_int = 0;
+    const decoded = stbi_load_from_memory(file_bytes.ptr, @intCast(file_bytes.len), &width, &height, &channels_in_file, 4) orelse
+        return error.UnsupportedImage;
+    defer stbi_image_free(decoded);
+    const size = [2]u32{ @intCast(width), @intCast(height) };
+    return .{ .rgba = try gpa.dupe(u8, decoded[0 .. @as(usize, size[0]) * size[1] * 4]), .size = size };
+}
+
 /// Uploads pixels with a full mipmap chain.
 pub fn fromPixels(gpa: Allocator, pixels: []const u8, size: [2]u32, format: Format) !Texture {
     const chain = switch (format) {

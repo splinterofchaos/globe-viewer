@@ -170,6 +170,7 @@ const Baker = struct {
             .endonym_capitals = .empty,
             .kind = kind,
             .color = color,
+            .code = @splat(0),
             .first_ring = @intCast(b.rings.items.len),
             .num_rings = 0,
             .split_lon = if (split) |s| @floatCast(s.lon) else std.math.nan(f32),
@@ -581,6 +582,7 @@ fn addCountries(b: *Baker, arena: Allocator, features: []const Json) !void {
         }
 
         const feature = try b.addFeature(.country, name, color -| 1, split);
+        if (adm0.len == 3) b.features.items[feature].code[0..3].* = adm0[0..3].*;
         if (endonyms.of(adm0)) |endonym| {
             b.features.items[feature].endonym = try b.addName(endonym.name);
             b.features.items[feature].endonym_capitals = try b.addName(endonym.capitals);

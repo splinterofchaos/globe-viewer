@@ -9,6 +9,8 @@ from a height map.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
 - Whatever is under the cursor is named: a country, sea, gulf or lake.
+- Over the globe the cursor is a picture: the flag of the country it points
+  at, a paper boat on water, a crab on the sea floor.
 - The **gear** in the top-left corner opens the settings.
 - Type a name in the **search box** beside the gear and the globe turns to
   that country, continent, sea, ocean or lake. A country's name can be
@@ -131,6 +133,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/cursor_shape.zig` | the mouse cursor's silhouette, read from Windows, for the shadow it casts |
+| `src/cursor_picture.zig` | the cursors the app draws itself: a flag on a pole, a paper boat, a crab |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
@@ -143,6 +146,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
+| `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol and stb (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
@@ -217,6 +221,25 @@ looked up in the cursor's bitmap by projective texture mapping from the
 eye. The bitmap is whatever cursor is showing, read from Windows
 (`cursor_shape.zig`). A lamp that lies in the cut-out's plane sees it
 edge-on, and the shadow thins to a line, as a sheet of paper's would.
+
+Over the globe the system's cursor is hidden and the app draws its own
+("Picture cursor"), chosen by a point-in-polygon test under the pointer:
+the flag of the country there, on a pole whose foot is the hot spot; a
+paper boat on a sea or lake; a crab when "Sea floor" is on. The pictures
+are rasterised on the CPU at their on-screen size (`cursor_picture.zig`):
+the flag is a PNG from `assets/flags`, box-filtered down, and the pole,
+boat and crab are vector shapes filled with 4x4 supersampling. The result
+is drawn as one textured rectangle at the pointer, and its alpha channel
+is the silhouette its shadow is cast from, exactly as for the system's
+cursor. A country with no flag file keeps the system's cursor.
+
+The flags are not in the repository. `zig build flags` fetches them: the
+file each country's Wikidata item names as its flag image, as Wikimedia
+Commons renders it 250 pixels wide, and a `CREDITS.md` with each file's
+author and licence, which the "Sources and licences" dialogue shows as a
+page of its own. The map files name each country's flag by its Natural
+Earth code (`ADM0_A3`), so `zig build bake` has to have been run since
+this was added.
 
 In the menu the lamp is placed with a ball: the ball is the globe as the
 camera sees it, with the lamp standing on it, lit as the globe will be.

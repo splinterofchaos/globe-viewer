@@ -101,8 +101,10 @@ pub const Sources = struct {
     row_pixels: f32 = row_height,
 
     /// Parses the embedded documents into pages, allocated from `arena`.
-    /// `gpa` is kept for the row cache.
-    pub fn init(gpa: Allocator, arena: Allocator) !Sources {
+    /// `gpa` is kept for the row cache. `with_assets` is Markdown that
+    /// came with the assets instead (the flags' credits), or null: each
+    /// level-2 section of it is a page too.
+    pub fn init(gpa: Allocator, arena: Allocator, with_assets: ?[]const u8) !Sources {
         const blocks = try markdown.parse(arena, documents.sources);
         var pages: std.ArrayList(Page) = .empty;
         var start: usize = 0;
@@ -111,6 +113,19 @@ pub const Sources = struct {
             if (!starts_page) continue;
             try pages.append(arena, pageOf(blocks[start..i], pages.items.len == 0));
             start = i;
+        }
+
+        // Those pages go before the last, which the licence texts follow.
+        const last_is_first = pages.items.len == 0;
+        if (with_assets) |text| {
+            const more = try markdown.parse(arena, text);
+            var from: usize = 0;
+            for (more, 0..) |block, i| {
+                if (i == 0 or !std.meta.eql(block.kind, .{ .heading = 2 })) continue;
+                try pages.append(arena, pageOf(more[from..i], false));
+                from = i;
+            }
+            if (more.len > 0) try pages.append(arena, pageOf(more[from..], false));
         }
 
         // The last section, followed by each licence text under a level-3
@@ -122,7 +137,7 @@ pub const Sources = struct {
             try last.appendSlice(arena, try markdown.parse(arena, heading));
             try last.append(arena, .{ .kind = .verbatim, .text = std.mem.trim(u8, licence.text, "\r\n") });
         }
-        try pages.append(arena, pageOf(try last.toOwnedSlice(arena), pages.items.len == 0));
+        try pages.append(arena, pageOf(try last.toOwnedSlice(arena), last_is_first));
 
         return .{ .gpa = gpa, .pages = try pages.toOwnedSlice(arena) };
     }

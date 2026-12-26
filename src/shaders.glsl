@@ -1023,3 +1023,35 @@ void main() {
 @end
 
 @program text text_vs text_fs
+
+// ---------------------------------------------------------------------------
+// The cursor, when the app draws it (cursor_picture.zig): one textured
+// rectangle, pixel for pixel.
+
+@vs sprite_vs
+layout(binding=0) uniform sprite_vs_params {
+    vec4 viewport; // xy = size in pixels
+    vec4 area;     // xy = top-left corner in pixels, zw = size
+};
+in vec2 corner; // x = 0..1 across, y = -1..1 down (the line program's quad)
+out vec2 uv;
+
+void main() {
+    uv = vec2(corner.x, corner.y * 0.5 + 0.5);
+    vec2 clip = (area.xy + uv * area.zw) / viewport.xy * 2.0 - 1.0;
+    gl_Position = vec4(clip.x, -clip.y, 0.5, 1.0);
+}
+@end
+
+@fs sprite_fs
+layout(binding=0) uniform texture2D sprite_picture;
+layout(binding=0) uniform sampler sprite_sampler;
+in vec2 uv;
+out vec4 frag_color;
+
+void main() {
+    frag_color = texture(sampler2D(sprite_picture, sprite_sampler), uv);
+}
+@end
+
+@program sprite sprite_vs sprite_fs

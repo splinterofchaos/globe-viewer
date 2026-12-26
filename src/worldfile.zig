@@ -19,7 +19,7 @@
 
 const std = @import("std");
 
-pub const magic: [8]u8 = "GLOBE\x00\x00\x03".*;
+pub const magic: [8]u8 = "GLOBE\x00\x00\x04".*;
 pub const no_group: u32 = 0xFFFF_FFFF;
 
 pub const FeatureKind = enum(u32) { sea = 0, country = 1, lake = 2 };
@@ -65,6 +65,9 @@ pub const Feature = extern struct {
     kind: FeatureKind,
     /// Index into the app's country palette (neighbours get different values).
     color: u32,
+    /// A country's code in Natural Earth (`ADM0_A3`: three capitals, then
+    /// a zero), which its flag's file is named by. Zeroes for a sea or lake.
+    code: [4]u8,
     first_ring: u32,
     num_rings: u32,
     /// A country that straddles two continents (Russia) is cut along a
@@ -74,6 +77,11 @@ pub const Feature = extern struct {
     split_group: u32,
     /// min_lon, min_lat, max_lon, max_lat
     bbox: [4]f32,
+
+    /// The code without its padding; empty for a sea or lake.
+    pub fn codeText(feature: *const Feature) []const u8 {
+        return std.mem.sliceTo(&feature.code, 0);
+    }
 };
 
 pub const Part = extern struct {

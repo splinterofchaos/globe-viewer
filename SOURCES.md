@@ -31,6 +31,25 @@ Some changes from the wikidata set were made, such as to use
 - Palestine: We went with the Arabic label, but Wikimedia didn't list an
   official langauge.
 
+## Flags
+
+Over land the cursor is the flag of the country it points at. Each flag is
+the file that the country's Wikidata item names as its flag image
+(property P41), rendered as a PNG by Wikimedia Commons
+(<https://commons.wikimedia.org>) and scaled down to the cursor's size.
+
+Of the 242 flags, 239 are in the public domain or under CC0; the others
+are under CC BY 2.5, CC BY-SA 3.0 and Oman's Open Government Licence. The
+"Flag credits" page of this dialogue lists every file with its author,
+licence and revision.
+
+Sixteen places on the map have no flag image on their Wikidata item, among
+them Palestine, Western Sahara and Antarctica. The cursor stays the
+system's over those.
+
+The flagpole, the paper boat shown over water and the crab shown on the
+sea floor are drawn by the program itself.
+
 ## Height data
 
 ### Terrain Tiles

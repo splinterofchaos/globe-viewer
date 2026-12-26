@@ -58,6 +58,12 @@ pub const Settings = struct {
         /// its shadow under it).
         cursor_shadow: bool = true,
         cursor_tilt: f64 = 35,
+        /// Over the globe the app draws the cursor itself, in place of the
+        /// system's: the flag of the country pointed at, a paper boat on
+        /// water, a crab on the sea floor when that is shown.
+        picture_cursor: bool = true,
+        /// The size of that cursor; at 1 a flag is 18 logical pixels high.
+        picture_cursor_size: f64 = 1,
         /// How many times taller than life the land stands out from the
         /// globe, and how many times deeper the sea floor is sunk into it;
         /// 0 leaves that part of the globe perfectly smooth.

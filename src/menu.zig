@@ -235,6 +235,9 @@ fn renderSection(column: *ui.Column, render: *Settings.Render) void {
         if (render.cursor_shadow) column.slider("Cursor tilt off the map", &render.cursor_tilt, .{ .max = 80, .unit = .degrees });
     }
     column.divider();
+    column.toggle("Picture cursor: flag, boat or crab", &render.picture_cursor);
+    if (render.picture_cursor) column.slider("Picture cursor size", &render.picture_cursor_size, .{ .min = 0.5, .max = 3 });
+    column.divider();
     column.slider("Grid lines", &render.grid, .{});
     column.slider("Glow around the globe", &render.glow, .{});
     column.divider();

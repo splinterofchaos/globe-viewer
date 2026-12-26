@@ -47,6 +47,7 @@ const text = @import("text.zig");
 const style = @import("style.zig");
 const canvas_zig = @import("canvas.zig");
 const cursor_shape = @import("cursor_shape.zig");
+const cursor_picture = @import("cursor_picture.zig");
 const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
@@ -149,9 +150,13 @@ const App = struct {
 
     /// What the cursor is on, for the name tag.
     hovered: ?picking.Hit = null,
-    /// The cursor whose silhouette the renderer has, for its shadow
-    /// (as `cursor_shape.showing` identifies it).
-    cursor_showing: usize = 0,
+    /// The cursor that the renderer has, for drawing it and casting its
+    /// shadow, and the scale its picture was drawn at.
+    cursor_look: CursorLook = .{ .system = 0 },
+    cursor_scale: f32 = 0,
+    /// Whether that cursor has a picture, which the app draws in place of
+    /// the system's cursor.
+    cursor_drawn: bool = false,
     /// For the frames-per-second readout: what has been counted since the
     /// number on screen was last refreshed.
     frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
@@ -260,7 +265,7 @@ fn start() !void {
         else => return err,
     };
     app.canvas = .{ .gpa = app.gpa, .font = &app.font };
-    app.sources = try .init(app.gpa, app.arena);
+    app.sources = try .init(app.gpa, app.arena, flagCredits());
 
     // Small countries and lakes are only in the detailed map.
     app.places = try places_zig.list(app.arena, app.meshes[1].world);
@@ -290,6 +295,14 @@ fn start() !void {
     app.target_altitude = app.camera.altitude();
 
     ime.install(sapp.win32GetHwnd());
+}
+
+/// The credits of the flags, which tools/fetch_flags.py writes beside them
+/// for the "Sources and licences" dialogue; null when there are no flags.
+fn flagCredits() ?[]const u8 {
+    const bytes = readAsset("flags/CREDITS.md") catch return null;
+    defer app.gpa.free(bytes);
+    return app.arena.dupe(u8, bytes) catch null;
 }
 
 /// Reads a file from the assets folder, which is looked for next to the
@@ -660,17 +673,76 @@ fn onFrame() callconv(.c) void {
     });
 }
 
-/// Keeps the renderer's copy of the cursor's silhouette the one on screen.
-fn syncCursorShape() void {
+/// What the cursor looks like. Over the globe the app draws its own in
+/// place of the system's (the "Picture cursor" setting): a country's flag,
+/// a paper boat on water, a crab on the sea floor.
+const CursorLook = union(enum) {
+    /// The system's cursor, as `cursor_shape.showing` identifies it.
+    system: usize,
+    /// The flag of the country with this code (`wf.Feature.code`).
+    flag: [4]u8,
+    boat,
+    crab,
+};
+
+/// The cursor for what the mouse is on now.
+fn wantedCursor() CursorLook {
     // A pretended cursor is the arrow. (The window's own cursor is no
     // guide then: with no real mouse over it, it is still the hourglass
     // that Windows gives a program as it starts.)
-    const showing = if (app.options.fixed_cursor != null) cursor_shape.systemArrow() else cursor_shape.showing();
-    if (showing == app.cursor_showing) return;
-    app.cursor_showing = showing;
-    const shape = cursor_shape.read(app.gpa, showing) catch null;
-    defer if (shape) |read| read.deinit(app.gpa);
-    app.renderer.setCursorShape(app.gpa, shape) catch {};
+    const system: CursorLook = .{ .system = if (app.options.fixed_cursor != null) cursor_shape.systemArrow() else cursor_shape.showing() };
+    const render = app.settings.render;
+    if (!render.picture_cursor or overMenu()) return system;
+    const at = cursor() orelse return system;
+    const point = app.camera.pick(at, aspect()) orelse return system;
+
+    // Every kind of thing counts here, whatever the name tag is set to name.
+    const lon_lat = camera_zig.toLonLatDegrees(point);
+    const world = app.meshes[1].world;
+    const water: CursorLook = if (render.sea_floor) .crab else .boat;
+    const hit = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]), .{}) orelse return water;
+    const feature = &world.features[hit.feature];
+    return switch (feature.kind) {
+        .country => if (feature.code[0] != 0) .{ .flag = feature.code } else system,
+        // A lake has no floor in the height map: it is always water.
+        .lake => .boat,
+        .sea => water,
+    };
+}
+
+/// Keeps the renderer's cursor the one for what the mouse is on, and the
+/// system's cursor hidden while the app draws its own.
+fn syncCursorShape() void {
+    const wanted = wantedCursor();
+    const scale = sapp.dpiScale() * @as(f32, @floatCast(std.math.clamp(app.settings.render.picture_cursor_size, 0.5, 4)));
+    const same = std.meta.eql(wanted, app.cursor_look) and (wanted == .system or scale == app.cursor_scale);
+    if (!same) {
+        app.cursor_look = wanted;
+        app.cursor_scale = scale;
+        const shape: ?cursor_shape.Shape = switch (wanted) {
+            .system => |showing| cursor_shape.read(app.gpa, showing) catch null,
+            // A country whose flag is not in the assets keeps the system's cursor.
+            .flag => |code| flagCursor(code, scale) catch cursor_shape.read(app.gpa, cursor_shape.showing()) catch null,
+            .boat => cursor_picture.paperBoat(app.gpa, scale) catch null,
+            .crab => cursor_picture.crab(app.gpa, scale) catch null,
+        };
+        defer if (shape) |made| made.deinit(app.gpa);
+        app.cursor_drawn = if (shape) |made| made.picture != null else false;
+        app.renderer.setCursorShape(app.gpa, shape) catch {
+            app.cursor_drawn = false;
+        };
+    }
+    sapp.showMouse(!app.cursor_drawn);
+}
+
+/// A country's flag on its pole, from the flag's file in the assets.
+fn flagCursor(code: [4]u8, scale: f32) !cursor_shape.Shape {
+    var name: [24]u8 = undefined;
+    const bytes = try readAsset(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
+    defer app.gpa.free(bytes);
+    const flag = try texture.decode(app.gpa, bytes);
+    defer flag.deinit(app.gpa);
+    return cursor_picture.flag(app.gpa, flag.rgba, flag.size, scale);
 }
 
 /// The cursor in framebuffer pixels while it points at the globe: not at

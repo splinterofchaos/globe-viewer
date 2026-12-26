@@ -125,7 +125,8 @@ pub const Frame = struct {
     /// or null to leave the names out.
     name_atlas: ?texture.Texture = null,
     /// The mouse cursor's hot spot in framebuffer pixels from the top-left
-    /// corner, while it points at the globe; its shadow is cast from there.
+    /// corner, while it points at the globe; its shadow is cast from there,
+    /// and a cursor that has a picture is drawn there.
     pointer: ?[2]f32 = null,
 };
 
@@ -189,6 +190,7 @@ pub const Renderer = struct {
     label_pipeline: sg.Pipeline,
     draped_label_pipeline: sg.Pipeline,
     canvas_pipeline: sg.Pipeline,
+    sprite_pipeline: sg.Pipeline,
 
     screen_triangle: sg.Buffer,
     line_quad: sg.Buffer,
@@ -212,9 +214,11 @@ pub const Renderer = struct {
     /// and light it, and the highest ground round about each place, which
     /// lets cast shadows be found quickly. Null until it has loaded.
     terrain: ?texture.HeightTextures = null,
-    /// The mouse cursor's silhouette, for its shadow; see `setCursorShape`.
-    cursor: ?struct { coverage: texture.Texture, hot_spot: [2]f32, body: [2]f32 } = null,
+    /// The mouse cursor: its silhouette, for its shadow, and its picture
+    /// if the app is to draw it. See `setCursorShape`.
+    cursor: ?struct { coverage: texture.Texture, hot_spot: [2]f32, body: [2]f32, picture: ?texture.Texture } = null,
     cursor_sampler: sg.Sampler,
+    sprite_sampler: sg.Sampler,
 
     const max_canvas_vertices = 60_000;
 
@@ -282,6 +286,13 @@ pub const Renderer = struct {
         canvas.layout.attrs[shd.ATTR_text_color0].format = .UBYTE4N;
         canvas.colors[0].blend = alpha_blend;
 
+        var sprite: sg.PipelineDesc = .{
+            .shader = sg.makeShader(shd.spriteShaderDesc(sg.queryBackend())),
+            .primitive_type = .TRIANGLE_STRIP,
+        };
+        sprite.layout.attrs[shd.ATTR_sprite_corner].format = .FLOAT2;
+        sprite.colors[0].blend = alpha_blend;
+
         const screen_triangle = [_][2]f32{ .{ -1, -1 }, .{ 3, -1 }, .{ -1, 3 } };
         const line_quad = [_][2]f32{ .{ 0, -1 }, .{ 0, 1 }, .{ 1, -1 }, .{ 1, 1 } };
 
@@ -298,6 +309,7 @@ pub const Renderer = struct {
             .label_pipeline = sg.makePipeline(label),
             .draped_label_pipeline = sg.makePipeline(draped_label),
             .canvas_pipeline = sg.makePipeline(canvas),
+            .sprite_pipeline = sg.makePipeline(sprite),
             .screen_triangle = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(&screen_triangle) }),
             .line_quad = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(&line_quad) }),
             .canvas_vertices = sg.makeBuffer(.{
@@ -318,15 +330,24 @@ pub const Renderer = struct {
             .label_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .max_lod = 2 }),
             .blank_map = try texture.fromPixels(gpa, &.{ 255, 255, 255, 255 }, .{ 1, 1 }, .rgba),
             .cursor_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .wrap_u = .CLAMP_TO_EDGE, .wrap_v = .CLAMP_TO_EDGE }),
+            // The picture is drawn at its own size, from its first mip level.
+            .sprite_sampler = sg.makeSampler(.{ .min_filter = .NEAREST, .mag_filter = .NEAREST, .max_lod = 0, .wrap_u = .CLAMP_TO_EDGE, .wrap_v = .CLAMP_TO_EDGE }),
         };
     }
 
-    /// Replaces the silhouette that the cursor's shadow is cast from.
+    /// Replaces the cursor: the silhouette that its shadow is cast from
+    /// and, for a cursor with a picture, what is drawn at the pointer.
     pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape) !void {
-        if (r.cursor) |old| old.coverage.deinit();
+        if (r.cursor) |old| {
+            old.coverage.deinit();
+            if (old.picture) |picture| picture.deinit();
+        }
         r.cursor = null;
         const new = shape orelse return;
+        const picture = if (new.picture) |rgba| try texture.fromPixels(gpa, rgba, .{ new.side, new.side }, .rgba) else null;
+        errdefer if (picture) |uploaded| uploaded.deinit();
         r.cursor = .{
+            .picture = picture,
             .coverage = try texture.fromPixels(gpa, new.coverage, .{ new.side, new.side }, .gray),
             .hot_spot = new.hot_spot,
             .body = new.body,
@@ -632,7 +653,25 @@ pub const Renderer = struct {
             sg.draw(0, r.num_label_vertices, 1);
         };
 
-        // 5. The canvas, one layer (clip rectangle) at a time.
+        // 5. The cursor, if it is one the app draws: over the globe and
+        // its names, under the menu.
+        if (r.cursor) |drawn| if (drawn.picture) |picture| if (frame.pointer) |pointer| {
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = r.line_quad;
+            bindings.views[shd.VIEW_sprite_picture] = picture.view;
+            bindings.samplers[shd.SMP_sprite_sampler] = r.sprite_sampler;
+            const side: f32 = @floatFromInt(picture.width);
+            const params: shd.SpriteVsParams = .{
+                .viewport = viewport,
+                .area = .{ @floor(pointer[0]) - drawn.hot_spot[0], @floor(pointer[1]) - drawn.hot_spot[1], side, side },
+            };
+            sg.applyPipeline(r.sprite_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_sprite_vs_params, sg.asRange(&params));
+            sg.draw(0, 4, 1);
+        };
+
+        // 6. The canvas, one layer (clip rectangle) at a time.
         const vertices = frame.canvas.vertices.items[0..@min(frame.canvas.vertices.items.len, max_canvas_vertices)];
         if (vertices.len > 0) {
             sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(vertices) }, .dst = .{ .buffer = r.canvas_vertices } });
