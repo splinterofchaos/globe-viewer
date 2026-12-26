@@ -1,0 +1,7 @@
+# Text is kept with LF line endings, whatever the computer.
+* text=auto eol=lf
+
+*.ttf binary
+*.otf binary
+*.jpg binary
+*.png binary

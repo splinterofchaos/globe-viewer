@@ -1,0 +1,417 @@
+# Globe
+
+A political-map globe you turn with the mouse, in the style of a classroom
+wall map: every country a different colour, blue seas, and mountains shaded
+from a height map.
+
+- **Drag** to turn the globe; let go while moving and it keeps spinning a little.
+- **Scroll** to zoom toward the cursor.
+- Countries have their names written on them, curved along the country
+  where that suits its shape.
+- Whatever is under the cursor is named: a country, sea, gulf or lake.
+- The **gear** in the top-left corner opens the settings.
+- Type a name in the **search box** beside the gear and the globe turns to
+  that country, continent, sea, ocean or lake. A country's name can be
+  typed in its own language, with an input method editor (IME) where that
+  is how the language is typed: 日本 finds Japan.
+
+| Key | |
+| --- | --- |
+| `T` | terrain lighting on/off |
+| `F` | country colours on/off |
+| `B` | borders and coastlines on/off |
+| `R` or `Home` | back to the starting view |
+| `/` or `Ctrl`+`F` | type in the search box |
+| `F11` | full screen |
+| `Esc` | close the settings, or quit |
+
+While a name is being typed the keys belong to the search box: `Enter` goes
+to the first match in its list, the up and down arrows choose another,
+`Delete` empties the box, and `Esc` or a click on the globe gives the keys
+back.
+
+## Settings
+
+The gear drops down five sections; click one to open it.
+
+- **Render**: brightness, colour strength, borders, how far mountains stand
+  up, whether the sea shows its floor (and how far that sinks) or is plain
+  water, terrain lighting (one switch; with it, how intense the lighting
+  is, and a ball with a lamp on it for placing the light), grid lines, glow.
+- **Names**: the country names written on the map: in English or as
+  endonyms (each country's name in its own language), their font, opacity,
+  halo and smallest size, and how each is fitted to its country (see
+  "Country names" below).
+- **Filter**: which kinds of thing the cursor names.
+- **Search**: how the camera flies to a place that was searched for (how
+  long it takes, how high it climbs on the way, what becomes of the zoom),
+  and which kinds of place are found (see "Searching for a place" below).
+- **Config**: zoom speed, spinning, starting where you left off, a
+  frames-per-second readout, reset.
+
+The three relief sliders have their limits written under each end of the
+track, with a pair of arrows that move that limit down or up, for when the
+range is too narrow (or too wide to set finely).
+
+Changes are saved as you make them, in `settings.json` next to the program
+(`zig-out/bin/settings.json`), and loaded at the next start. The file is
+plain JSON and can be edited by hand; delete it to go back to the defaults.
+
+## Running it on another computer
+
+Copy `globe.exe` and the `assets` folder (together, about 170 MB) from
+`zig-out/bin`; nothing needs installing. It needs 64-bit Windows 10 or 11
+and a graphics card that does Direct3D 11. Leave out `settings.json` (your
+own settings) and `globe.pdb` (debugging information). Build it with
+
+    zig build -Dcpu=baseline
+
+first: an ordinary build is tuned to the processor it was built on and may
+not start on an older one.
+
+## Building
+
+Needs [Zig](https://ziglang.org) 0.16.
+
+```
+zig build run
+```
+
+The first build downloads the one dependency (sokol) and takes a minute or
+so. The finished program is `zig-out/bin/globe.exe`, with its `assets` folder
+beside it; those two together are the whole app and can be copied anywhere.
+
+Other steps: `zig build test` runs the unit tests, and `zig build bake`
+regenerates the map files (see below).
+
+## Using a different map picture
+
+The built-in map is drawn from vector data, but any image that covers the
+whole world in the *equirectangular* projection (twice as wide as tall,
+longitude and latitude evenly spaced, Greenwich in the middle) can be wrapped
+around the globe instead:
+
+```
+zig build run -- --map path/to/map.jpg
+```
+
+or drop the image file onto the window. The picture replaces the country
+colours and is remembered in the settings; the Render section has a button
+to go back to the built-in map, and switches to put the built-in colours
+and borders on top of the picture.
+
+Maps drawn in other projections (Robinson, Equal Earth, Winkel Tripel: most
+printed wall maps) have to be re-projected first or they will not line up.
+
+## How it is put together
+
+| | |
+| --- | --- |
+| `src/main.zig` | the window, mouse and keyboard, and what happens each frame |
+| `src/camera.zig` | the orbiting camera and the "grab the globe" maths |
+| `src/picking.zig` | which country, sea or lake is at a longitude and latitude |
+| `src/renderer.zig` | all the drawing |
+| `src/shaders.glsl` | the GPU side of the drawing |
+| `src/settings.zig` | everything the menu can change, and its file |
+| `src/menu.zig` | the gear menu and what is in each section |
+| `src/ui.zig` | the menu's switches, sliders and buttons |
+| `src/search_box.zig` | the search box and its list of matches |
+| `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
+| `src/places.zig` | which places a typed name fits, and where on the globe a place is |
+| `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
+| `src/labels.zig` | country names: where each goes, and its letters as triangles |
+| `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
+| `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
+| `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
+| `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
+| `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
+| `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joined and stacked letters, right-to-left (HarfBuzz) |
+| `src/sdf_font.zig`, `src/fonts.zig` | the names' font at any size, the list of fonts on offer, and the fonts that fill in for other scripts |
+| `src/canvas.zig`, `src/text.zig` | text and flat shapes drawn over the globe, and their font |
+| `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it letters, for both of the above |
+| `src/style.zig` | every colour and line width, in one place |
+| `src/math.zig` | vectors and matrices |
+| `src/worldfile.zig` | the format of the baked map files |
+| `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
+| `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
+
+The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
+sphere, which gives the ocean, the sky glow and the grid lines. Countries and
+lakes are triangle meshes lying on that sphere, and borders are thin quads.
+Finding what is under the cursor is done on the CPU with a point-in-polygon
+test, so it is exact at any zoom.
+
+Each frame the land is drawn first and the sea after it, so that the depth
+buffer keeps the sea from being worked out where land already covers it:
+lighting a pixel is the costly part of the frame.
+
+The terrain is one surface, described by `assets/heights.png`: the height
+of the land and the depth of the sea floor, one metre per step. It is used
+for two things, the shape and the light.
+
+**The shape.** The land's vertices are moved outward by their height (times
+the "Mountain height" setting), so mountain ranges stand up at the globe's
+edge and hide what is behind them; the land mesh has a point every quarter
+of a degree for this. The sea floor is sunk by "Sea floor depth" times the
+real depth, in one of two ways, chosen by the "Sea floor as a mesh" switch:
+as a mesh (a grid over the whole globe, built at startup, with a point
+every quarter of a degree), or per pixel, where the sphere shader walks
+along each view ray until it goes below the floor. The mesh is smoother and
+cleaner at steep faces; per pixel is as detailed as the height map.
+
+**The light.** One light shines on that surface, and "Terrain lighting"
+switches it on and off. Everything that gives the map its relief follows
+from it, worked out per pixel by one function (`terrain_light` in
+`shaders.glsl`):
+
+- A slope is bright or dark according to how squarely it faces the light.
+  The slope is that of the surface as drawn, exaggeration included, but
+  read from the height map at the screen's own detail, so it shows what is
+  too fine for the mesh. That detail runs out at about 2.4 km, so very
+  close views are smooth rather than sharp.
+- Ground that has a mountain between it and the light is in shadow. This is
+  found by ray tracing through the height map: the shader walks from the
+  pixel's point toward the light and checks whether the ground anywhere
+  stands above the line walked. With a low light that line is long (a
+  shadow can be twenty times as long as its mountain is high), so the walk
+  takes fine steps only where something might be in the way and crosses the
+  rest in long strides. A second texture, made when the height map is
+  loaded, tells it which is which: the highest the ground gets around each
+  place, at every scale (`highest_ground.zig`).
+- Whatever the light does not reach, for either reason, is left with the
+  ambient light, which comes from everywhere and is a little cooler.
+  "Lighting intensity" sets the balance: at 0 all the light is ambient and
+  the map is in flat colours; at 1 there is none, and what the lamp does
+  not reach is black.
+
+So a slope facing away from the light and ground in a cast shadow are
+equally dark, and making the mountains taller makes their slopes stand out
+more and their shadows longer, all together. The sea floor, when shown, is
+part of the same surface; without it the sea is a level sheet that the
+land's shadows fall on.
+
+The light is a lamp at a place (`lamp.zig`): a point of light at some
+height above the globe. Its place is kept as the camera sees it, so it
+stays put on the screen while the globe turns under it. Straight under the
+lamp the map is in exactly its own colours; further round the globe the
+light falls more aslant, which is dimmer and throws longer shadows; and
+where the lamp has set below the horizon there is only the ambient light.
+
+In the menu the lamp is placed with a ball: the ball is the globe as the
+camera sees it, with the lamp standing on it, lit as the globe will be.
+Drag to roll the ball and the lamp with it, round to the far side if you
+like. The upright line beside it is the lamp's height: a lamp far away
+lights nearly half the globe evenly, like the sun, and a lamp close by
+lights a small cap of it.
+
+(For the second or two that the height map takes to load, and if its file
+is missing, the globe is smooth and in flat colours.)
+
+### Country names
+
+Names are placed the way map-making software places curved labels, by the
+country's medial axis: the line down the middle of every limb of its shape.
+
+1. Points are put evenly along the country's border and joined into a
+   Delaunay triangulation. The centres of the triangles' circles that fall
+   inside the country are points of the medial axis, and each circle's
+   radius is the distance from there to the border.
+2. The longest path through the medial axis (counting wide parts for more
+   than narrow ones) is the country's spine. Smoothed, it becomes the
+   *baseline* the name is written along.
+3. The baseline's ends are cut back. A medial axis ends by running into a
+   corner of the shape, so the spine of a broad country turns toward a
+   corner at each end (in the United States, up to Washington state and up
+   to Maine), and a name along all of it would sag for no visible reason.
+   Each end is cut back to where the country is wide for how near the end
+   it is, and the line carries straight on from there to the border. A
+   long limb, like Italy's, is narrow for its length and is kept.
+4. A compact country (Belarus, France) is all corners, and nothing useful
+   is left of its spine. Its baseline is a straight line through its
+   widest place, along its long axis (the principal axis of its area).
+5. Every stretch of the baseline is tried as the name's place. Its *text
+   bounds* reach as far to each side as the border leaves room, and a
+   little past it, so they need not be centred on the baseline. Where the
+   baseline bends, the bounds are also kept from being too tall for the
+   bend. The stretch chosen is the one where the name is both tall and
+   long: its score is the letter height times the length the name spans,
+   each weighted as the menu sets.
+6. The name is set out flat, as a rectangle of text, with its letters
+   spread apart to span the bounds (up to a limit). The rectangle is then
+   bent along the baseline, so the letters lean and widen with the bend.
+
+Each country is fitted on a flat map of its own, centred on the middle of
+its area (not the average of its border points, which crowd along intricate
+coasts and would drag the centre toward them).
+
+The Names section of the menu sets how this is done:
+
+- Baseline smoothing, and how far its ends are cut back.
+- How far a baseline may turn along one name, altogether and for each
+  letter (a short name is pulled apart by a bend that a long one follows
+  easily), and how steeply a name may be tilted away from level.
+- How tall the bounds may be on a bend, how far they may cross the border,
+  and the margin inside them.
+- The largest letter size, how much a long span counts against tall
+  letters, and how far apart letters may be spread.
+
+"Show medial axes and
+bounds" draws the medial axis (grey), baseline (blue) and text bounds (red)
+of every country.
+
+Names normally lie on a smoothed version of the raised land and are drawn
+over everything, which keeps the letters even. "Drape over the terrain"
+lays them on the land itself instead: they follow every rise, and
+mountains in front of them hide them.
+
+The letters are drawn from a distance-field atlas, so one texture stays
+sharp from a few pixels tall to hundreds. Any `.ttf` or `.otf` put in
+`assets/fonts` appears in the menu's font list, after which come the common
+Windows fonts found on the computer.
+
+**Endonyms.** With "Endonyms" switched on, a country is labelled with its
+name in its own language: 日本, Türkiye, Deutschland, Россия, مصر, भारत. The names are
+a table in `tools/endonyms.zig` (the everyday short form, in the language
+most of the country speaks), baked into the map files beside the English
+ones.
+
+The chosen font rarely has every script, so a letter it lacks is taken
+from the first of a list of fonts that has it (`fonts.zig`). First in the
+list are the app's own, in `assets/fonts/scripts`: Noto fonts for Armenian,
+Georgian, Hebrew, Ethiopic, Thai, Lao, Chinese, Korean, Arabic, Devanagari,
+Bengali, Sinhala, Thaana, Tibetan, Khmer and Burmese, in the weight of the
+app's Noto Sans. After them come some that Windows has. This is font
+fallback, the way a browser shows mixed scripts. A font for one script has
+no Latin capitals to measure, so its letters are sized as they would be
+beside the chosen font's in a line of text.
+
+Every name, English ones too, is shaped: turned from letters into the
+font's glyphs and the place of each (`shaping.zig`). This is what kerns
+"AV", joins Arabic letters and runs them from the right, and stacks the
+parts of a syllable in the scripts of India and its neighbours. The rules
+are in the fonts; [HarfBuzz](https://github.com/harfbuzz/harfbuzz), the
+shaper that browsers use, follows them. The shaped line is then bent along
+the country's baseline as one piece, so joined letters stay joined round a
+curve. Scripts whose letters stand apart are spread out to fill a long
+country; Arabic, Devanagari and Bengali are only spread between words,
+since their letters are joined by a line that spreading would break.
+
+A country keeps its English name when no font has all the letters of its
+endonym.
+
+Where every font came from (the exact file, its version, licence and
+SHA-256) is recorded in `assets/fonts/PROVENANCE.md`.
+`python tools/fetch_fonts.py` checks the files against that record, fetches
+any that are missing, and writes the record again.
+
+Chinese, Japanese and Korean names
+follow the baseline like any other, as a row of characters, or as a column
+read from the top where the baseline is steeper than 45 degrees, so that
+no character lies on its side. Their letter height is the height of the
+characters themselves, since they have no capitals. The name tag at the cursor stays in English, so
+pointing at a country translates its label.
+
+### Searching for a place
+
+What can be found is every country, sea and lake in the detailed map file,
+and its continents and oceans (`places.zig`).
+
+1. **Matching.** Names are compared in a plain form: small letters with
+   their accents taken off and punctuation dropped, so `cote divoire`
+   finds Côte d'Ivoire. A name that *is* what was typed comes first, then
+   names that start with it, then names with a later word that starts with
+   it, then names that merely contain it; countries come before seas, and
+   shorter names before longer. A country is also found by its endonym
+   (`deutsch` finds Germany).
+2. **Where the place is.** Not the box around all of it: France's would
+   reach to South America, for French Guiana, and the United States' half
+   way round the world. The place's pieces (a country's islands, a
+   continent's countries) are taken nearest its middle first until they
+   make up a share of its area (80%), and the rest are left out. So the
+   United States is the forty-eight states, while Indonesia and New
+   Zealand keep all their islands.
+3. **The view.** The camera goes over the middle of those pieces as they
+   are seen from above, at the nearest altitude that keeps every point of
+   their outlines inside a share of the window (70% of its width and of
+   its height), and from which none is over the horizon (`flight.zig`).
+4. **The flight.** Longitude and latitude change steadily, the short way
+   round (the camera keeps north up, so this is the globe turning on its
+   axis while it tips), and so does the altitude, as zooming goes. A long
+   flight climbs in the middle. All of it starts and stops gently, and a
+   drag or the scroll wheel calls it off.
+
+The Search section of the menu sets:
+
+- **Flight time**: seconds from here to there; 0 jumps.
+- **Mid-flight climb**: how high a flight goes for its length. At 50% a
+  flight a quarter of the way round the globe (10,000 km) climbs toward
+  5,000 km, unless it starts or ends higher than that.
+- **Zoom on arrival**: fit the place to the window; or keep the present
+  zoom and only zoom out if the place does not fit; or keep the zoom
+  whatever happens.
+- **Share of the window a place fills** and **share of a place's area
+  kept in view**: the two shares in steps 3 and 2.
+- **Minimum** and **maximum altitude on arrival**: the limits on fitting.
+  Luxembourg would otherwise bring the camera down to 200 km, and the
+  Pacific send it as far off as it goes.
+- What is found: countries, continents, seas, oceans, lakes, and countries
+  by their endonyms; and how many matches are listed.
+
+The box takes any script. The menu's font has Latin, Greek and Cyrillic
+letters; the pictures of any others are drawn the first time they are
+wanted, from the same fallback fonts the names on the map use (`text.zig`,
+`faces.zig`). Names in other scripts are compared without regard to
+capitals, like Latin ones (`росс` finds Россия), and what an IME types at
+full width (`Ｎｅｗ`) counts as the plain letters.
+
+Typing with an IME (`ime.zig`, Windows only): sokol's window does not
+handle one, so the app puts its own window procedure in front of sokol's.
+
+- Keys the IME takes for itself are kept from the app, so the `Enter` that
+  accepts a candidate does not also start a flight.
+- The text being composed is shown in the box, underlined, after what has
+  been typed, in place of the small window Windows would put up for it;
+  the list of matches goes by the settled text only.
+- The IME's list of candidates is put beside that text.
+- The IME is on only while the box has the keyboard, so the shortcut keys
+  work whatever the input language.
+
+To add a setting: a field with its default in `settings.zig`, one line for
+its control in `menu.zig`, and a use of the value where it applies.
+
+Windowing and graphics go through [sokol](https://github.com/floooh/sokol-zig),
+which uses Direct3D 11 on Windows and can also target WebGL/WebGPU; a browser
+build has not been set up yet.
+
+### Changing the map data
+
+`zig build bake` reads the GeoJSON files in `data/ne` and writes
+`assets/world_50m.bin` (far views) and `assets/world_10m.bin` (close views).
+The decisions a map-maker has to make are tables near the top of
+`tools/bake.zig`: which continent an overseas territory belongs to, where
+Russia is divided between Europe and Asia, and which seas belong to which
+ocean.
+
+The endonyms are a table too, in `tools/endonyms.zig`: change a name or add
+a country there and bake again.
+
+`tools/bake_heights.py` rebuilds the height map; the steps are at its top.
+
+## Credits
+
+- Map data: [Natural Earth](https://www.naturalearthdata.com), public domain.
+  Borders are Natural Earth's "de facto" ones.
+- Heights: the [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) open data set
+  (Mapzen/Tilezen; SRTM, GMTED, ETOPO1 and others,
+  [attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)).
+- Fonts: Noto Sans and the Noto fonts for other scripts, SIL Open Font
+  License 1.1 (`assets/fonts/OFL.txt`; each font's source and copyright are
+  in `assets/fonts/PROVENANCE.md`).
+- [sokol](https://github.com/floooh/sokol) (zlib licence),
+  [stb_image and stb_truetype](https://github.com/nothings/stb) (public domain;
+  stb_truetype has one local addition, marked in the file, so that
+  distance fields work for fonts drawn with cubic curves),
+  [HarfBuzz](https://github.com/harfbuzz/harfbuzz) 15.2.0 (MIT-style
+  licence, `third_party/harfbuzz/COPYING`; where the copy came from is in
+  `third_party/harfbuzz/README.md`),
+  [CDT](https://github.com/artem-ogre/CDT) (MPL-2.0; used only by the baker).

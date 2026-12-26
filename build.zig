@@ -1,0 +1,162 @@
+//! zig build            build the app into zig-out/bin (with its assets beside it)
+//! zig build run        build and run it
+//! zig build test       run the unit tests
+//! zig build bake       regenerate assets/world_*.bin from the Natural Earth data in data/ne
+//! zig build heights    regenerate assets/heights.png from the Terrain Tiles data set (needs Python)
+//!
+//! The files those last two make are not kept in version control. In a
+//! fresh copy of the project the map files are baked by the first build;
+//! the height map has to be asked for, since making it downloads 210 MB.
+
+const std = @import("std");
+const sokol = @import("sokol");
+
+/// Levels of detail baked from Natural Earth; see tools/bake.zig.
+const map_scales = [_][]const u8{ "50m", "10m" };
+
+pub fn build(b: *std.Build) !void {
+    const target = b.standardTargetOptions(.{});
+    // Optimised by default, since this is an app to use rather than a library to debug.
+    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Debug, ReleaseSafe (default), ReleaseFast or ReleaseSmall") orelse .ReleaseSafe;
+
+    // --- the assets that are made, not kept ----------------------------------
+
+    const bake_step = b.step("bake", "Rebuild assets/world_*.bin from the Natural Earth data in data/ne");
+    const heights_step = b.step("heights", "Rebuild assets/heights.png from the Terrain Tiles data set (needs Python with numpy and Pillow)");
+    const bake_heights = b.addSystemCommand(&.{ "python", "tools/bake_heights.py" });
+    bake_heights.setCwd(b.path("."));
+    bake_heights.has_side_effects = true;
+    heights_step.dependOn(&bake_heights.step);
+
+    // In a fresh copy of the project these files are missing.
+    const maps_missing = for (map_scales) |scale| {
+        if (!exists(b, b.fmt("assets/world_{s}.bin", .{scale}))) break true;
+    } else false;
+    const heights_missing = !exists(b, "assets/heights.png");
+
+    // --- the app -----------------------------------------------------------
+
+    const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize });
+    const sokol_module = sokol_dep.module("sokol");
+
+    // src/shaders.glsl is cross-compiled for every graphics API sokol
+    // supports and exposed to the app as the "shaders" module.
+    const shaders_module = try sokol.shdc.createModule(b, "shaders", sokol_module, .{
+        .shdc_dep = sokol_dep.builder.dependency("shdc", .{}),
+        .input = "src/shaders.glsl",
+        .output = "shaders.zig",
+        .slang = .{ .hlsl5 = true, .glsl410 = true, .glsl300es = true, .metal_macos = true, .wgsl = true },
+    });
+
+    const app_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "sokol", .module = sokol_module },
+            .{ .name = "shaders", .module = shaders_module },
+        },
+    });
+    app_module.addIncludePath(b.path("third_party"));
+    app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    addHarfBuzz(b, app_module);
+
+    const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
+    // Optimised builds are plain windowed apps; debug builds keep a console for log output.
+    if (optimize != .Debug) exe.subsystem = .Windows;
+    b.installArtifact(exe);
+    const install_assets = b.addInstallDirectory(.{
+        .source_dir = b.path("assets"),
+        .install_dir = .bin,
+        .install_subdir = "assets",
+    });
+    if (maps_missing) install_assets.step.dependOn(bake_step);
+    if (heights_missing) install_assets.step.dependOn(&b.addFail("assets/heights.png is missing. Make it with: zig build heights").step);
+    b.getInstallStep().dependOn(&install_assets.step);
+
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(b.getInstallStep());
+    run.setCwd(b.path("."));
+    if (b.args) |args| run.addArgs(args);
+    b.step("run", "Run the globe").dependOn(&run.step);
+
+    // The parts with unit tests; none needs a window.
+    const test_step = b.step("test", "Run the unit tests");
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig" }) |file| {
+        const tests = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path(file),
+            .target = b.graph.host,
+        }) });
+        const run_tests = b.addRunArtifact(tests);
+        // places.zig is tested on a baked map file.
+        if (maps_missing) run_tests.step.dependOn(bake_step);
+        test_step.dependOn(&run_tests.step);
+    }
+
+    // Shaping is tested on real names with the app's own fonts, so these
+    // tests need the C libraries and are run from the project's folder.
+    const shaping_module = b.createModule(.{
+        .root_source_file = b.path("src/shaping.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+    });
+    shaping_module.addIncludePath(b.path("third_party"));
+    shaping_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    addHarfBuzz(b, shaping_module);
+    const run_shaping_tests = b.addRunArtifact(b.addTest(.{ .root_module = shaping_module }));
+    run_shaping_tests.setCwd(b.path("."));
+    test_step.dependOn(&run_shaping_tests.step);
+
+    // --- the map baker -----------------------------------------------------
+
+    const bake_module = b.createModule(.{
+        .root_source_file = b.path("tools/bake.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseFast,
+        .link_libcpp = true,
+        .imports = &.{
+            .{ .name = "worldfile", .module = b.createModule(.{ .root_source_file = b.path("src/worldfile.zig") }) },
+        },
+    });
+    bake_module.addIncludePath(b.path("third_party"));
+    bake_module.addCSourceFile(.{ .file = b.path("tools/triangulate.cpp"), .flags = &.{"-std=c++17"} });
+    const bake_exe = b.addExecutable(.{ .name = "bake", .root_module = bake_module });
+
+    for (map_scales) |scale| {
+        const bake = b.addRunArtifact(bake_exe);
+        bake.setCwd(b.path("."));
+        bake.addArgs(&.{ scale, "data/ne", b.fmt("assets/world_{s}.bin", .{scale}) });
+        if (b.args) |args| bake.addArgs(args);
+        bake.has_side_effects = true;
+        bake_step.dependOn(&bake.step);
+    }
+}
+
+/// Whether a file of the project is there.
+fn exists(b: *std.Build, path: []const u8) bool {
+    b.build_root.handle.access(b.graph.io, path, .{}) catch return false;
+    return true;
+}
+
+/// Compiles HarfBuzz, the text shaper (see src/shaping.zig), into a module.
+/// The whole library is one file that includes all the others.
+fn addHarfBuzz(b: *std.Build, module: *std.Build.Module) void {
+    module.link_libcpp = true;
+    module.addCSourceFile(.{
+        .file = b.path("third_party/harfbuzz/src/harfbuzz.cc"),
+        .flags = &.{
+            "-std=c++17",
+            "-O2",
+            // HarfBuzz is written to do without these parts of C++...
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-fno-threadsafe-statics",
+            // ...and the app only shapes text from one thread.
+            "-DHB_NO_MT",
+            // Zig's checks for undefined behaviour in C are for the app's
+            // own code, not for a library this size.
+            "-fno-sanitize=undefined",
+        },
+    });
+}

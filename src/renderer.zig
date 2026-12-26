@@ -1,0 +1,566 @@
+//! Everything that talks to the GPU.
+//!
+//! A frame is drawn in this order:
+//!   1. country fills, then lake fills
+//!   2. the sea: its sunken floor (when that is a mesh), then the sphere
+//!      program for whatever of the screen is left: the sea's surface (or
+//!      the floor found per pixel), an optional base map image, and the sky
+//!   3. borders and coastlines
+//!   4. country names
+//!   5. the canvas: name tag and settings menu
+//!
+//! The land and sea are solid and lit by the costliest shader code there
+//! is (shadows are traced per pixel), so they go nearest first: the depth
+//! buffer then spares the sea the work wherever land already covers it.
+
+const std = @import("std");
+const sg = @import("sokol").gfx;
+const sglue = @import("sokol").glue;
+const shd = @import("shaders");
+const wf = @import("worldfile.zig");
+const math = @import("math.zig");
+const style = @import("style.zig");
+const texture = @import("texture.zig");
+const canvas_zig = @import("canvas.zig");
+const labels = @import("labels.zig");
+const lamp_zig = @import("lamp.zig");
+const Font = @import("text.zig").Font;
+const Camera = @import("camera.zig").Camera;
+const Settings = @import("settings.zig").Settings;
+const Allocator = std.mem.Allocator;
+
+const Range = struct { first: u32 = 0, count: u32 = 0 };
+
+const FillVertex = extern struct { position: [3]f32, color: [4]u8 };
+
+/// One border or coastline segment; see the `line` shader.
+const LineInstance = extern struct { start: [3]f32, end: [3]f32, style: f32 };
+const LineStyle = enum(u8) { coast = 0, border = 1, lake_shore = 2 };
+
+/// One level of detail of the map, uploaded to the GPU.
+pub const MapMesh = struct {
+    world: wf.World,
+    vertices: sg.Buffer,
+    indices: sg.Buffer,
+    lines: sg.Buffer,
+    num_lines: u32,
+    /// The slices of the index buffer holding all countries and all lakes.
+    country_indices: Range,
+    lake_indices: Range,
+
+    pub fn init(gpa: Allocator, world: wf.World) !MapMesh {
+        // Fill mesh: bake each feature's colour into its vertices.
+        const fill_vertices = try gpa.alloc(FillVertex, world.vertices.len);
+        defer gpa.free(fill_vertices);
+        for (fill_vertices, world.vertices) |*out, vertex| {
+            const feature = world.features[vertex.feature];
+            const color = switch (feature.kind) {
+                .country => style.country_palette[feature.color % style.country_palette.len],
+                .lake => style.lake,
+                .sea => style.ocean, // seas are in the file for naming them; they are never drawn
+            };
+            out.* = .{ .position = vertex.pos, .color = style.toBytes(color) };
+        }
+
+        var country_indices: Range = .{};
+        var lake_indices: Range = .{};
+        for (world.parts) |part| {
+            const range = switch (world.features[part.feature].kind) {
+                .country => &country_indices,
+                .lake => &lake_indices,
+                .sea => continue,
+            };
+            if (range.count == 0) range.first = part.first_index;
+            range.count = part.first_index + part.num_indices - range.first;
+        }
+
+        // Border lines: one instance per ring edge.
+        var lines: std.ArrayList(LineInstance) = .empty;
+        defer lines.deinit(gpa);
+        for (world.features) |feature| {
+            if (feature.kind == .sea) continue;
+            for (world.rings[feature.first_ring..][0..feature.num_rings]) |ring| {
+                const points = world.points[ring.first_point..][0..ring.num_points];
+                const flags = world.edge_flags[ring.first_point..][0..ring.num_points];
+                for (points, flags, 0..) |point, edge, i| {
+                    if (!edge.real) continue;
+                    // A border is in both its countries' rings; one copy is enough.
+                    if (edge.shared and !edge.primary) continue;
+                    const next = points[(i + 1) % points.len];
+                    const line_style: LineStyle = if (feature.kind == .lake) .lake_shore else if (edge.shared) .border else .coast;
+                    try lines.append(gpa, .{
+                        .start = math.toFloat3(wf.lonLatToUnit(point.lon, point.lat)),
+                        .end = math.toFloat3(wf.lonLatToUnit(next.lon, next.lat)),
+                        .style = @floatFromInt(@intFromEnum(line_style)),
+                    });
+                }
+            }
+        }
+
+        return .{
+            .world = world,
+            .vertices = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(fill_vertices) }),
+            .indices = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(world.indices) }),
+            .lines = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(lines.items) }),
+            .num_lines = @intCast(lines.items.len),
+            .country_indices = country_indices,
+            .lake_indices = lake_indices,
+        };
+    }
+};
+
+pub const Frame = struct {
+    camera: Camera,
+    mesh: *const MapMesh,
+    settings: *const Settings,
+    /// Framebuffer size in pixels.
+    width: f32,
+    height: f32,
+    /// Framebuffer pixels per logical pixel (2 on a typical high-DPI display).
+    dpi_scale: f32,
+    canvas: *const canvas_zig.Canvas,
+    font: *const Font,
+    /// The font the country names were laid out with (see sdf_font.zig),
+    /// or null to leave the names out.
+    name_atlas: ?texture.Texture = null,
+};
+
+/// Builds the grid of points that the sea floor is drawn with: one every
+/// `style.sea_mesh_cell_deg` degrees of longitude and latitude, joined into
+/// triangles. The points lie on the unit sphere; the seabed vertex shader
+/// lowers each by the depth of the sea there.
+fn makeSeabedMesh(gpa: Allocator) !struct { vertices: sg.Buffer, indices: sg.Buffer, num_indices: u32 } {
+    const columns: u32 = @intFromFloat(@round(360 / style.sea_mesh_cell_deg));
+    const rows: u32 = @intFromFloat(@round(180 / style.sea_mesh_cell_deg));
+
+    // One more point than cells each way: the last column repeats the first
+    // (180 degrees east is 180 degrees west), which closes the globe.
+    const points = try gpa.alloc([3]f32, (columns + 1) * (rows + 1));
+    defer gpa.free(points);
+    for (0..rows + 1) |row| {
+        const lat = -90 + 180 * @as(f64, @floatFromInt(row)) / @as(f64, @floatFromInt(rows));
+        for (0..columns + 1) |column| {
+            const lon = -180 + 360 * @as(f64, @floatFromInt(column)) / @as(f64, @floatFromInt(columns));
+            points[row * (columns + 1) + column] = math.toFloat3(wf.lonLatToUnit(lon, lat));
+        }
+    }
+
+    // Two triangles per cell, counter-clockwise seen from outside the globe.
+    const indices = try gpa.alloc(u32, columns * rows * 6);
+    defer gpa.free(indices);
+    var next: usize = 0;
+    for (0..rows) |row| {
+        for (0..columns) |column| {
+            const south_west: u32 = @intCast(row * (columns + 1) + column);
+            const south_east = south_west + 1;
+            const north_west = south_west + columns + 1;
+            const north_east = north_west + 1;
+            indices[next..][0..6].* = .{ south_west, south_east, north_east, south_west, north_east, north_west };
+            next += 6;
+        }
+    }
+
+    return .{
+        .vertices = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(points) }),
+        .indices = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(indices) }),
+        .num_indices = @intCast(indices.len),
+    };
+}
+
+pub const Renderer = struct {
+    sphere_pipeline: sg.Pipeline,
+    seabed_pipeline: sg.Pipeline,
+    fill_pipeline: sg.Pipeline,
+    line_pipeline: sg.Pipeline,
+    label_pipeline: sg.Pipeline,
+    draped_label_pipeline: sg.Pipeline,
+    canvas_pipeline: sg.Pipeline,
+
+    screen_triangle: sg.Buffer,
+    line_quad: sg.Buffer,
+    canvas_vertices: sg.Buffer,
+    /// The sea floor as a mesh: a grid of points over the whole globe.
+    seabed_vertices: sg.Buffer,
+    seabed_indices: sg.Buffer,
+    seabed_num_indices: u32,
+    /// The country names; see `setLabels`.
+    label_vertices: ?sg.Buffer = null,
+    num_label_vertices: u32 = 0,
+
+    map_sampler: sg.Sampler,
+    font_sampler: sg.Sampler,
+    label_sampler: sg.Sampler,
+    /// A 1x1 placeholder bound in place of any image that isn't loaded.
+    blank_map: texture.Texture,
+    /// A full-colour image wrapped around the globe in place of the plain ocean.
+    base_map: ?texture.Texture = null,
+    /// The height map: land heights and sea depths, which shape the globe
+    /// and light it, and the highest ground round about each place, which
+    /// lets cast shadows be found quickly. Null until it has loaded.
+    terrain: ?texture.HeightTextures = null,
+
+    const max_canvas_vertices = 60_000;
+
+    pub fn init(gpa: Allocator) !Renderer {
+        const alpha_blend: sg.BlendState = .{
+            .enabled = true,
+            .src_factor_rgb = .SRC_ALPHA,
+            .dst_factor_rgb = .ONE_MINUS_SRC_ALPHA,
+            .src_factor_alpha = .ONE,
+            .dst_factor_alpha = .ONE_MINUS_SRC_ALPHA,
+        };
+
+        var sphere: sg.PipelineDesc = .{ .shader = sg.makeShader(shd.sphereShaderDesc(sg.queryBackend())) };
+        sphere.layout.attrs[shd.ATTR_sphere_position].format = .FLOAT2;
+        // Drawn at the far end of the depth range, after the land and the
+        // seabed mesh, so that it only fills in what they left.
+        sphere.depth = .{ .compare = .LESS_EQUAL };
+
+        var seabed: sg.PipelineDesc = .{
+            .shader = sg.makeShader(shd.seabedShaderDesc(sg.queryBackend())),
+            .index_type = .UINT32,
+            .cull_mode = .BACK,
+            .face_winding = .CCW,
+        };
+        seabed.layout.attrs[shd.ATTR_seabed_position].format = .FLOAT3;
+        seabed.depth = .{ .compare = .LESS_EQUAL, .write_enabled = true };
+
+        var fill: sg.PipelineDesc = .{
+            .shader = sg.makeShader(shd.fillShaderDesc(sg.queryBackend())),
+            .index_type = .UINT32,
+            .cull_mode = .BACK,
+            .face_winding = .CCW,
+        };
+        fill.layout.attrs[shd.ATTR_fill_position].format = .FLOAT3;
+        fill.layout.attrs[shd.ATTR_fill_color0].format = .UBYTE4N;
+        // Raised land can stand in front of other land, so nearer wins.
+        fill.depth = .{ .compare = .LESS_EQUAL, .write_enabled = true };
+
+        var line: sg.PipelineDesc = .{
+            .shader = sg.makeShader(shd.lineShaderDesc(sg.queryBackend())),
+            .primitive_type = .TRIANGLE_STRIP,
+        };
+        line.layout.buffers[1].step_func = .PER_INSTANCE;
+        line.layout.attrs[shd.ATTR_line_corner] = .{ .buffer_index = 0, .format = .FLOAT2 };
+        line.layout.attrs[shd.ATTR_line_start_point] = .{ .buffer_index = 1, .format = .FLOAT3 };
+        line.layout.attrs[shd.ATTR_line_end_point] = .{ .buffer_index = 1, .format = .FLOAT3 };
+        line.layout.attrs[shd.ATTR_line_style] = .{ .buffer_index = 1, .format = .FLOAT };
+        line.colors[0].blend = alpha_blend;
+        line.depth = .{ .compare = .LESS_EQUAL };
+
+        var label: sg.PipelineDesc = .{ .shader = sg.makeShader(shd.labelShaderDesc(sg.queryBackend())) };
+        label.layout.attrs[shd.ATTR_label_position].format = .FLOAT3;
+        label.layout.attrs[shd.ATTR_label_texcoord0].format = .FLOAT2;
+        label.layout.attrs[shd.ATTR_label_size].format = .FLOAT;
+        label.layout.attrs[shd.ATTR_label_color0].format = .UBYTE4N;
+        label.layout.attrs[shd.ATTR_label_halo0].format = .UBYTE4N;
+        label.colors[0].blend = alpha_blend;
+        // The same, but hidden by whatever land is nearer the camera.
+        var draped_label = label;
+        draped_label.depth = .{ .compare = .LESS_EQUAL };
+
+        var canvas: sg.PipelineDesc = .{ .shader = sg.makeShader(shd.textShaderDesc(sg.queryBackend())) };
+        canvas.layout.attrs[shd.ATTR_text_position].format = .FLOAT2;
+        canvas.layout.attrs[shd.ATTR_text_texcoord0].format = .FLOAT2;
+        canvas.layout.attrs[shd.ATTR_text_color0].format = .UBYTE4N;
+        canvas.colors[0].blend = alpha_blend;
+
+        const screen_triangle = [_][2]f32{ .{ -1, -1 }, .{ 3, -1 }, .{ -1, 3 } };
+        const line_quad = [_][2]f32{ .{ 0, -1 }, .{ 0, 1 }, .{ 1, -1 }, .{ 1, 1 } };
+
+        const seabed_mesh = try makeSeabedMesh(gpa);
+
+        return .{
+            .sphere_pipeline = sg.makePipeline(sphere),
+            .seabed_pipeline = sg.makePipeline(seabed),
+            .seabed_vertices = seabed_mesh.vertices,
+            .seabed_indices = seabed_mesh.indices,
+            .seabed_num_indices = seabed_mesh.num_indices,
+            .fill_pipeline = sg.makePipeline(fill),
+            .line_pipeline = sg.makePipeline(line),
+            .label_pipeline = sg.makePipeline(label),
+            .draped_label_pipeline = sg.makePipeline(draped_label),
+            .canvas_pipeline = sg.makePipeline(canvas),
+            .screen_triangle = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(&screen_triangle) }),
+            .line_quad = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(&line_quad) }),
+            .canvas_vertices = sg.makeBuffer(.{
+                .usage = .{ .vertex_buffer = true, .write_transient = true },
+                .size = max_canvas_vertices * @sizeOf(canvas_zig.Vertex),
+            }),
+            .map_sampler = sg.makeSampler(.{
+                .min_filter = .LINEAR,
+                .mag_filter = .LINEAR,
+                .mipmap_filter = .LINEAR,
+                .wrap_u = .REPEAT,
+                .wrap_v = .CLAMP_TO_EDGE,
+                .max_anisotropy = 16,
+            }),
+            .font_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR }),
+            // Small names read the atlas's smaller copies of itself, but not
+            // the smallest, in which neighbouring characters run together.
+            .label_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .max_lod = 2 }),
+            .blank_map = try texture.fromPixels(gpa, &.{ 255, 255, 255, 255 }, .{ 1, 1 }, .rgba),
+        };
+    }
+
+    /// Replaces the base map image wrapped around the globe.
+    pub fn setBaseMap(r: *Renderer, new_map: ?texture.Texture) void {
+        if (r.base_map) |old| old.deinit();
+        r.base_map = new_map;
+    }
+
+    /// Replaces the country names with new triangles (from labels.zig).
+    pub fn setLabels(r: *Renderer, vertices: []const labels.Vertex) void {
+        if (r.label_vertices) |old| sg.destroyBuffer(old);
+        r.label_vertices = if (vertices.len > 0) sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(vertices) }) else null;
+        r.num_label_vertices = @intCast(vertices.len);
+    }
+
+    pub fn draw(r: *Renderer, frame: Frame) void {
+        const camera = frame.camera;
+        const mesh = frame.mesh;
+        const render = frame.settings.render;
+        const aspect = frame.width / frame.height;
+        const axes = camera.axes();
+        const view_projection = camera.viewProjection(aspect);
+        const camera_position = math.toFloat4(camera.position(), 1);
+        const viewport = [4]f32{ frame.width, frame.height, 0, 0 };
+        const brightness = narrow(render.brightness);
+        // Brightness, colour strength and edge haze; see shade_surface() in shaders.glsl.
+        const look = [4]f32{ brightness, narrow(render.color_strength), narrow(render.glow), 0 };
+
+        // The height map gives the globe its shape and, with "Terrain
+        // lighting" on, its light and shade (see the terrain_lighting block
+        // in shaders.glsl). For the second or two that it takes to load,
+        // and if its file is missing, the globe is smooth and unlit.
+        const terrain = r.terrain orelse texture.HeightTextures{ .heights = r.blank_map, .highest_ground = r.blank_map };
+        const lit = render.terrain_lighting and r.terrain != null;
+        const heights_size = [4]f32{ @floatFromInt(terrain.heights.width), @floatFromInt(terrain.heights.height), if (lit) 1 else 0, 0 };
+        // What the lamp does not supply, the ambient light does.
+        const ambient = narrow(1 - std.math.clamp(render.lighting_intensity, 0, 1));
+        // The lamp's place is kept in the camera's axes (lamp.zig), so it
+        // stays put on the screen while the globe turns under it. The
+        // shaders want it in the world's.
+        const light = math.toFloat4(axes.toWorld(lamp_zig.position(render.lamp_direction, render.lamp_height)), 0);
+
+        // Raised relief: how far land is pushed out and the sea floor sunk,
+        // in globe radii per unit of the heights texture (which spans
+        // 65535 m). Close to the ground the exaggeration is eased off, both
+        // because it would look absurd and so that the camera can never end
+        // up inside a mountain.
+        const most = if (r.terrain != null) narrow(camera.altitude()) * style.raised_relief_per_altitude else 0;
+        const radii_per_unit = 65535.0 / style.earth_radius_m;
+        const raise_scale = @min(narrow(render.land_height), most) * radii_per_unit;
+        const sink_scale = if (render.sea_floor) @min(narrow(render.sea_depth), most) * radii_per_unit else 0;
+        // The sunken floor is either a mesh or found per pixel.
+        const sea_mesh = render.sea_mesh and sink_scale > 0;
+        // The mesh's vertices read the level of the heights whose pixels
+        // are as far apart as they are.
+        const sea_mesh_level = @log2(@max(style.sea_mesh_cell_deg / 360 * heights_size[0], 1));
+
+        var pass_action: sg.PassAction = .{};
+        pass_action.colors[0].load_action = .DONTCARE; // the sphere program covers every pixel left over
+        pass_action.depth = .{ .load_action = .CLEAR, .clear_value = 1 };
+        sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
+
+        // 1. Countries and lakes, in their own colours.
+        if (render.country_colors) {
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = mesh.vertices;
+            bindings.index_buffer = mesh.indices;
+            bindings.views[shd.VIEW_land_heights] = terrain.heights.view;
+            bindings.views[shd.VIEW_land_highest_ground] = terrain.highest_ground.view;
+            bindings.views[shd.VIEW_shape_heights] = terrain.heights.view;
+            bindings.samplers[shd.SMP_shape_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_land_sampler] = r.map_sampler;
+            var vs_params: shd.FillVsParams = .{
+                .view_projection = view_projection,
+                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, 0, 0 },
+            };
+            const fs_params: shd.FillFsParams = .{
+                .camera_position = camera_position,
+                .look = look,
+                .light = light,
+                // Land below sea level is lowered by the land's own scale.
+                .terrain = .{ raise_scale, raise_scale, style.raised_relief_mip_level, ambient },
+                .heights_size = heights_size,
+            };
+            sg.applyPipeline(r.fill_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+            sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
+            sg.draw(mesh.country_indices.first, mesh.country_indices.count, 1);
+            // Lakes lie on the land beneath them.
+            vs_params.relief_shape[2] = style.depth_nudge;
+            sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+            sg.draw(mesh.lake_indices.first, mesh.lake_indices.count, 1);
+        }
+
+        // 2. The sea and the sky.
+        {
+            const half_height = @tan(Camera.fov_y / 2);
+            var graticule = style.graticule;
+            graticule[3] *= narrow(render.grid);
+            if (r.base_map != null) graticule[3] = 0; // map images bring their own
+            // The seabed and sphere programs colour the sea in the same way,
+            // from the same textures and parameters.
+            var bindings: sg.Bindings = .{};
+            bindings.views[shd.VIEW_base_map] = (r.base_map orelse r.blank_map).view;
+            bindings.views[shd.VIEW_heights] = terrain.heights.view;
+            bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
+            bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
+            const params: shd.SphereParams = .{
+                .camera_position = camera_position,
+                .ray_right = math.toFloat4(math.scale(axes.right, half_height * aspect), 0),
+                .ray_up = math.toFloat4(math.scale(axes.up, half_height), 0),
+                .ray_forward = math.toFloat4(-axes.back, 0),
+                .ocean_color = style.ocean,
+                .sky_color = style.sky,
+                .graticule_color = graticule,
+                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, if (sea_mesh) 1 else 0, 0 },
+                .look = look,
+                .light = light,
+                // The sea floor is part of the one surface that is lit: it
+                // is shaded by its own slopes, casts shadows and lies in
+                // the land's. With the floor switched off, the sea is a
+                // level sheet that the land's shadows fall on.
+                .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else style.raised_relief_mip_level, ambient },
+                .heights_size = heights_size,
+            };
+
+            if (sea_mesh) {
+                var mesh_bindings = bindings;
+                mesh_bindings.vertex_buffers[0] = r.seabed_vertices;
+                mesh_bindings.index_buffer = r.seabed_indices;
+                mesh_bindings.views[shd.VIEW_seabed_heights] = terrain.heights.view;
+                mesh_bindings.samplers[shd.SMP_seabed_sampler] = r.map_sampler;
+                const vs_params: shd.SeabedVsParams = .{
+                    .view_projection = view_projection,
+                    .shape = .{ sink_scale, sea_mesh_level, style.sea_mesh_drop_m / 65535.0, 0 },
+                };
+                sg.applyPipeline(r.seabed_pipeline);
+                sg.applyBindings(mesh_bindings);
+                sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&params));
+                sg.applyUniforms(shd.UB_seabed_vs_params, sg.asRange(&vs_params));
+                sg.draw(0, r.seabed_num_indices, 1);
+            }
+
+            bindings.vertex_buffers[0] = r.screen_triangle;
+            sg.applyPipeline(r.sphere_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&params));
+            sg.draw(0, 3, 1);
+        }
+
+        // 3. Borders and coastlines.
+        if (render.borders and mesh.num_lines > 0) {
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = r.line_quad;
+            bindings.vertex_buffers[1] = mesh.lines;
+            bindings.views[shd.VIEW_line_heights] = terrain.heights.view;
+            bindings.samplers[shd.SMP_line_sampler] = r.map_sampler;
+            const half_width = narrow(render.border_width) * frame.dpi_scale / 2;
+            const params: shd.LineVsParams = .{
+                .view_projection = view_projection,
+                .camera_position = camera_position,
+                .viewport = viewport,
+                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, style.depth_nudge * 2, 0 },
+                // In the order of `LineStyle`.
+                .colors = .{
+                    dimmed(style.coast, brightness),
+                    dimmed(style.border, brightness),
+                    dimmed(style.lake_shore, brightness),
+                },
+                .half_widths = .{
+                    .{ style.coast_width * half_width, 0, 0, 0 },
+                    .{ style.border_width * half_width, 0, 0, 0 },
+                    .{ style.lake_shore_width * half_width, 0, 0, 0 },
+                },
+            };
+            sg.applyPipeline(r.line_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_line_vs_params, sg.asRange(&params));
+            sg.draw(0, 4, mesh.num_lines);
+        }
+
+        // 4. Country names. Normally they lie on a smoothed version of the
+        // terrain and are drawn over everything, so that no hill cuts into
+        // a letter. Draped, they lie on the terrain itself (their triangles
+        // are then as small as the land's) and it can hide them.
+        if (frame.name_atlas) |atlas| if (r.label_vertices) |label_vertices| {
+            const names = frame.settings.names;
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = label_vertices;
+            bindings.views[shd.VIEW_label_heights] = terrain.heights.view;
+            bindings.samplers[shd.SMP_label_heights_sampler] = r.map_sampler;
+            bindings.views[shd.VIEW_label_atlas] = atlas.view;
+            bindings.samplers[shd.SMP_label_sampler] = r.label_sampler;
+            const pixels_per_radian = frame.height / @as(f32, @floatCast(2 * @tan(Camera.fov_y / 2)));
+            const vs_params: shd.LabelVsParams = .{
+                .view_projection = view_projection,
+                .camera_position = camera_position,
+                .relief_shape = if (names.drape)
+                    .{ raise_scale, style.raised_relief_mip_level, style.name_depth_nudge, 0 }
+                else
+                    .{ raise_scale, style.name_relief_mip_level, 0, 0 },
+                .sizes = .{ pixels_per_radian, narrow(names.smallest) * frame.dpi_scale, style.name_tallest_on_screen * frame.height, narrow(names.strength) },
+            };
+            const plain = style.name_halo;
+            var fs_params: shd.LabelFsParams = .{
+                .eye = camera_position,
+                .halo = .{ narrow(names.halo), style.name_halo_lightening, 1, 0 },
+                // Where the countries are not painted, a halo of their
+                // colours would make no sense.
+                .plain_halo = .{ plain[0], plain[1], plain[2], if (render.country_colors) 0 else 1 },
+                .look = look,
+            };
+            sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_label_vs_params, sg.asRange(&vs_params));
+            // All the halos, then all the letters over them.
+            if (names.halo > 0) {
+                sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
+                sg.draw(0, r.num_label_vertices, 1);
+            }
+            fs_params.halo[2] = 0;
+            sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
+            sg.draw(0, r.num_label_vertices, 1);
+        };
+
+        // 5. The canvas, one layer (clip rectangle) at a time.
+        const vertices = frame.canvas.vertices.items[0..@min(frame.canvas.vertices.items.len, max_canvas_vertices)];
+        if (vertices.len > 0) {
+            sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(vertices) }, .dst = .{ .buffer = r.canvas_vertices } });
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = r.canvas_vertices;
+            bindings.views[shd.VIEW_font_atlas] = frame.font.view;
+            bindings.samplers[shd.SMP_font_sampler] = r.font_sampler;
+            const params: shd.TextVsParams = .{ .viewport = viewport };
+            sg.applyPipeline(r.canvas_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_text_vs_params, sg.asRange(&params));
+
+            const layers = frame.canvas.layers.items;
+            for (layers, 0..) |layer, i| {
+                const end: u32 = if (i + 1 < layers.len) layers[i + 1].first_vertex else @intCast(vertices.len);
+                if (end <= layer.first_vertex or end > vertices.len) continue;
+                const clip = layer.clip orelse canvas_zig.Rect{ .w = frame.width, .h = frame.height };
+                sg.applyScissorRectf(clip.x, clip.y, clip.w, clip.h, true);
+                sg.draw(layer.first_vertex, end - layer.first_vertex, 1);
+            }
+        }
+
+        sg.endPass();
+        sg.commit();
+    }
+};
+
+/// The settings file keeps numbers as f64; the GPU works with f32.
+fn narrow(value: f64) f32 {
+    return @floatCast(value);
+}
+
+/// A line colour at the globe's brightness.
+fn dimmed(color: style.Color, brightness: f32) style.Color {
+    return .{ color[0] * brightness, color[1] * brightness, color[2] * brightness, color[3] };
+}

@@ -1,0 +1,795 @@
+//! Globe: a political-map globe viewer.
+//!
+//! Drag to turn the globe, scroll to zoom. The country or body of water under
+//! the cursor is named. The gear in the corner opens the settings, and a
+//! name typed in the box beside it turns the globe to that place.
+//!
+//! This file owns the window, input and per-frame logic. The other pieces:
+//!   camera.zig     orbit camera and the "grab the globe" maths
+//!   picking.zig    which country/sea/lake is at a longitude/latitude
+//!   renderer.zig   all drawing (shaders are in shaders.glsl)
+//!   texture.zig    images and the height map as GPU textures (with
+//!                  mipmap.zig and, for cast shadows, highest_ground.zig)
+//!   lamp.zig       where the lamp that lights the terrain is
+//!   labels.zig     country names fitted to their countries (with
+//!                  skeleton.zig for each country's medial axis,
+//!                  codepoints.zig for a name's Unicode code points,
+//!                  sdf_font.zig for the letters' pictures, fonts.zig
+//!                  for the font list)
+//!   canvas.zig     text and flat shapes drawn over the globe (text.zig
+//!                  is their font, and faces.zig the font files both
+//!                  fonts take their letters from)
+//!   menu.zig       the settings menu; ui.zig has its switches and sliders
+//!   search_box.zig the box a place's name is typed in, with places.zig
+//!                  for which places have that name and where they are,
+//!                  flight.zig for the camera's move to one, and ime.zig
+//!                  for typing in Chinese, Japanese or Korean
+//!   settings.zig   what the menu changes, and the file it is kept in
+//!   style.zig      colours and line widths
+//!   math.zig       vectors and matrices
+//!   worldfile.zig  the baked map format (produced by tools/bake.zig)
+
+const std = @import("std");
+const builtin = @import("builtin");
+const sokol = @import("sokol");
+const sapp = sokol.app;
+const sg = sokol.gfx;
+const wf = @import("worldfile.zig");
+const math = @import("math.zig");
+const camera_zig = @import("camera.zig");
+const picking = @import("picking.zig");
+const renderer_zig = @import("renderer.zig");
+const texture = @import("texture.zig");
+const text = @import("text.zig");
+const style = @import("style.zig");
+const canvas_zig = @import("canvas.zig");
+const ui = @import("ui.zig");
+const settings_zig = @import("settings.zig");
+const labels = @import("labels.zig");
+const fonts_zig = @import("fonts.zig");
+const codepoints_zig = @import("codepoints.zig");
+const SdfFont = @import("sdf_font.zig").SdfFont;
+const Menu = @import("menu.zig").Menu;
+const SearchBox = @import("search_box.zig").SearchBox;
+const places_zig = @import("places.zig");
+const flight_zig = @import("flight.zig");
+const ime = @import("ime.zig");
+
+const Camera = camera_zig.Camera;
+const Renderer = renderer_zig.Renderer;
+const MapMesh = renderer_zig.MapMesh;
+const Settings = settings_zig.Settings;
+
+/// Below this altitude (in globe radii) the detailed map replaces the coarse one.
+const detail_altitude: f64 = 0.45;
+/// Each notch of the scroll wheel multiplies the altitude by this (at the
+/// standard zoom speed).
+const zoom_per_notch: f64 = 0.85;
+/// How far back, in seconds, the drag speed is averaged when the globe is
+/// let go and keeps turning.
+const spin_memory: f64 = 0.05;
+
+const Options = struct {
+    /// An equirectangular image to wrap around the globe.
+    map_image: ?[]const u8 = null,
+    /// Starting view: longitude and latitude in degrees, altitude in globe radii.
+    view: ?[3]f64 = null,
+    /// Testing aid: pretend the cursor always sits at this position (0..1 across and down the window).
+    fixed_cursor: ?[2]f64 = null,
+};
+
+const App = struct {
+    gpa: std.mem.Allocator,
+    /// For the few things that live as long as the app does, such as the
+    /// text inside the settings.
+    arena: std.mem.Allocator,
+    io: std.Io,
+    options: Options,
+    /// The folder the program is in, where its assets and settings are.
+    exe_dir: []const u8 = "",
+
+    settings: Settings = .{},
+    settings_path: []const u8 = "",
+    /// Seconds since a setting changed without being saved yet, or null
+    /// when the file is up to date.
+    unsaved_for: ?f64 = null,
+    /// The `map_image` setting as of the last time it was acted on.
+    loaded_map_image: []const u8 = "",
+
+    renderer: Renderer = undefined,
+    /// The map at two levels of detail: [0] for far views, [1] for close ones.
+    meshes: [2]MapMesh = undefined,
+    font: text.Font = undefined,
+    canvas: canvas_zig.Canvas = undefined,
+    menu: Menu = .{},
+    /// What the mouse did since the last frame, for the menu.
+    input: ui.Input = .{},
+
+    /// Everything that can be searched for, and the box its name is typed in.
+    places: []const places_zig.Place = &.{},
+    search: SearchBox = .{},
+    /// The camera's move to a place that was found, while it lasts.
+    flight: ?flight_zig.Flight = null,
+
+    /// Country names. `countries` are the outlines and medial axes the
+    /// names are fitted to; `fonts` is what the menu offers and
+    /// `fallback_fonts` what stands in for letters the chosen one lacks;
+    /// `name_font` is the one loaded, and `names_shown` the settings the
+    /// names on screen were laid out with (null before the first time).
+    countries: []const labels.Country = &.{},
+    fonts: []const fonts_zig.Font = &.{},
+    fallback_fonts: []const []const u8 = &.{},
+    name_font: ?SdfFont = null,
+    name_font_name: []const u8 = "",
+    names_shown: ?Settings.Names = null,
+    name_vertices: std.ArrayList(labels.Vertex) = .empty,
+
+    camera: Camera = .{},
+    /// Zooming eases toward this altitude.
+    target_altitude: f64 = Camera.default_distance - 1,
+    /// While zooming, the globe point that should stay under the cursor.
+    zoom_anchor: ?struct { point: math.Vec3, cursor: [2]f64 } = null,
+
+    /// Cursor position in framebuffer pixels, or null when outside the window.
+    mouse: ?[2]f64 = null,
+    /// While dragging, the globe point that was grabbed.
+    grabbed: ?math.Vec3 = null,
+    /// Rotation speed in radians per second, carried on after a drag is released.
+    spin: [2]f64 = .{ 0, 0 },
+    last_orbit: [2]f64 = .{ 0, 0 },
+
+    /// What the cursor is on, for the name tag.
+    hovered: ?picking.Hit = null,
+    /// For the frames-per-second readout: what has been counted since the
+    /// number on screen was last refreshed.
+    frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
+
+    /// The height map takes a second or two to decode, so a second thread
+    /// does that while the app is already running.
+    heights_thread: ?std.Thread = null,
+    /// Set by that thread when `decoded_heights` is ready (or has failed).
+    heights_done: std.atomic.Value(bool) = .init(false),
+    decoded_heights: ?texture.Heights = null,
+};
+
+var app: App = undefined;
+
+pub fn main(init: std.process.Init) !void {
+    app = .{
+        .gpa = init.gpa,
+        .arena = init.arena.allocator(),
+        .io = init.io,
+        .options = try parseOptions(try init.minimal.args.toSlice(init.arena.allocator())),
+    };
+    sapp.run(.{
+        .init_cb = onInit,
+        .frame_cb = onFrame,
+        .event_cb = onEvent,
+        .cleanup_cb = onCleanup,
+        .width = 1280,
+        .height = 800,
+        .sample_count = 4,
+        .high_dpi = true,
+        .window_title = "Globe",
+        .enable_dragndrop = true,
+        .max_dropped_files = 1,
+        .max_dropped_file_path_length = 4096,
+        .icon = .{ .sokol_default = true },
+        .logger = .{ .func = sokol.log.func },
+    });
+}
+
+fn parseOptions(args: []const [:0]const u8) !Options {
+    var options: Options = .{};
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        const has_value = i + 1 < args.len;
+        if (std.mem.eql(u8, arg, "--map") and has_value) {
+            i += 1;
+            options.map_image = args[i];
+        } else if (std.mem.eql(u8, arg, "--view") and has_value) {
+            i += 1;
+            options.view = try parseNumbers(3, args[i]);
+        } else if (std.mem.eql(u8, arg, "--cursor") and has_value) {
+            i += 1;
+            options.fixed_cursor = try parseNumbers(2, args[i]);
+        } else {
+            fatal("Usage: globe [--map image.png|jpg] [--view lon,lat,altitude]\n\nUnrecognised argument: {s}", .{arg});
+        }
+    }
+    return options;
+}
+
+fn parseNumbers(comptime count: usize, string: []const u8) ![count]f64 {
+    var numbers: [count]f64 = undefined;
+    var parts = std.mem.splitScalar(u8, string, ',');
+    for (&numbers) |*number| number.* = try std.fmt.parseFloat(f64, parts.next() orelse return error.TooFewNumbers);
+    return numbers;
+}
+
+// ---------------------------------------------------------------------------
+// Start-up
+
+fn onInit() callconv(.c) void {
+    sg.setup(.{
+        .environment = sokol.glue.environment(),
+        .logger = .{ .func = sokol.log.func },
+    });
+    start() catch |err| switch (err) {
+        error.FileNotFound => fatal("The map files are missing from the assets folder.\n\nRun `zig build bake` to regenerate them.", .{}),
+        else => fatal("Could not start: {s}", .{@errorName(err)}),
+    };
+}
+
+fn start() !void {
+    app.exe_dir = try std.process.executableDirPathAlloc(app.io, app.arena);
+    app.settings_path = try std.fs.path.join(app.arena, &.{ app.exe_dir, settings_zig.file_name });
+    app.settings = settings_zig.load(app.io, app.arena, app.settings_path);
+
+    app.renderer = try Renderer.init(app.gpa);
+
+    inline for (.{ "world_50m.bin", "world_10m.bin" }, &app.meshes) |file_name, *mesh| {
+        const bytes = try readAsset(file_name);
+        mesh.* = try MapMesh.init(app.gpa, try wf.World.parse(bytes));
+    }
+
+    const fonts_folder = try std.fs.path.join(app.arena, &.{ app.exe_dir, "assets", "fonts" });
+    app.fonts = fonts_zig.find(app.io, app.arena, fonts_folder) catch &.{};
+    app.fallback_fonts = fonts_zig.findFallbacks(app.io, app.arena, fonts_folder) catch &.{};
+
+    // The menu's font, like the rest of the assets, is looked for next to
+    // the executable first and in the current directory second.
+    const menu_font = fonts_zig.default_name ++ ".ttf";
+    const font_height = @round(style.font_size * sapp.dpiScale());
+    const beside_exe = try std.fs.path.join(app.arena, &.{ fonts_folder, menu_font });
+    app.font = text.Font.init(app.gpa, app.io, beside_exe, app.fallback_fonts, font_height) catch |err| switch (err) {
+        error.FileNotFound => try text.Font.init(app.gpa, app.io, "assets/fonts/" ++ menu_font, app.fallback_fonts, font_height),
+        else => return err,
+    };
+    app.canvas = .{ .gpa = app.gpa, .font = &app.font };
+
+    // Small countries and lakes are only in the detailed map.
+    app.places = try places_zig.list(app.arena, app.meshes[1].world);
+
+    // The coarse map's outlines are plenty for placing names.
+    app.countries = try labels.prepareCountries(app.arena, app.gpa, app.meshes[0].world);
+
+    // The map works without the height map (smooth and unlit), so it
+    // doesn't wait for it.
+    app.heights_thread = std.Thread.spawn(.{}, decodeHeights, .{}) catch null;
+
+    if (app.options.map_image) |path| useMapImage(path);
+
+    if (app.settings.config.remember_view) {
+        const view = app.settings.last_view;
+        app.camera.lon = std.math.degreesToRadians(view.lon_degrees);
+        app.camera.lat = std.math.degreesToRadians(view.lat_degrees);
+        app.camera.distance = 1 + view.altitude;
+    }
+    if (app.options.view) |view| {
+        app.camera.lon = std.math.degreesToRadians(view[0]);
+        app.camera.lat = std.math.degreesToRadians(view[1]);
+        app.camera.distance = 1 + view[2];
+    }
+    app.camera.lat = std.math.clamp(app.camera.lat, -Camera.max_lat, Camera.max_lat);
+    app.camera.distance = std.math.clamp(app.camera.distance, Camera.min_distance, Camera.max_distance);
+    app.target_altitude = app.camera.altitude();
+
+    ime.install(sapp.win32GetHwnd());
+}
+
+/// Reads a file from the assets folder, which is looked for next to the
+/// executable first and in the current directory second.
+fn readAsset(name: []const u8) ![]align(4) u8 {
+    const cwd = std.Io.Dir.cwd();
+    const beside_exe = try std.fs.path.join(app.gpa, &.{ app.exe_dir, "assets", name });
+    defer app.gpa.free(beside_exe);
+    const in_cwd = try std.fs.path.join(app.gpa, &.{ "assets", name });
+    defer app.gpa.free(in_cwd);
+
+    for ([_][]const u8{ beside_exe, in_cwd }) |path| {
+        return cwd.readFileAllocOptions(app.io, path, app.gpa, .unlimited, .of(u32), null) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+    }
+    return error.FileNotFound;
+}
+
+/// Runs on the second thread.
+fn decodeHeights() void {
+    defer app.heights_done.store(true, .release);
+    const bytes = readAsset("heights.png") catch return;
+    defer app.gpa.free(bytes);
+    app.decoded_heights = texture.Heights.decode(app.gpa, bytes) catch null;
+}
+
+/// Hands the decoded height map to the GPU once the second thread is done.
+fn finishLoadingHeights() void {
+    const thread = app.heights_thread orelse return;
+    if (!app.heights_done.load(.acquire)) return;
+    thread.join();
+    app.heights_thread = null;
+    if (app.decoded_heights) |heights| {
+        app.renderer.terrain = heights.toTextures();
+        heights.deinit(app.gpa);
+        app.decoded_heights = null;
+    }
+}
+
+/// Makes an image file the map: it is wrapped around the globe in place of
+/// the plain sea, and remembered in the settings. The image is assumed to
+/// be a finished map, so the built-in country colours and borders are
+/// switched off; the menu can bring them back.
+fn useMapImage(path: []const u8) void {
+    // Remember the full path, so it still works when the app is started from elsewhere.
+    const full_path: []const u8 = std.Io.Dir.cwd().realPathFileAlloc(app.io, path, app.arena) catch
+        (app.arena.dupe(u8, path) catch return);
+    app.settings.render.map_image = full_path;
+    app.settings.render.country_colors = false;
+    app.settings.render.borders = false;
+    app.unsaved_for = 0;
+}
+
+/// The colours countries are filled with, as the names' vertices hold them.
+const country_fills = fills: {
+    var fills: [style.country_palette.len][4]u8 = undefined;
+    for (&fills, style.country_palette) |*fill, color| fill.* = style.toBytes(color);
+    break :fills fills;
+};
+
+/// Lays the country names out again whenever a setting they depend on has
+/// changed (at start-up, or from the menu).
+fn syncNames() void {
+    const wanted = app.settings.names;
+    if (app.names_shown) |shown| if (shown.sameAs(wanted)) return;
+    app.names_shown = wanted;
+    if (!wanted.show) return;
+
+    const font_changed = app.name_font == null or !std.mem.eql(u8, app.name_font_name, wanted.font);
+    if (font_changed) {
+        const new_font = loadNameFont(wanted.font) catch |err| failed: {
+            std.log.err("could not use the font {s}: {s}", .{ wanted.font, @errorName(err) });
+            break :failed null;
+        };
+        if (new_font) |font| {
+            if (app.name_font) |*old| old.deinit();
+            app.name_font = font;
+            app.name_font_name = wanted.font;
+        }
+    }
+    // With no font at all (not even the previous one) there are no names.
+    const font = if (app.name_font) |*loaded| loaded else return;
+
+    layOutNames(font, wanted) catch return;
+    if (font.full) {
+        // The atlas has filled up with glyphs of names as they were under
+        // earlier settings. Start it again with only the ones wanted now.
+        font.startAgain();
+        layOutNames(font, wanted) catch return;
+        if (font.full) std.log.warn("the font atlas is too small for all the names; some are left out", .{});
+    }
+    font.upload();
+    app.renderer.setLabels(app.name_vertices.items);
+    if (wanted.endonyms and font_changed) logMissingEndonyms(font, wanted.capitals);
+}
+
+fn layOutNames(font: *SdfFont, wanted: Settings.Names) !void {
+    try labels.build(app.gpa, &app.name_vertices, app.countries, font.forLabels(), wanted, .{
+        .text = style.toBytes(style.name_text),
+        .country_fills = &country_fills,
+        .medial_axis = style.toBytes(style.name_medial_axis),
+        .baseline = style.toBytes(style.name_baseline),
+        .bounds = style.toBytes(style.name_bounds),
+    });
+}
+
+/// Makes the names' font from the font file of that name.
+fn loadNameFont(name: []const u8) !SdfFont {
+    for (app.fonts) |font| {
+        if (!std.mem.eql(u8, font.name, name)) continue;
+        return SdfFont.init(app.gpa, app.io, font.path, app.fallback_fonts);
+    }
+    return error.FontNotFound;
+}
+
+/// Says which countries keep their English names (seen in a debug build's
+/// console).
+fn logMissingEndonyms(font: *SdfFont, capitals: bool) void {
+    for (app.countries) |country| {
+        var line: labels.Line = .{};
+        if (country.endonym.len > 0 and !labels.writeEndonym(country, capitals, font.forLabels(), &line)) {
+            std.log.info("no font here can write {s}; {s} keeps its English name", .{ country.endonym, country.name });
+        }
+    }
+}
+
+/// Loads or drops the map image whenever the setting naming it has changed
+/// (at start-up, by a dropped file, or from the menu).
+fn syncMapImage() void {
+    const wanted = app.settings.render.map_image;
+    if (std.mem.eql(u8, wanted, app.loaded_map_image)) return;
+    app.loaded_map_image = wanted;
+    app.renderer.setBaseMap(if (wanted.len > 0) loadImage(wanted) catch |err| failed: {
+        std.log.err("could not load {s}: {s}", .{ wanted, @errorName(err) });
+        // Fall back to the built-in map.
+        app.settings.render.map_image = "";
+        app.settings.render.country_colors = true;
+        app.settings.render.borders = true;
+        app.loaded_map_image = "";
+        break :failed null;
+    } else null);
+}
+
+fn loadImage(path: []const u8) !texture.Texture {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, path, app.gpa, .unlimited);
+    defer app.gpa.free(bytes);
+    return texture.fromFileBytes(app.gpa, bytes, .rgba);
+}
+
+fn onCleanup() callconv(.c) void {
+    app.settings.last_view = .{
+        .lon_degrees = std.math.radiansToDegrees(app.camera.lon),
+        .lat_degrees = std.math.radiansToDegrees(app.camera.lat),
+        .altitude = app.camera.altitude(),
+    };
+    saveSettings();
+    sg.shutdown();
+}
+
+fn saveSettings() void {
+    app.unsaved_for = null;
+    settings_zig.save(app.io, app.gpa, app.settings_path, app.settings) catch |err| {
+        std.log.err("could not save {s}: {s}", .{ app.settings_path, @errorName(err) });
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Input
+
+fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
+    const event = event_ptr.*;
+    switch (event.type) {
+        .MOUSE_DOWN => if (event.mouse_button == .LEFT) {
+            app.mouse = .{ event.mouse_x, event.mouse_y };
+            app.input.down = true;
+            app.spin = .{ 0, 0 };
+            // A click anywhere but on the search box takes the keyboard from it.
+            if (!app.search.covers(mousePixels().?)) app.search.focused = false;
+            if (overMenu()) {
+                app.input.pressed = true;
+            } else {
+                app.grabbed = app.camera.pick(cursor().?, aspect());
+                app.zoom_anchor = null;
+                app.flight = null;
+            }
+        },
+        .MOUSE_UP => if (event.mouse_button == .LEFT) {
+            app.input.down = false;
+            app.grabbed = null;
+            if (!app.settings.config.spin) app.spin = .{ 0, 0 };
+        },
+        .MOUSE_MOVE => {
+            app.mouse = .{ event.mouse_x, event.mouse_y };
+            if (app.grabbed) |point| app.camera.moveUnderCursor(point, cursor().?, aspect());
+        },
+        .MOUSE_LEAVE => if (!app.input.down) {
+            app.mouse = null;
+        },
+        .MOUSE_SCROLL => if (overMenu()) {
+            app.input.wheel += event.scroll_y;
+        } else {
+            app.target_altitude = std.math.clamp(
+                app.target_altitude * std.math.pow(f64, zoom_per_notch, event.scroll_y * app.settings.config.zoom_speed),
+                Camera.min_distance - 1,
+                Camera.max_distance - 1,
+            );
+            // Zoom toward whatever is under the cursor.
+            app.zoom_anchor = null;
+            if (cursor()) |at| {
+                if (app.camera.pick(at, aspect())) |point| app.zoom_anchor = .{ .point = point, .cursor = at };
+            }
+            app.spin = .{ 0, 0 };
+            app.flight = null;
+        },
+        .CHAR => if (app.search.focused) app.search.insert(event.char_code),
+        // While a name is being typed, the keys are the search box's.
+        .KEY_DOWN => if (app.search.focused) switch (event.key_code) {
+            .ESCAPE => app.search.focused = false,
+            .ENTER, .KP_ENTER => app.search.press(.enter),
+            .UP => app.search.press(.up),
+            .DOWN => app.search.press(.down),
+            .BACKSPACE => app.search.press(.backspace),
+            .DELETE => app.search.press(.clear),
+            .F11 => sapp.toggleFullscreen(),
+            else => {},
+        } else switch (event.key_code) {
+            .ESCAPE => if (app.menu.open) {
+                app.menu.open = false;
+            } else sapp.requestQuit(),
+            .F11 => sapp.toggleFullscreen(),
+            .SLASH => app.search.focus(true),
+            .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true) else flip(&app.settings.render.country_colors),
+            .B => flip(&app.settings.render.borders),
+            .T => flip(&app.settings.render.terrain_lighting),
+            .HOME, .R => {
+                app.camera = .{};
+                app.target_altitude = app.camera.altitude();
+                app.zoom_anchor = null;
+                app.spin = .{ 0, 0 };
+                app.flight = null;
+            },
+            else => {},
+        },
+        .FILES_DROPPED => useMapImage(sapp.getDroppedFilePath(0)),
+        else => {},
+    }
+}
+
+/// Keyboard shortcut for an on/off setting.
+fn flip(setting: *bool) void {
+    setting.* = !setting.*;
+    app.unsaved_for = 0;
+}
+
+fn aspect() f64 {
+    return sapp.widthf() / sapp.heightf();
+}
+
+/// The cursor in framebuffer pixels from the top-left corner, or null when
+/// it is outside the window.
+fn mousePixels() ?[2]f32 {
+    if (app.options.fixed_cursor) |fixed| return .{ @floatCast(fixed[0] * sapp.widthf()), @floatCast(fixed[1] * sapp.heightf()) };
+    const mouse = app.mouse orelse return null;
+    return .{ @floatCast(mouse[0]), @floatCast(mouse[1]) };
+}
+
+/// The cursor in normalised device coordinates (-1..1, y up), or null when
+/// it is outside the window.
+fn cursor() ?[2]f64 {
+    const mouse = mousePixels() orelse return null;
+    return .{ mouse[0] / sapp.widthf() * 2 - 1, 1 - mouse[1] / sapp.heightf() * 2 };
+}
+
+/// Whether the mouse is the menu's business, or the search box's, rather
+/// than the globe's.
+fn overMenu() bool {
+    if (app.menu.held != null) return true;
+    const mouse = mousePixels() orelse return false;
+    return app.menu.covers(mouse) or app.search.covers(mouse);
+}
+
+// ---------------------------------------------------------------------------
+// Each frame
+
+fn onFrame() callconv(.c) void {
+    const dt = sapp.frameDuration();
+    finishLoadingHeights();
+    syncMapImage();
+    update(dt);
+
+    app.canvas.clear();
+    drawNameTag();
+    if (app.settings.config.show_fps) drawFrameRate(dt);
+    app.input.mouse = mousePixels();
+    // The list of places found lies over the menu, which is not to react
+    // to a mouse that is on the list.
+    var menu_input = app.input;
+    if (app.input.mouse) |mouse| {
+        if (app.search.list_area.contains(mouse)) menu_input = .{ .down = app.input.down };
+    }
+    const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.fonts);
+    // An input method editor is only wanted while a name is being typed.
+    ime.setEnabled(app.search.focused);
+    app.search.composing = ime.composition();
+    const search = app.settings.search;
+    const found = app.search.frame(&app.canvas, app.input, @floatCast(dt), sapp.dpiScale(), app.places, .{
+        .countries = search.countries,
+        .continents = search.continents,
+        .oceans = search.oceans,
+        .seas = search.seas,
+        .lakes = search.lakes,
+        .endonyms = search.endonyms,
+    }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
+    if (found) |place| flyTo(app.places[place]);
+    const composing_area = app.search.composing_area;
+    ime.setTextArea(composing_area.x, composing_area.y, composing_area.w, composing_area.h);
+    app.input.pressed = false;
+    app.input.wheel = 0;
+
+    // Save changes once they pause, rather than on every step of a slider being dragged.
+    if (changed) app.unsaved_for = 0;
+    if (app.unsaved_for) |waited| {
+        app.unsaved_for = waited + dt;
+        if (waited > 0.4 and !app.input.down) saveSettings();
+    }
+
+    syncNames();
+    app.font.upload();
+    app.renderer.draw(.{
+        .camera = app.camera,
+        .mesh = currentMesh(),
+        .settings = &app.settings,
+        .name_atlas = if (app.name_font) |font| (if (app.settings.names.show) font.texture else null) else null,
+        .width = sapp.widthf(),
+        .height = sapp.heightf(),
+        .dpi_scale = sapp.dpiScale(),
+        .canvas = &app.canvas,
+        .font = &app.font,
+    });
+}
+
+fn currentMesh() *const MapMesh {
+    return &app.meshes[if (app.camera.altitude() < detail_altitude) 1 else 0];
+}
+
+/// Sets the camera off toward a place that was searched for.
+fn flyTo(place: places_zig.Place) void {
+    const search = app.settings.search;
+    const extent = places_zig.extentOf(app.gpa, app.meshes[1].world, place, search.coverage) catch |err| {
+        std.log.err("could not find where {s} is: {s}", .{ place.name, @errorName(err) });
+        return;
+    };
+    defer app.gpa.free(extent.points);
+
+    var destination = flight_zig.framing(extent.points, extent.centre, aspect(), search.fill);
+    const now = app.camera.altitude();
+    const fitted = std.math.clamp(destination.altitude(), search.min_altitude, @max(search.min_altitude, search.max_altitude));
+    const altitude = switch (search.zoom) {
+        .fit => fitted,
+        .out_if_needed => @max(now, fitted),
+        .keep => now,
+    };
+    destination.distance = std.math.clamp(1 + altitude, Camera.min_distance, Camera.max_distance);
+    app.flight = .begin(app.camera, destination, search.flight_time, search.climb);
+    app.grabbed = null;
+    app.zoom_anchor = null;
+    app.spin = .{ 0, 0 };
+}
+
+fn update(dt: f64) void {
+    const camera = &app.camera;
+
+    // A flight has the camera to itself until it lands, or a drag or the
+    // scroll wheel calls it off.
+    if (app.flight) |*flight| {
+        camera.* = flight.advance(dt);
+        app.target_altitude = camera.altitude();
+        if (flight.isOver()) app.flight = null;
+    }
+
+    // Ease the altitude toward its target. Working with the logarithm makes
+    // every scroll notch feel the same size at any zoom level.
+    const log_now = @log(camera.altitude());
+    const log_target = @log(app.target_altitude);
+    if (@abs(log_target - log_now) > 1e-4) {
+        const blend = 1 - @exp(-dt * 14);
+        camera.distance = 1 + @exp(log_now + (log_target - log_now) * blend);
+        if (app.grabbed) |point| {
+            if (cursor()) |at| camera.moveUnderCursor(point, at, aspect());
+        } else if (app.zoom_anchor) |anchor| {
+            camera.moveUnderCursor(anchor.point, anchor.cursor, aspect());
+        }
+    } else {
+        app.zoom_anchor = null;
+    }
+
+    // While dragging, measure how fast the globe is turning; after release,
+    // keep turning at that speed and let it die away. The measurement is
+    // smoothed over about `spin_memory` seconds, because the mouse reports
+    // movement in steps that don't line up with frames.
+    if (app.grabbed != null) {
+        if (dt > 0 and app.settings.config.spin) {
+            const now = [2]f64{ camera_zig.wrapAngle(camera.lon - app.last_orbit[0]) / dt, (camera.lat - app.last_orbit[1]) / dt };
+            const blend = 1 - @exp(-dt / spin_memory);
+            app.spin = .{ app.spin[0] + (now[0] - app.spin[0]) * blend, app.spin[1] + (now[1] - app.spin[1]) * blend };
+        }
+    } else if (@abs(app.spin[0]) + @abs(app.spin[1]) > 1e-4) {
+        camera.orbitBy(app.spin[0] * dt, app.spin[1] * dt);
+        const decay = @exp(-dt * 5);
+        app.spin = .{ app.spin[0] * decay, app.spin[1] * decay };
+    }
+    app.last_orbit = .{ camera.lon, camera.lat };
+
+    // What is the cursor on? Names always come from the detailed map, so
+    // that small seas and countries can be found from far away too.
+    app.hovered = null;
+    const filter = app.settings.filter;
+    if (filter.name_tag and app.grabbed == null and !overMenu()) {
+        if (cursor()) |at| if (camera.pick(at, aspect())) |point| {
+            const lon_lat = camera_zig.toLonLatDegrees(point);
+            app.hovered = picking.pick(app.meshes[1].world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]), .{
+                .countries = filter.countries,
+                .seas = filter.seas,
+                .oceans = filter.oceans,
+                .lakes = filter.lakes,
+            });
+        };
+    }
+}
+
+/// Shows frames per second and the time one frame takes, in the top-right
+/// corner. The numbers are averages over half a second, so they can be read.
+fn drawFrameRate(dt: f64) void {
+    const counter = &app.frame_counter;
+    counter.frames += 1;
+    counter.seconds += dt;
+    if (counter.seconds >= 0.5) {
+        counter.shown_fps = counter.frames / counter.seconds;
+        counter.frames = 0;
+        counter.seconds = 0;
+    }
+    if (counter.shown_fps == 0) return; // nothing measured yet
+
+    var buffer: [48]u8 = undefined;
+    const line = std.fmt.bufPrint(&buffer, "{d:.0} fps   {d:.1} ms", .{ counter.shown_fps, 1000 / counter.shown_fps }) catch return;
+    const canvas = &app.canvas;
+    const scale = sapp.dpiScale();
+    const padding = 9 * scale;
+    const width = app.font.measure(line) + padding * 2;
+    const box: canvas_zig.Rect = .{
+        .x = @round(sapp.widthf() - width - 12 * scale),
+        .y = @round(12 * scale),
+        .w = width,
+        .h = app.font.line_height + padding * 1.2,
+    };
+    canvas.roundedRect(box, 5 * scale, style.label_background);
+    canvas.text(box.x + padding, box.y + padding * 0.5, line, style.label_text);
+}
+
+/// Puts the name of what the cursor is on next to the cursor.
+fn drawNameTag() void {
+    const hit = app.hovered orelse return;
+    const mouse = mousePixels() orelse return;
+    const world = app.meshes[1].world;
+    const canvas = &app.canvas;
+    const font = &app.font;
+    const scale = sapp.dpiScale();
+
+    const feature = world.features[hit.feature];
+    const title = world.str(feature.name);
+    // Second line: the country's continent or the sea's ocean.
+    var subtitle: []const u8 = "";
+    if (app.settings.filter.second_line) {
+        if (hit.group != wf.no_group) {
+            subtitle = world.str(world.groups[hit.group].name);
+        } else if (feature.kind == .lake) {
+            subtitle = "Lake";
+        }
+        if (std.mem.eql(u8, title, subtitle)) subtitle = "";
+    }
+
+    const padding = 9 * scale;
+    const lines: f32 = if (subtitle.len > 0) 2 else 1;
+    var box: canvas_zig.Rect = .{
+        // Below and to the right of the cursor...
+        .x = mouse[0] + 18 * scale,
+        .y = mouse[1] + 22 * scale,
+        .w = @max(font.measure(title), font.measure(subtitle)) + padding * 2,
+        .h = font.line_height * lines + padding * 1.6,
+    };
+    // ...unless that would leave the window.
+    if (box.right() > sapp.widthf()) box.x = mouse[0] - 12 * scale - box.w;
+    if (box.bottom() > sapp.heightf()) box.y = mouse[1] - 12 * scale - box.h;
+    box.x = @round(box.x);
+    box.y = @round(box.y);
+
+    canvas.roundedRect(box, 5 * scale, style.label_background);
+    canvas.text(box.x + padding, box.y + padding * 0.7, title, style.label_text);
+    if (subtitle.len > 0) canvas.text(box.x + padding, box.y + padding * 0.7 + font.line_height, subtitle, style.label_subtext);
+}
+
+// ---------------------------------------------------------------------------
+
+extern "user32" fn MessageBoxA(hwnd: ?*anyopaque, text: [*:0]const u8, caption: [*:0]const u8, kind: u32) callconv(.winapi) c_int;
+
+/// Reports an unrecoverable problem and exits. Release builds have no
+/// console on Windows, so the message also goes to a dialog box there.
+fn fatal(comptime format: []const u8, args: anytype) noreturn {
+    var buffer: [1024]u8 = undefined;
+    const message = std.fmt.bufPrintZ(&buffer, format, args) catch "Fatal error";
+    std.debug.print("{s}\n", .{message});
+    if (builtin.os.tag == .windows) _ = MessageBoxA(null, message, "Globe", 0x10);
+    std.process.exit(1);
+}

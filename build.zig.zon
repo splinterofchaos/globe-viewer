@@ -1,0 +1,13 @@
+.{
+    .name = .globe,
+    .version = "0.1.0",
+    .fingerprint = 0xb5580414a8e8fa51,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .sokol = .{
+            .url = "git+https://github.com/floooh/sokol-zig#3987ed15074dd93235a6e4e9f267bb53f9b8f3ab",
+            .hash = "sokol-0.1.0-pb1HKxl_RAB1wxDeJMbeMcIaiu323ihfxipRfM5ZDGZg",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools", "third_party", "assets", "data" },
+}

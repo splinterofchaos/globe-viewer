@@ -1,0 +1,14 @@
+# What `zig build` makes and fetches.
+.zig-cache/
+zig-out/
+zig-pkg/
+
+# Assets made from other data are not kept, only what makes them:
+# the map files (`zig build bake`, from data/ne) and the height map
+# (`zig build heights`, from tiles it downloads into data/terrain-tiles).
+assets/world_*.bin
+assets/heights.png
+data/terrain-tiles/
+
+# The app's saved options, written beside the program.
+settings.json
