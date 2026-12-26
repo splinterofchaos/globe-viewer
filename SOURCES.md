@@ -185,14 +185,9 @@ Line Breaking Algorithm.
 
 Slopes are shaded by Lambert's cosine law. Cast shadows are ray marched
 through the height field, skipping empty space with the maximum mipmap of
-Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams. The mouse
-cursor's shadow is looked up by projective texture mapping, after Segal
-and others.
+Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams.
 
 - Lambert, J.H. (1760). *Photometria*.
-- Segal, M., Korobkin, C., van Widenfelt, R., Foran, J., and Haeberli, P.
-  (1992). *Fast shadows and lighting effects using texture mapping*.
-  SIGGRAPH '92. <https://doi.org/10.1145/133994.134071>
 - Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
   fast, accurate, and scalable dynamic height field rendering*. Symposium
   on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>
