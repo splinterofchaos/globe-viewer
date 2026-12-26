@@ -32,8 +32,8 @@ glyphs to names that the chosen font cannot write (`src/fonts.zig`).
   differently, and each has its font. The app takes each code point from the
   first font that has it, whatever the country, so every Chinese character
   comes from Noto Sans TC, or from Noto Sans SC where TC lacks it. For
-  臺灣 and 中国 that gives the right forms (中 and 国 are the same in both
-  fonts). Of 日本, the 日 is the same in every one of these fonts and the 本
+  臺灣 and 中华人民共和国 that gives the right forms (all seven characters
+  of the latter have the same outlines in both fonts). Of 日本, the 日 is the same in every one of these fonts and the 本
   is not: Japan's has slightly different strokes, and the map shows
   Taiwan's. (Checked by comparing the outlines in the font files.) 香港 and
   澳門 are in Taiwan's forms as well; Hong Kong has a standard of its own

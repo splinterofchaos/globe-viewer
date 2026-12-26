@@ -22,7 +22,7 @@ Endonyms (country names in their native tongues) are based on each country's
 native language and name in that language in accordance with Wikidata.
 (<https://www.wikidata.org>).
 
-Some changes from the wikidata set were made, such as to use 
+Some changes from the wikidata set were made:
 
 - Comoros: Wikidata lists Comorian, Arabic and French as official
   languages. We chose Comorian because it is the most widely spoken of the

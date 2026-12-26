@@ -428,6 +428,7 @@ ocean.
 
 The endonyms are a table too, in `tools/endonyms.zig`: change a name or add
 a country there and bake again.
+`python tools/check_endonyms.py` grades every entry against Wikidata.
 
 `zig build heights` rebuilds the height map with `tools/bake_heights.py`;
 how it is made is described at the top of that file.
