@@ -228,6 +228,17 @@ with an input method editor goes through the
 Win32 Input Method Manager
 (<https://learn.microsoft.com/en-us/windows/win32/intl/input-method-manager>).
 
+The search box moves its caret by a code point together with the combining
+marks that follow it. Which code points those are comes from the
+Grapheme_Cluster_Break property (values Extend and ZWJ) for a few scripts;
+it is not the full grapheme cluster segmentation of the annex.
+
+- Hadley, J. (ed.) (2026). *Unicode Standard Annex 29: Unicode Text
+  Segmentation*, revision 49. <https://www.unicode.org/reports/tr29/>
+- Unicode, Inc. (2026). *GraphemeBreakProperty-18.0.0.txt*, Unicode
+  Character Database.
+  <https://www.unicode.org/Public/18.0.0/ucd/auxiliary/GraphemeBreakProperty.txt>
+
 ## Additional sources
 
 Read while the app was written or checked, but not a source of anything in

@@ -29,6 +29,8 @@ pub const Input = struct {
     down: bool = false,
     /// The left button went down this frame, over the menu.
     pressed: bool = false,
+    /// Shift was held when the button went down.
+    shift: bool = false,
     /// Wheel notches turned this frame while over the menu; positive is "up".
     wheel: f32 = 0,
 };

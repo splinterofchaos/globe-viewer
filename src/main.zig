@@ -109,6 +109,9 @@ const App = struct {
     menu: Menu = .{},
     /// What the mouse did since the last frame, for the menu.
     input: ui.Input = .{},
+    /// A key press that types "+" has pasted, and the character it types
+    /// is still to arrive: that one is not to paste again.
+    plus_key_pasted: bool = false,
     /// The "Sources and licences" dialogue. Modal: while it is open the
     /// menu, the search box and the globe get no input.
     sources: sources_zig.Sources = undefined,
@@ -180,6 +183,8 @@ pub fn main(init: std.process.Init) !void {
         .high_dpi = true,
         .window_title = "Globe",
         .enable_dragndrop = true,
+        .enable_clipboard = true,
+        .clipboard_size = clipboard_size,
         .max_dropped_files = 1,
         .max_dropped_file_path_length = 4096,
         .icon = .{ .sokol_default = true },
@@ -459,10 +464,12 @@ fn saveSettings() void {
 
 fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
     const event = event_ptr.*;
+    if (event.type == .KEY_DOWN and !isPlusKey(event)) app.plus_key_pasted = false;
     switch (event.type) {
         .MOUSE_DOWN => if (event.mouse_button == .LEFT) {
             app.mouse = .{ event.mouse_x, event.mouse_y };
             app.input.down = true;
+            app.input.shift = event.modifiers & sapp.modifier_shift != 0;
             app.spin = .{ 0, 0 };
             // A click anywhere but on the search box takes the keyboard from it.
             if (!app.search.covers(mousePixels().?)) app.search.focused = false;
@@ -502,18 +509,23 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             app.spin = .{ 0, 0 };
             app.flight = null;
         },
-        .CHAR => if (app.search.focused) app.search.insert(event.char_code),
-        // While a name is being typed, the keys are the search box's.
-        .KEY_DOWN => if (app.search.focused) switch (event.key_code) {
-            .ESCAPE => app.search.focused = false,
-            .ENTER, .KP_ENTER => app.search.press(.enter),
-            .UP => app.search.press(.up),
-            .DOWN => app.search.press(.down),
-            .BACKSPACE => app.search.press(.backspace),
-            .DELETE => app.search.press(.clear),
-            .F11 => sapp.toggleFullscreen(),
-            else => {},
-        } else if (app.sources.open) switch (event.key_code) {
+        // A "+" that the key press below has not already acted on: one
+        // that arrives only as a character, as from an input method
+        // editor, which may also make it the fullwidth form.
+        .CHAR => if (event.char_code == '+' or event.char_code == 0xFF0B) {
+            if (!app.plus_key_pasted and (app.search.focused or !app.sources.open)) pasteIntoSearch();
+            app.plus_key_pasted = false;
+        } else if (app.search.focused) app.search.insert(event.char_code),
+        // Sent by sokol on Ctrl+V.
+        .CLIPBOARD_PASTED => if (app.search.focused) pasteIntoSearch(),
+        // "+", vim's name for the clipboard's register, pastes: no place
+        // has one in its name. It is taken from the key press, whose
+        // character sokol gives by the keyboard layout (ToUnicode); the
+        // WM_CHAR that follows is then skipped.
+        .KEY_DOWN => if (isPlusKey(event) and (app.search.focused or !app.sources.open)) {
+            if (!event.key_repeat) pasteIntoSearch();
+            app.plus_key_pasted = true;
+        } else if (app.search.focused) searchKey(event) else if (app.sources.open) switch (event.key_code) {
             .ESCAPE => app.sources.open = false,
             .UP => app.sources.press(.up),
             .DOWN => app.sources.press(.down),
@@ -542,6 +554,67 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             else => {},
         },
         .FILES_DROPPED => useMapImage(sapp.getDroppedFilePath(0)),
+        else => {},
+    }
+}
+
+/// The most of the clipboard that is read, in bytes of UTF-8. Text longer
+/// than this is not a place's name, and sokol gives none of it.
+const clipboard_size = 4096;
+
+fn pasteIntoSearch() void {
+    app.search.paste(sapp.getClipboardString());
+}
+
+fn copyFromSearch() void {
+    const selected = app.search.selected();
+    if (selected.len == 0) return;
+    var buffer: [places_zig.longest_typed + 1]u8 = undefined;
+    @memcpy(buffer[0..selected.len], selected);
+    buffer[selected.len] = 0;
+    sapp.setClipboardString(buffer[0..selected.len :0]);
+}
+
+fn cutFromSearch() void {
+    copyFromSearch();
+    app.search.cut();
+}
+
+/// Whether the key pressed types "+" on this keyboard layout (Shift+= on
+/// a US one, or the keypad's plus).
+fn isPlusKey(event: sapp.Event) bool {
+    const with_ctrl_or_alt = event.modifiers & (sapp.modifier_ctrl | sapp.modifier_alt) != 0;
+    return event.char_code == '+' and !with_ctrl_or_alt;
+}
+
+/// A key pressed while the search box has the keyboard: the keys of a
+/// single-line edit control, with Up, Down and Enter for the list of
+/// matches. Ctrl+V arrives as sokol's CLIPBOARD_PASTED.
+fn searchKey(event: sapp.Event) void {
+    const box = &app.search;
+    const shift = event.modifiers & sapp.modifier_shift != 0;
+    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
+    const repeated = event.key_repeat;
+    switch (event.key_code) {
+        .ESCAPE => box.focused = false,
+        .ENTER, .KP_ENTER => box.press(.enter, .{}),
+        .UP => box.press(.up, .{}),
+        .DOWN => box.press(.down, .{}),
+        .LEFT => box.press(.left, .{ .shift = shift, .word = ctrl }),
+        .RIGHT => box.press(.right, .{ .shift = shift, .word = ctrl }),
+        .HOME => box.press(.home, .{ .shift = shift }),
+        .END => box.press(.end, .{ .shift = shift }),
+        .BACKSPACE => box.press(.backspace, .{ .word = ctrl }),
+        .DELETE => if (!shift) box.press(.delete, .{ .word = ctrl }) else if (!repeated) cutFromSearch(),
+        .INSERT => if (!repeated) {
+            if (shift) pasteIntoSearch() else if (ctrl) copyFromSearch();
+        },
+        .A => if (ctrl) box.press(.select_all, .{}),
+        .C => if (ctrl and !repeated) copyFromSearch(),
+        .X => if (ctrl and !repeated) cutFromSearch(),
+        .Z => if (ctrl) box.press(if (shift) .redo else .undo, .{}),
+        .Y => if (ctrl) box.press(.redo, .{}),
+        .F11 => sapp.toggleFullscreen(),
         else => {},
     }
 }
@@ -624,7 +697,7 @@ fn onFrame() callconv(.c) void {
     // opens it is acted on after this frame's `frame`, so that the dialogue
     // does not take the same click for one outside its panel and close.
     if (app.sources.frame(&app.canvas, app.input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() })) |address| openInBrowser(address);
-    sapp.setMouseCursor(if (app.sources.over_link) .POINTING_HAND else .DEFAULT);
+    sapp.setMouseCursor(if (app.sources.over_link) .POINTING_HAND else if (app.search.over_text) .IBEAM else .DEFAULT);
     if (app.menu.sources_requested) {
         app.menu.sources_requested = false;
         app.sources.open = true;

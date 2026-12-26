@@ -11,7 +11,9 @@ from a height map.
 - Whatever is under the cursor is named: a country, sea, gulf or lake.
 - The **gear** in the top-left corner opens the settings.
 - Type a name in the **search box** beside the gear and the globe turns to
-  that country, continent, sea, ocean or lake. A country's name can be
+  that country, continent, sea, ocean or lake. Empty, the box is shut to a
+  magnifying glass: a click on it, `/` or `Ctrl`+`F` opens it, and the cross
+  at its end empties and shuts it. A country's name can be
   typed in its own language, with an input method editor (IME) where that
   is how the language is typed: 日本 finds Japan.
 
@@ -22,13 +24,33 @@ from a height map.
 | `B` | borders and coastlines on/off |
 | `R` or `Home` | back to the starting view |
 | `/` or `Ctrl`+`F` | type in the search box |
+| `+` | paste the clipboard into the search box (vim's `"+` register) |
 | `F11` | full screen |
 | `Esc` | close the sources dialogue, else the settings, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
-to the first match in its list, the up and down arrows choose another,
-`Delete` empties the box, and `Esc` or a click on the globe gives the keys
-back.
+to the first match in its list, the up and down arrows choose another, and
+`Esc` or a click on the globe gives the keys back. The text itself is a
+single-line edit control:
+
+| | |
+|---|---|
+| `Left`, `Right`, `Home`, `End` | move the caret; with `Ctrl`, `Left` and `Right` go by words; with `Shift`, any of them selects |
+| `Backspace`, `Delete` | erase the selection, or else the grapheme cluster before or after the caret; with `Ctrl`, the word |
+| `Ctrl`+`A` | select all |
+| `Ctrl`+`C` or `Ctrl`+`Insert` | copy the selection |
+| `Ctrl`+`X` or `Shift`+`Delete` | cut the selection |
+| `Ctrl`+`V`, `Shift`+`Insert` or `+` | paste in place of the selection |
+| `Ctrl`+`Z` | undo |
+| `Ctrl`+`Y` or `Ctrl`+`Shift`+`Z` | redo |
+| click, `Shift`+click, drag | put the caret, extend the selection, select |
+| double click, triple click | select the word, select all; a drag that follows a double click selects by words |
+
+After the globe has gone to a place, its name stays in the box, selected, so
+that typing replaces it; `/` and `Ctrl`+`F` likewise select what was left in
+the box. A grapheme cluster here is a code point with the combining marks
+that follow it, not the full segmentation of UAX #29 (`src/text_field.zig`
+lists the marks).
 
 ## Settings
 
@@ -133,6 +155,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/markdown.zig` | parser for the CommonMark subset SOURCES.md is written in |
 | `src/word_wrap.zig` | greedy line breaking, for the dialogue and the menu's notes |
 | `src/search_box.zig` | the search box and its list of matches |
+| `src/text_field.zig` | the search box's text as a single-line edit control: caret, selection, word boundaries, undo |
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |

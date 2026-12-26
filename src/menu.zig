@@ -32,7 +32,7 @@ pub const panel_width = 330;
 const header_height = 46;
 const padding = 16;
 /// Higher is snappier; see `ui.ease`.
-const animation_speed = 14;
+pub const animation_speed = 14;
 
 pub const Menu = struct {
     open: bool = false,
@@ -326,7 +326,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.toggle("Find lakes", &search.lakes);
     column.toggle("Find countries by their endonyms", &search.endonyms);
     column.slider("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
-    column.note("Click the box beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another.");
+    column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys; + also pastes the clipboard, from anywhere.");
 }
 
 fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bool) void {
