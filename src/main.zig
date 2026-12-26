@@ -46,6 +46,7 @@ const texture = @import("texture.zig");
 const text = @import("text.zig");
 const style = @import("style.zig");
 const canvas_zig = @import("canvas.zig");
+const cursor_shape = @import("cursor_shape.zig");
 const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
@@ -148,6 +149,9 @@ const App = struct {
 
     /// What the cursor is on, for the name tag.
     hovered: ?picking.Hit = null,
+    /// The cursor whose silhouette the renderer has, for its shadow
+    /// (as `cursor_shape.showing` identifies it).
+    cursor_showing: usize = 0,
     /// For the frames-per-second readout: what has been counted since the
     /// number on screen was last refreshed.
     frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
@@ -640,6 +644,7 @@ fn onFrame() callconv(.c) void {
     }
 
     syncNames();
+    syncCursorShape();
     app.font.upload();
     app.renderer.draw(.{
         .camera = app.camera,
@@ -651,7 +656,30 @@ fn onFrame() callconv(.c) void {
         .dpi_scale = sapp.dpiScale(),
         .canvas = &app.canvas,
         .font = &app.font,
+        .pointer = pointerOnGlobe(),
     });
+}
+
+/// Keeps the renderer's copy of the cursor's silhouette the one on screen.
+fn syncCursorShape() void {
+    // A pretended cursor is the arrow. (The window's own cursor is no
+    // guide then: with no real mouse over it, it is still the hourglass
+    // that Windows gives a program as it starts.)
+    const showing = if (app.options.fixed_cursor != null) cursor_shape.systemArrow() else cursor_shape.showing();
+    if (showing == app.cursor_showing) return;
+    app.cursor_showing = showing;
+    const shape = cursor_shape.read(app.gpa, showing) catch null;
+    defer if (shape) |read| read.deinit(app.gpa);
+    app.renderer.setCursorShape(app.gpa, shape) catch {};
+}
+
+/// The cursor in framebuffer pixels while it points at the globe: not at
+/// the menu, the search box or the sky.
+fn pointerOnGlobe() ?[2]f32 {
+    if (overMenu()) return null;
+    const at = cursor() orelse return null;
+    if (app.camera.pick(at, aspect()) == null) return null;
+    return mousePixels();
 }
 
 fn currentMesh() *const MapMesh {

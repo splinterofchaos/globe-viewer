@@ -22,6 +22,7 @@ const math = @import("math.zig");
 const style = @import("style.zig");
 const texture = @import("texture.zig");
 const canvas_zig = @import("canvas.zig");
+const cursor_shape = @import("cursor_shape.zig");
 const labels = @import("labels.zig");
 const lamp_zig = @import("lamp.zig");
 const Font = @import("text.zig").Font;
@@ -123,6 +124,19 @@ pub const Frame = struct {
     /// The font the country names were laid out with (see sdf_font.zig),
     /// or null to leave the names out.
     name_atlas: ?texture.Texture = null,
+    /// The mouse cursor's hot spot in framebuffer pixels from the top-left
+    /// corner, while it points at the globe; its shadow is cast from there.
+    pointer: ?[2]f32 = null,
+};
+
+/// The mouse cursor as the shaders are given it; see cursor_light() in
+/// shaders.glsl for each member. All zero while it casts no shadow.
+const CursorShadow = struct {
+    ray: [4]f32 = @splat(0),
+    plane: [4]f32 = @splat(0),
+    u: [4]f32 = @splat(0),
+    v: [4]f32 = @splat(0),
+    w: [4]f32 = @splat(0),
 };
 
 /// Builds the grid of points that the sea floor is drawn with: one every
@@ -198,6 +212,9 @@ pub const Renderer = struct {
     /// and light it, and the highest ground round about each place, which
     /// lets cast shadows be found quickly. Null until it has loaded.
     terrain: ?texture.HeightTextures = null,
+    /// The mouse cursor's silhouette, for its shadow; see `setCursorShape`.
+    cursor: ?struct { coverage: texture.Texture, hot_spot: [2]f32, body: [2]f32 } = null,
+    cursor_sampler: sg.Sampler,
 
     const max_canvas_vertices = 60_000;
 
@@ -300,7 +317,79 @@ pub const Renderer = struct {
             // the smallest, in which neighbouring characters run together.
             .label_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .max_lod = 2 }),
             .blank_map = try texture.fromPixels(gpa, &.{ 255, 255, 255, 255 }, .{ 1, 1 }, .rgba),
+            .cursor_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .wrap_u = .CLAMP_TO_EDGE, .wrap_v = .CLAMP_TO_EDGE }),
         };
+    }
+
+    /// Replaces the silhouette that the cursor's shadow is cast from.
+    pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape) !void {
+        if (r.cursor) |old| old.coverage.deinit();
+        r.cursor = null;
+        const new = shape orelse return;
+        r.cursor = .{
+            .coverage = try texture.fromPixels(gpa, new.coverage, .{ new.side, new.side }, .gray),
+            .hot_spot = new.hot_spot,
+            .body = new.body,
+        };
+    }
+
+    /// Where the cursor stands in the world, for its shadow. `sink_scale`
+    /// is how far the sea floor is sunk (the sphere program's terrain.y).
+    fn cursorShadow(r: *const Renderer, frame: Frame, view_projection: math.Mat4, sink_scale: f32) CursorShadow {
+        const render = frame.settings.render;
+        const cursor = r.cursor orelse return .{};
+        const pointer = frame.pointer orelse return .{};
+        if (!render.cursor_shadow) return .{};
+        const camera = frame.camera;
+        const aspect = frame.width / frame.height;
+        const half_height = @tan(Camera.fov_y / 2);
+
+        // Everything here is in the camera's axes (x right, y up, z toward
+        // the eye) until it is handed over. The view ray goes through the
+        // middle of the hot spot's pixel.
+        const at = [2]f64{ (pointer[0] + 0.5) / frame.width * 2 - 1, 1 - (pointer[1] + 0.5) / frame.height * 2 };
+        const toward_eye = -math.normalize(.{ at[0] * half_height * aspect, at[1] * half_height, -1 });
+        // Which way is up off the map there. The smooth globe's normal is
+        // used, not the terrain's, or the cursor would rock as it crossed
+        // every ridge.
+        const up = camera.globePointInCameraSpace(at, aspect).point;
+        // The direction of the cursor's body across the screen, from the tip.
+        const across: math.Vec3 = .{ cursor.body[0], -cursor.body[1], 0 };
+        const body = math.normalize(across - math.scale(toward_eye, math.dot(across, toward_eye)));
+        // Each point of the cut-out floats above the map by tan(tilt) times
+        // its distance from the tip along the body, as that distance is
+        // seen on the screen. Such points lie in the plane through the tip
+        // with this normal. (A cut-out hinged on the ground at a fixed
+        // angle would be seen edge-on somewhere toward the globe's limb,
+        // where its shadow would stretch without end; this one is edge-on
+        // only at the limb itself.)
+        const tilt = std.math.degreesToRadians(std.math.clamp(render.cursor_tilt, 0, 85));
+        const normal = math.normalize(up - math.scale(body, @tan(tilt)));
+
+        // A point of the world is at clip-space position VP * point, and so
+        // in the framebuffer at pixel ((x / w + 1) * width / 2, (1 - y / w) *
+        // height / 2). The cursor's bitmap has its hot spot on the pointer's
+        // pixel, which makes the point's place in the bitmap (as a share of
+        // its side) a sum of rows of VP over its last row.
+        const side: f32 = @floatFromInt(cursor.coverage.width);
+        var rows: [4][4]f32 = undefined;
+        for (&rows, 0..) |*row, i| row.* = .{ view_projection[i], view_projection[4 + i], view_projection[8 + i], view_projection[12 + i] };
+        const scale = [2]f32{ 0.5 * frame.width / side, -0.5 * frame.height / side };
+        const shift = [2]f32{
+            (0.5 * frame.width - pointer[0] + cursor.hot_spot[0]) / side,
+            (0.5 * frame.height - pointer[1] + cursor.hot_spot[1]) / side,
+        };
+        const axes = camera.axes();
+        var shadow: CursorShadow = .{
+            .ray = math.toFloat4(axes.toWorld(-toward_eye), narrow(2 * half_height / frame.height)),
+            .plane = math.toFloat4(axes.toWorld(normal), sink_scale),
+            .w = rows[3],
+        };
+        for (0..4) |i| {
+            shadow.u[i] = scale[0] * rows[0][i] + shift[0] * rows[3][i];
+            shadow.v[i] = scale[1] * rows[1][i] + shift[1] * rows[3][i];
+        }
+        return shadow;
     }
 
     /// Replaces the base map image wrapped around the globe.
@@ -354,6 +443,8 @@ pub const Renderer = struct {
         const sink_scale = if (render.sea_floor) @min(narrow(render.sea_depth), most) * radii_per_unit else 0;
         // The sunken floor is either a mesh or found per pixel.
         const sea_mesh = render.sea_mesh and sink_scale > 0;
+        const cursor = r.cursorShadow(frame, view_projection, sink_scale);
+        const cursor_coverage = if (r.cursor) |shape| shape.coverage.view else r.blank_map.view;
         // The mesh's vertices read the level of the heights whose pixels
         // are as far apart as they are.
         const sea_mesh_level = @log2(@max(style.sea_mesh_cell_deg / 360 * heights_size[0], 1));
@@ -371,8 +462,10 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_land_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_land_highest_ground] = terrain.highest_ground.view;
             bindings.views[shd.VIEW_shape_heights] = terrain.heights.view;
+            bindings.views[shd.VIEW_land_cursor_shape] = cursor_coverage;
             bindings.samplers[shd.SMP_shape_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_land_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_land_cursor_sampler] = r.cursor_sampler;
             var vs_params: shd.FillVsParams = .{
                 .view_projection = view_projection,
                 .relief_shape = .{ raise_scale, style.raised_relief_mip_level, 0, 0 },
@@ -384,6 +477,11 @@ pub const Renderer = struct {
                 // Land below sea level is lowered by the land's own scale.
                 .terrain = .{ raise_scale, raise_scale, style.raised_relief_mip_level, ambient },
                 .heights_size = heights_size,
+                .cursor_ray = cursor.ray,
+                .cursor_plane = cursor.plane,
+                .cursor_u = cursor.u,
+                .cursor_v = cursor.v,
+                .cursor_w = cursor.w,
             };
             sg.applyPipeline(r.fill_pipeline);
             sg.applyBindings(bindings);
@@ -408,7 +506,9 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_base_map] = (r.base_map orelse r.blank_map).view;
             bindings.views[shd.VIEW_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
+            bindings.views[shd.VIEW_cursor_shape] = cursor_coverage;
             bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_cursor_sampler] = r.cursor_sampler;
             const params: shd.SphereParams = .{
                 .camera_position = camera_position,
                 .ray_right = math.toFloat4(math.scale(axes.right, half_height * aspect), 0),
@@ -426,6 +526,11 @@ pub const Renderer = struct {
                 // level sheet that the land's shadows fall on.
                 .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else style.raised_relief_mip_level, ambient },
                 .heights_size = heights_size,
+                .cursor_ray = cursor.ray,
+                .cursor_plane = cursor.plane,
+                .cursor_u = cursor.u,
+                .cursor_v = cursor.v,
+                .cursor_w = cursor.w,
             };
 
             if (sea_mesh) {

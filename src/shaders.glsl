@@ -141,6 +141,9 @@ bool behind_globe(vec3 point, vec3 camera) {
 // lamp, where it has set below the horizon, the ambient light is all
 // there is.
 //
+// The mouse cursor is lit by the same lamp, and its shadow falls on the
+// same surface: see cursor_light().
+//
 // The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
 // Photometria.
 //
@@ -148,7 +151,10 @@ bool behind_globe(vec3 point, vec3 camera) {
 // defines
 //     float terrain_height(vec2 uv, float level)
 //     float terrain_highest(vec2 uv, float level)
-// to read its heights texture and its highest-ground texture.
+//     float cursor_coverage(vec2 at, float level)
+// to read its heights texture, its highest-ground texture and the cursor's
+// silhouette, and has among its uniforms camera_position and the five
+// cursor_ vectors that cursor_light() describes.
 @block terrain_lighting
 // The colour of the ambient light. The direct light is its opposite, a
 // little warm, so that the two together are white.
@@ -291,6 +297,66 @@ float sunlight(vec3 point, vec2 uv, vec3 light, float level, vec4 terrain, float
     return clamp(lit, 0.0, 1.0);
 }
 
+// How much of the lamp's beam the mouse cursor lets through to `point` of
+// the unit sphere: 1 clear of its shadow, 0 in the middle of it.
+//
+// The cursor is taken for a flat cut-out standing on the map: its hot spot
+// (the tip of the arrow) touches the ground it points at, and the rest of
+// it rises off the map, the higher the further from the tip. Seen from the
+// eye it is exactly the cursor that the system draws. The cut-out lies in
+// a plane (the renderer's cursorShadow() chooses it), so this is
+// planar shadow casting: the line from the ground toward the lamp is met
+// with that plane, and the cursor's bitmap says whether the cut-out is
+// there. (That lookup is projective texture mapping, with the eye as the
+// projector.) Reference: Segal, M., Korobkin, C., van Widenfelt, R., Foran,
+// J., and Haeberli, P. (1992). Fast shadows and lighting effects using
+// texture mapping. SIGGRAPH '92. https://doi.org/10.1145/133994.134071
+//
+// cursor_ray:   xyz = the view ray through the hot spot; w = the size of a
+//               pixel of the screen at unit distance from the eye, or 0
+//               while the cursor casts no shadow
+// cursor_plane: xyz = the normal of the cut-out's plane; w = how far the
+//               sea floor is sunk where the cursor is (terrain.y of the
+//               sphere program), so that every program finds the same tip
+// cursor_u, cursor_v, cursor_w: where a point of the world is seen in the
+//               cursor's bitmap, as homogeneous texture coordinates
+// `uv` is sphere_uv(point); `light` points toward the lamp.
+float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
+    if (cursor_ray.w <= 0.0) return 1.0;
+
+    // The tip: where the ray through the hot spot meets the ground. The
+    // ground's height there is not known until the place is, so the ray is
+    // met with a sphere whose radius is corrected twice.
+    vec3 eye = camera_position.xyz;
+    float along = -dot(eye, cursor_ray.xyz);
+    float miss_squared = dot(eye, eye) - along * along;
+    vec4 ground_at_tip = vec4(terrain.x, cursor_plane.w, 0.0, 0.0);
+    vec3 tip = eye + (along - sqrt(max(1.0 - miss_squared, 0.0))) * cursor_ray.xyz;
+    for (int i = 0; i < 2; i++) {
+        float radius = ground_radius(terrain_height(sphere_uv(normalize(tip)), terrain.z), ground_at_tip);
+        tip = eye + (along - sqrt(max(radius * radius - miss_squared, 0.0))) * cursor_ray.xyz;
+    }
+
+    // Where the line from the ground toward the lamp crosses the plane.
+    vec3 ground = point * ground_radius(terrain_height(uv, terrain.z), terrain);
+    float facing = dot(light, cursor_plane.xyz);
+    if (abs(facing) < 1e-4) return 1.0;
+    float reach = dot(tip - ground, cursor_plane.xyz) / facing;
+    if (reach <= 0.0) return 1.0;
+    vec4 crossing = vec4(ground + reach * light, 1.0);
+    float depth = dot(cursor_w, crossing);
+    if (depth <= 0.0) return 1.0;
+    vec2 at = vec2(dot(cursor_u, crossing), dot(cursor_v, crossing)) / depth;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) return 1.0;
+
+    // The penumbra widens with the distance from the cut-out to the ground,
+    // at the rate the mountains' shadows do. A mip level of the bitmap
+    // whose pixels are that wide is the silhouette blurred by that much.
+    float soft = max(SHADOW_SOFTNESS * dot(point, light), SHADOW_NARROWEST);
+    float penumbra = soft * reach / (depth * cursor_ray.w); // in pixels of the screen
+    return 1.0 - cursor_coverage(at, log2(max(penumbra, 1.0)));
+}
+
 // The light arriving at `point` of the unit sphere, as a colour to multiply
 // the map's own colour by: white where the lamp shines squarely on the
 // ground. `uv` is sphere_uv(point).
@@ -318,8 +384,10 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
     vec3 normal = normalize(vec3(-rise / run, 1.0)); // x east, y north, z up
 
     // The lamp's light: by how squarely the surface faces the lamp, and
-    // only as far as nothing is in the way.
+    // only as far as nothing is in the way: the cursor (the cheaper to
+    // ask), then the mountains.
     float direct = max(dot(normal, light_from_ground), 0.0);
+    if (direct > 0.0) direct *= cursor_light(point, uv, toward_light, terrain);
     if (direct > 0.0) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x);
 
     vec3 ambient = AMBIENT_COLOR * terrain.w;
@@ -350,17 +418,27 @@ layout(binding=0) uniform sphere_params {
     vec4 light;           // where the lamp is; see light_toward()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a flat sea
     vec4 heights_size;    // see terrain_light()
+    vec4 cursor_ray;      // these five: see cursor_light()
+    vec4 cursor_plane;
+    vec4 cursor_u;
+    vec4 cursor_v;
+    vec4 cursor_w;
 };
 layout(binding=0) uniform texture2D base_map;
 layout(binding=1) uniform texture2D heights;        // land heights and sea depths
 layout(binding=2) uniform texture2D highest_ground; // see highest_ground.zig
+layout(binding=4) uniform texture2D cursor_shape;   // see cursor_shape.zig
 layout(binding=0) uniform sampler map_sampler;
+layout(binding=2) uniform sampler cursor_sampler;
 
 float terrain_height(vec2 uv, float level) {
     return textureLod(sampler2D(heights, map_sampler), uv, level).r;
 }
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(highest_ground, map_sampler), uv, level).r;
+}
+float cursor_coverage(vec2 at, float level) {
+    return textureLod(sampler2D(cursor_shape, cursor_sampler), at, level).r;
 }
 @end
 
@@ -680,16 +758,26 @@ layout(binding=1) uniform fill_fs_params {
     vec4 light;        // where the lamp is; see light_toward()
     vec4 terrain;      // see terrain_light()
     vec4 heights_size; // see terrain_light()
+    vec4 cursor_ray;   // these five: see cursor_light()
+    vec4 cursor_plane;
+    vec4 cursor_u;
+    vec4 cursor_v;
+    vec4 cursor_w;
 };
 layout(binding=0) uniform texture2D land_heights;
 layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
+layout(binding=4) uniform texture2D land_cursor_shape;   // see cursor_shape.zig
 layout(binding=0) uniform sampler land_sampler;
+layout(binding=2) uniform sampler land_cursor_sampler;
 
 float terrain_height(vec2 uv, float level) {
     return textureLod(sampler2D(land_heights, land_sampler), uv, level).r;
 }
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(land_highest_ground, land_sampler), uv, level).r;
+}
+float cursor_coverage(vec2 at, float level) {
+    return textureLod(sampler2D(land_cursor_shape, land_cursor_sampler), at, level).r;
 }
 @include_block terrain_lighting
 

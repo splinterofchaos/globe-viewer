@@ -130,6 +130,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/labels.zig` | country names: where each goes, and its letters as triangles |
 | `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
+| `src/cursor_shape.zig` | the mouse cursor's silhouette, read from Windows, for the shadow it casts |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
@@ -205,6 +206,17 @@ stays put on the screen while the globe turns under it. Straight under the
 lamp the map is in exactly its own colours; further round the globe the
 light falls more aslant, which is dimmer and throws longer shadows; and
 where the lamp has set below the horizon there is only the ambient light.
+
+The mouse cursor stands in the same light ("Cursor shadow"). It is taken
+for a flat cut-out whose tip touches the map and whose body rises off it
+at the "Cursor tilt off the map" angle, and which from the eye looks
+exactly like the cursor Windows draws. Its shadow is planar shadow casting
+(`cursor_light` in `shaders.glsl`): the line from each pixel's ground
+toward the lamp is met with the cut-out's plane, and the crossing point is
+looked up in the cursor's bitmap by projective texture mapping from the
+eye. The bitmap is whatever cursor is showing, read from Windows
+(`cursor_shape.zig`). A lamp that lies in the cut-out's plane sees it
+edge-on, and the shadow thins to a line, as a sheet of paper's would.
 
 In the menu the lamp is placed with a ball: the ball is the globe as the
 camera sees it, with the lamp standing on it, lit as the globe will be.

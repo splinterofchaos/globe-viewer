@@ -231,6 +231,8 @@ fn renderSection(column: *ui.Column, render: *Settings.Render) void {
         // The ball is the globe as the camera sees it, with the lamp
         // standing on it: roll it to move the lamp.
         column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);
+        column.toggle("Cursor shadow", &render.cursor_shadow);
+        if (render.cursor_shadow) column.slider("Cursor tilt off the map", &render.cursor_tilt, .{ .max = 80, .unit = .degrees });
     }
     column.divider();
     column.slider("Grid lines", &render.grid, .{});

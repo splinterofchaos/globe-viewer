@@ -52,6 +52,12 @@ pub const Settings = struct {
         /// rest of the light is ambient light, which comes from everywhere
         /// and so reaches into the shadows.)
         lighting_intensity: f64 = 0.5,
+        /// The mouse cursor casts a shadow in the lamp's light, as a
+        /// cut-out whose tip touches the map and whose body rises off it
+        /// at `cursor_tilt` degrees (0 would lay it flat on the map, with
+        /// its shadow under it).
+        cursor_shadow: bool = true,
+        cursor_tilt: f64 = 35,
         /// How many times taller than life the land stands out from the
         /// globe, and how many times deeper the sea floor is sunk into it;
         /// 0 leaves that part of the globe perfectly smooth.
