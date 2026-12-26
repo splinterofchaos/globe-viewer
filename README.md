@@ -85,8 +85,17 @@ The first build downloads the one dependency (sokol) and takes a minute or
 so. The finished program is `zig-out/bin/globe.exe`, with its `assets` folder
 beside it; those two together are the whole app and can be copied anywhere.
 
-Other steps: `zig build test` runs the unit tests, and `zig build bake`
-regenerates the map files (see below).
+Assets that are made from other data are not kept in version control, only
+what makes them. In a fresh copy of the project:
+
+- The map files (`assets/world_*.bin`) are baked from the Natural Earth
+  data in `data/ne` by the first build; `zig build bake` does it again.
+- The height map (`assets/heights.png`) has to be asked for once, with
+  `zig build heights`. It downloads the Terrain Tiles it is made from
+  (about 210 MB, into `data/terrain-tiles`) and needs Python with numpy and
+  Pillow. Until it is there, the build stops and says so.
+
+Other steps: `zig build test` runs the unit tests.
 
 ## Using a different map picture
 
@@ -420,7 +429,8 @@ ocean.
 The endonyms are a table too, in `tools/endonyms.zig`: change a name or add
 a country there and bake again.
 
-`tools/bake_heights.py` rebuilds the height map; the steps are at its top.
+`zig build heights` rebuilds the height map with `tools/bake_heights.py`;
+how it is made is described at the top of that file.
 
 ## Credits
 
