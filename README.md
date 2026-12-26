@@ -23,7 +23,7 @@ from a height map.
 | `R` or `Home` | back to the starting view |
 | `/` or `Ctrl`+`F` | type in the search box |
 | `F11` | full screen |
-| `Esc` | close the settings, or quit |
+| `Esc` | close the sources dialogue, else the settings, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
 to the first match in its list, the up and down arrows choose another,
@@ -47,7 +47,8 @@ The gear drops down five sections; click one to open it.
   long it takes, how high it climbs on the way, what becomes of the zoom),
   and which kinds of place are found (see "Searching for a place" below).
 - **Config**: zoom speed, spinning, starting where you left off, a
-  frames-per-second readout, reset.
+  frames-per-second readout, reset, and the "Sources and licences"
+  dialogue (credits, provenance and licence texts; see "Credits" below).
 
 The three relief sliders have their limits written under each end of the
 track, with a pair of arrows that move that limit down or up, for when the
@@ -62,7 +63,10 @@ plain JSON and can be edited by hand; delete it to go back to the defaults.
 Copy `globe.exe` and the `assets` folder (together, about 170 MB) from
 `zig-out/bin`; nothing needs installing. It needs 64-bit Windows 10 or 11
 and a graphics card that does Direct3D 11. Leave out `settings.json` (your
-own settings) and `globe.pdb` (debugging information). Build it with
+own settings) and `globe.pdb` (debugging information). The attribution and
+licence notices that binary redistribution requires travel with those two:
+`globe.exe` embeds SOURCES.md and the licence texts (shown by "Sources and
+licences"), and the fonts' licence is in `assets/fonts`. Build it with
 
     zig build -Dcpu=baseline
 
@@ -115,6 +119,10 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/settings.zig` | everything the menu can change, and its file |
 | `src/menu.zig` | the gear menu and what is in each section |
 | `src/ui.zig` | the menu's switches, sliders and buttons |
+| `src/sources.zig` | the "Sources and licences" dialogue: table of contents, scrolling page, links |
+| `src/documents.zig` | SOURCES.md and the licence texts, embedded at build time |
+| `src/markdown.zig` | parser for the CommonMark subset SOURCES.md is written in |
+| `src/word_wrap.zig` | greedy line breaking, for the dialogue and the menu's notes |
 | `src/search_box.zig` | the search box and its list of matches |
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
@@ -134,6 +142,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
+| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol and stb (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
 sphere, which gives the ocean, the sky glow and the grid lines. Countries and
@@ -399,19 +408,8 @@ a country there and bake again.
 
 ## Credits
 
-- Map data: [Natural Earth](https://www.naturalearthdata.com), public domain.
-  Borders are Natural Earth's "de facto" ones.
-- Heights: the [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) open data set
-  (Mapzen/Tilezen; SRTM, GMTED, ETOPO1 and others,
-  [attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)).
-- Fonts: Noto Sans and the Noto fonts for other scripts, SIL Open Font
-  License 1.1 (`assets/fonts/OFL.txt`; each font's source and copyright are
-  in `assets/fonts/PROVENANCE.md`).
-- [sokol](https://github.com/floooh/sokol) (zlib licence),
-  [stb_image and stb_truetype](https://github.com/nothings/stb) (public domain;
-  stb_truetype has one local addition, marked in the file, so that
-  distance fields work for fonts drawn with cubic curves),
-  [HarfBuzz](https://github.com/harfbuzz/harfbuzz) 15.2.0 (MIT-style
-  licence, `third_party/harfbuzz/COPYING`; where the copy came from is in
-  `third_party/harfbuzz/README.md`),
-  [CDT](https://github.com/artem-ogre/CDT) (MPL-2.0; used only by the baker).
+[SOURCES.md](SOURCES.md) is the full list: every data set, font, library
+and published method the app depends on, with its author, licence, the
+provenance of this project's copy and how it is used. The app embeds that
+file and shows it, with the licence texts that must accompany the binary,
+under Config, "Sources and licences".

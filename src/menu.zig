@@ -15,6 +15,7 @@ const style = @import("style.zig");
 const Settings = @import("settings.zig").Settings;
 const Font = @import("fonts.zig").Font;
 const Camera = @import("camera.zig").Camera;
+const documents = @import("documents.zig");
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 const Point = canvas_zig.Point;
@@ -30,9 +31,6 @@ pub const gear_size = 40;
 pub const panel_width = 330;
 const header_height = 46;
 const padding = 16;
-const scrollbar_width = 6;
-/// How far one notch of the wheel scrolls.
-const wheel_step = 70;
 /// Higher is snappier; see `ui.ease`.
 const animation_speed = 14;
 
@@ -45,25 +43,19 @@ pub const Menu = struct {
     openness: f32 = 0,
     section_openness: [section_count]f32 = @splat(0),
 
-    scroll: [section_count]Scroll = @splat(.{}),
+    scroll: [section_count]ui.Scroll = @splat(.{}),
     /// The control the mouse button is holding, if any.
     held: ui.Held = null,
     /// Where the mouse was last frame while it rolls the lamp's ball.
     dragged_from: canvas_zig.Point = .{ 0, 0 },
+    /// Set on the frame the Config section's "Sources and licences" button
+    /// is clicked. The app opens that dialogue (sources.zig) and clears it.
+    sources_requested: bool = false,
 
     /// Where the menu was drawn last frame, so the app can tell whether a
     /// click belongs to the menu or to the globe.
     gear_area: Rect = .{},
     panel_area: Rect = .{},
-
-    const Scroll = struct {
-        /// How far the section's contents are shifted up, in pixels...
-        offset: f32 = 0,
-        /// ...and where that is gliding to.
-        target: f32 = 0,
-        /// While the scrollbar's thumb is dragged: where on the thumb the mouse holds it.
-        grip: f32 = 0,
-    };
 
     pub fn covers(menu: *const Menu, point: Point) bool {
         return menu.gear_area.contains(point) or menu.panel_area.contains(point);
@@ -153,7 +145,7 @@ pub const Menu = struct {
                 .scale = s,
                 .x = body.x + padding * s,
                 .y = body.y + padding / 2 * s - scroll.offset,
-                .width = body.w - (padding * 2 + scrollbar_width) * s,
+                .width = body.w - (padding * 2 + ui.scrollbar_width) * s,
                 .visible = visible,
                 .held = &menu.held,
                 .dragged_from = &menu.dragged_from,
@@ -163,57 +155,14 @@ pub const Menu = struct {
                 .names => namesSection(&column, &settings.names, fonts),
                 .filter => filterSection(&column, &settings.filter),
                 .search => searchSection(&column, &settings.search),
-                .config => configSection(&column, settings),
+                .config => configSection(&column, settings, &menu.sources_requested),
             }
             changed = changed or column.changed;
 
             const content_height = column.y + scroll.offset - body.y + padding / 2 * s;
-            menu.scrollBody(canvas, input, scroll, body, visible, content_height, s, dt);
+            scroll.frame(canvas, input, &menu.held, body, visible, content_height, s, dt);
         }
         return changed;
-    }
-
-    /// Handles the wheel and the scrollbar for one section's contents.
-    fn scrollBody(menu: *Menu, canvas: *Canvas, input: ui.Input, scroll: *Scroll, body: Rect, visible: Rect, content_height: f32, s: f32, dt: f32) void {
-        const max_offset = @max(content_height - body.h, 0);
-        const over = input.mouse != null and visible.contains(input.mouse.?);
-        if (over) scroll.target -= input.wheel * wheel_step * s;
-
-        const track: Rect = .{ .x = body.right() - (scrollbar_width + 5) * s, .y = body.y + 5 * s, .w = scrollbar_width * s, .h = body.h - 10 * s };
-        const thumb_height = @max(track.h * body.h / @max(content_height, 1), 28 * s);
-        const travel = track.h - thumb_height;
-        const scrollable = max_offset > 0 and travel > 1;
-
-        if (scrollable) {
-            const id = @intFromPtr(scroll);
-            const thumb_y = track.y + travel * scroll.offset / max_offset;
-            // A wider strip than the bar itself, to be easy to hit.
-            const strip: Rect = .{ .x = track.x - 8 * s, .y = track.y, .w = track.w + 13 * s, .h = track.h };
-            if (menu.held == null and over and input.pressed and strip.contains(input.mouse.?)) {
-                menu.held = id;
-                // Grabbing the thumb holds it where it was grabbed; clicking
-                // elsewhere on the bar brings the thumb's middle there.
-                const mouse_y = input.mouse.?[1];
-                scroll.grip = if (mouse_y >= thumb_y and mouse_y < thumb_y + thumb_height) mouse_y - thumb_y else thumb_height / 2;
-            }
-            if (menu.held == id) {
-                if (input.mouse) |mouse| {
-                    scroll.target = std.math.clamp((mouse[1] - scroll.grip - track.y) / travel, 0, 1) * max_offset;
-                    scroll.offset = scroll.target;
-                }
-            }
-        }
-
-        scroll.target = std.math.clamp(scroll.target, 0, max_offset);
-        ui.ease(&scroll.offset, scroll.target, 18, dt);
-        scroll.offset = std.math.clamp(scroll.offset, 0, max_offset);
-
-        if (scrollable) {
-            const holding = menu.held == @intFromPtr(scroll);
-            const thumb: Rect = .{ .x = track.x, .y = track.y + travel * scroll.offset / max_offset, .w = track.w, .h = thumb_height };
-            canvas.roundedRect(track, track.w / 2, style.menu_scroll_track);
-            canvas.roundedRect(thumb, track.w / 2, if (holding) style.menu_text else style.menu_scroll_thumb);
-        }
     }
 };
 
@@ -376,7 +325,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.note("Click the box beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another.");
 }
 
-fn configSection(column: *ui.Column, settings: *Settings) void {
+fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bool) void {
     column.slider("Zoom speed", &settings.config.zoom_speed, .{ .min = 0.25, .max = 3 });
     column.toggle("Keep spinning after a drag", &settings.config.spin);
     column.toggle("Start where I left off", &settings.config.remember_view);
@@ -388,4 +337,7 @@ fn configSection(column: *ui.Column, settings: *Settings) void {
         column.changed = true;
     }
     column.note("Settings are kept in settings.json, next to the program.");
+    column.divider();
+    if (column.button(documents.title)) sources_requested.* = true;
+    column.note("Credits and licences for the map data, height data, fonts, libraries and methods.");
 }

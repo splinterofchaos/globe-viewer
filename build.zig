@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) !void {
     app_module.addIncludePath(b.path("third_party"));
     app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
+    addDocuments(b, app_module);
 
     const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
     // Optimised builds are plain windowed apps; debug builds keep a console for log output.
@@ -83,11 +84,13 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig" }) |file| {
-        const tests = b.addTest(.{ .root_module = b.createModule(.{
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+        const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,
-        }) });
+        });
+        if (std.mem.eql(u8, file, "src/documents.zig")) addDocuments(b, test_module);
+        const tests = b.addTest(.{ .root_module = test_module });
         const run_tests = b.addRunArtifact(tests);
         // places.zig is tested on a baked map file.
         if (maps_missing) run_tests.step.dependOn(bake_step);
@@ -137,6 +140,23 @@ pub fn build(b: *std.Build) !void {
 fn exists(b: *std.Build, path: []const u8) bool {
     b.build_root.handle.access(b.graph.io, path, .{}) catch return false;
     return true;
+}
+
+/// Makes SOURCES.md and the licence texts available to `@embedFile` in
+/// src/documents.zig, which lists the same names.
+fn addDocuments(b: *std.Build, module: *std.Build.Module) void {
+    for ([_][2][]const u8{
+        .{ "SOURCES.md", "SOURCES.md" },
+        .{ "licence_harfbuzz", "third_party/harfbuzz/COPYING" },
+        .{ "licence_zig", "licences/zig.txt" },
+        .{ "licence_mingw_w64", "licences/mingw-w64.txt" },
+        .{ "licence_sokol", "licences/sokol.txt" },
+        .{ "licence_sokol_zig", "licences/sokol-zig.txt" },
+        .{ "licence_stb", "licences/stb.txt" },
+        .{ "licence_fonts", "assets/fonts/OFL.txt" },
+    }) |document| {
+        module.addAnonymousImport(document[0], .{ .root_source_file = b.path(document[1]) });
+    }
 }
 
 /// Compiles HarfBuzz, the text shaper (see src/shaping.zig), into a module.

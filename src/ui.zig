@@ -16,6 +16,7 @@ const style = @import("style.zig");
 const Range = @import("settings.zig").Range;
 const lamp_zig = @import("lamp.zig");
 const math = @import("math.zig");
+const word_wrap = @import("word_wrap.zig");
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 const Point = canvas_zig.Point;
@@ -397,20 +398,9 @@ pub const Column = struct {
 
     /// A paragraph of explanation, wrapped to the column's width.
     pub fn note(c: *Column, string: []const u8) void {
-        const font = c.canvas.font;
         _ = c.take(4);
-        var line_start: usize = 0;
-        var line_end: usize = 0; // end of the last word that fits
-        var words = std.mem.tokenizeScalar(u8, string, ' ');
-        while (words.next()) |word| {
-            const word_end = (@intFromPtr(word.ptr) - @intFromPtr(string.ptr)) + word.len;
-            if (line_end > line_start and font.measure(string[line_start..word_end]) > c.width) {
-                c.canvas.textInRow(c.take(line_height), string[line_start..line_end], style.menu_text_dim);
-                line_start = word_end - word.len;
-            }
-            line_end = word_end;
-        }
-        if (line_end > line_start) c.canvas.textInRow(c.take(line_height), string[line_start..line_end], style.menu_text_dim);
+        var rows = word_wrap.rows(string, c.width, c.canvas.font);
+        while (rows.next()) |row| c.canvas.textInRow(c.take(line_height), row, style.menu_text_dim);
         _ = c.take(4);
     }
 
@@ -487,6 +477,67 @@ fn stepLimit(value: f64, direction: Direction, unit: Unit) ?f64 {
     }
     return null;
 }
+
+/// Width of a scrollbar, in logical pixels.
+pub const scrollbar_width = 6;
+/// Scroll distance per wheel notch, in logical pixels.
+pub const wheel_step = 70;
+
+/// The scroll state of one clipped area, with its wheel handling and its
+/// scrollbar. The menu's sections and the sources dialogue's two panes
+/// each keep one.
+pub const Scroll = struct {
+    /// Pixels the content is shifted up by; eased toward `target`.
+    offset: f32 = 0,
+    target: f32 = 0,
+    /// While the thumb is dragged: the mouse's offset from the thumb's top.
+    grip: f32 = 0,
+
+    /// To be called after the content is drawn, when its height is known.
+    /// `body` is the scrolled area and `visible` the part of it not
+    /// clipped away. A thumb drag is recorded in `held` under this
+    /// `Scroll`'s address, like any other held control.
+    pub fn frame(scroll: *Scroll, canvas: *Canvas, input: Input, held: *Held, body: Rect, visible: Rect, content_height: f32, s: f32, dt: f32) void {
+        const max_offset = @max(content_height - body.h, 0);
+        const over = input.mouse != null and visible.contains(input.mouse.?);
+        if (over) scroll.target -= input.wheel * wheel_step * s;
+
+        const track: Rect = .{ .x = body.right() - (scrollbar_width + 5) * s, .y = body.y + 5 * s, .w = scrollbar_width * s, .h = body.h - 10 * s };
+        const thumb_height = @max(track.h * body.h / @max(content_height, 1), 28 * s);
+        const travel = track.h - thumb_height;
+        const scrollable = max_offset > 0 and travel > 1;
+        const id = @intFromPtr(scroll);
+
+        if (scrollable) {
+            const thumb_y = track.y + travel * scroll.offset / max_offset;
+            // A wider strip than the bar itself, to be easy to hit.
+            const strip: Rect = .{ .x = track.x - 8 * s, .y = track.y, .w = track.w + 13 * s, .h = track.h };
+            if (held.* == null and over and input.pressed and strip.contains(input.mouse.?)) {
+                held.* = id;
+                // Grabbing the thumb holds it where it was grabbed; clicking
+                // elsewhere on the bar brings the thumb's middle there.
+                const mouse_y = input.mouse.?[1];
+                scroll.grip = if (mouse_y >= thumb_y and mouse_y < thumb_y + thumb_height) mouse_y - thumb_y else thumb_height / 2;
+            }
+            if (held.* == id) {
+                if (input.mouse) |mouse| {
+                    scroll.target = std.math.clamp((mouse[1] - scroll.grip - track.y) / travel, 0, 1) * max_offset;
+                    scroll.offset = scroll.target;
+                }
+            }
+        }
+
+        scroll.target = std.math.clamp(scroll.target, 0, max_offset);
+        ease(&scroll.offset, scroll.target, 18, dt);
+        scroll.offset = std.math.clamp(scroll.offset, 0, max_offset);
+
+        if (scrollable) {
+            const thumb: Rect = .{ .x = track.x, .y = track.y + travel * scroll.offset / max_offset, .w = track.w, .h = thumb_height };
+            canvas.roundedRect(track, track.w / 2, style.menu_scroll_track);
+            canvas.roundedRect(thumb, track.w / 2, if (held.* == id) style.menu_text else style.menu_scroll_thumb);
+        }
+    }
+};
 
 /// Moves `value` a fraction of the way to `target`; called every frame this
 /// gives a motion that starts fast and settles gently. `speed` is roughly

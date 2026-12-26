@@ -24,6 +24,9 @@
 //!                  for which places have that name and where they are,
 //!                  flight.zig for the camera's move to one, and ime.zig
 //!                  for typing in Chinese, Japanese or Korean
+//!   sources.zig    the "Sources and licences" dialogue: SOURCES.md and the
+//!                  licence texts (documents.zig), parsed by markdown.zig
+//!                  and broken into rows by word_wrap.zig
 //!   settings.zig   what the menu changes, and the file it is kept in
 //!   style.zig      colours and line widths
 //!   math.zig       vectors and matrices
@@ -54,6 +57,8 @@ const SearchBox = @import("search_box.zig").SearchBox;
 const places_zig = @import("places.zig");
 const flight_zig = @import("flight.zig");
 const ime = @import("ime.zig");
+const sources_zig = @import("sources.zig");
+const markdown = @import("markdown.zig");
 
 const Camera = camera_zig.Camera;
 const Renderer = renderer_zig.Renderer;
@@ -104,6 +109,9 @@ const App = struct {
     menu: Menu = .{},
     /// What the mouse did since the last frame, for the menu.
     input: ui.Input = .{},
+    /// The "Sources and licences" dialogue. Modal: while it is open the
+    /// menu, the search box and the globe get no input.
+    sources: sources_zig.Sources = undefined,
 
     /// Everything that can be searched for, and the box its name is typed in.
     places: []const places_zig.Place = &.{},
@@ -248,6 +256,7 @@ fn start() !void {
         else => return err,
     };
     app.canvas = .{ .gpa = app.gpa, .font = &app.font };
+    app.sources = try .init(app.gpa, app.arena);
 
     // Small countries and lakes are only in the detailed map.
     app.places = try places_zig.list(app.arena, app.meshes[1].world);
@@ -504,6 +513,16 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             .DELETE => app.search.press(.clear),
             .F11 => sapp.toggleFullscreen(),
             else => {},
+        } else if (app.sources.open) switch (event.key_code) {
+            .ESCAPE => app.sources.open = false,
+            .UP => app.sources.press(.up),
+            .DOWN => app.sources.press(.down),
+            .PAGE_UP => app.sources.press(.page_up),
+            .PAGE_DOWN, .SPACE => app.sources.press(.page_down),
+            .HOME => app.sources.press(.home),
+            .END => app.sources.press(.end),
+            .F11 => sapp.toggleFullscreen(),
+            else => {},
         } else switch (event.key_code) {
             .ESCAPE => if (app.menu.open) {
                 app.menu.open = false;
@@ -552,9 +571,11 @@ fn cursor() ?[2]f64 {
     return .{ mouse[0] / sapp.widthf() * 2 - 1, 1 - mouse[1] / sapp.heightf() * 2 };
 }
 
-/// Whether the mouse is the menu's business, or the search box's, rather
-/// than the globe's.
+/// Whether the mouse is the menu's business, or the search box's, or the
+/// sources dialogue's (all of it, while that is open), rather than the
+/// globe's.
 fn overMenu() bool {
+    if (app.sources.open or app.sources.held != null) return true;
     if (app.menu.held != null) return true;
     const mouse = mousePixels() orelse return false;
     return app.menu.covers(mouse) or app.search.covers(mouse);
@@ -579,12 +600,15 @@ fn onFrame() callconv(.c) void {
     if (app.input.mouse) |mouse| {
         if (app.search.list_area.contains(mouse)) menu_input = .{ .down = app.input.down };
     }
+    // Nor is anything under the sources dialogue.
+    const under_dialogue: ui.Input = .{ .down = app.input.down };
+    if (app.sources.open) menu_input = under_dialogue;
     const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.fonts);
     // An input method editor is only wanted while a name is being typed.
     ime.setEnabled(app.search.focused);
     app.search.composing = ime.composition();
     const search = app.settings.search;
-    const found = app.search.frame(&app.canvas, app.input, @floatCast(dt), sapp.dpiScale(), app.places, .{
+    const found = app.search.frame(&app.canvas, if (app.sources.open) under_dialogue else app.input, @floatCast(dt), sapp.dpiScale(), app.places, .{
         .countries = search.countries,
         .continents = search.continents,
         .oceans = search.oceans,
@@ -595,6 +619,16 @@ fn onFrame() callconv(.c) void {
     if (found) |place| flyTo(app.places[place]);
     const composing_area = app.search.composing_area;
     ime.setTextArea(composing_area.x, composing_area.y, composing_area.w, composing_area.h);
+
+    // Drawn last, over everything. The click on the menu's button that
+    // opens it is acted on after this frame's `frame`, so that the dialogue
+    // does not take the same click for one outside its panel and close.
+    if (app.sources.frame(&app.canvas, app.input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() })) |address| openInBrowser(address);
+    sapp.setMouseCursor(if (app.sources.over_link) .POINTING_HAND else .DEFAULT);
+    if (app.menu.sources_requested) {
+        app.menu.sources_requested = false;
+        app.sources.open = true;
+    }
     app.input.pressed = false;
     app.input.wheel = 0;
 
@@ -783,6 +817,21 @@ fn drawNameTag() void {
 // ---------------------------------------------------------------------------
 
 extern "user32" fn MessageBoxA(hwnd: ?*anyopaque, text: [*:0]const u8, caption: [*:0]const u8, kind: u32) callconv(.winapi) c_int;
+extern "shell32" fn ShellExecuteW(hwnd: ?*anyopaque, operation: ?[*:0]const u16, file: [*:0]const u16, parameters: ?[*:0]const u16, directory: ?[*:0]const u16, show_command: c_int) callconv(.winapi) ?*anyopaque;
+
+/// Opens a link of the sources dialogue in the default browser, through
+/// `ShellExecuteW` on Windows; a no-op elsewhere. `ShellExecuteW` runs
+/// whatever handler is registered for its argument, so the scheme is
+/// checked again here: only `markdown.link_prefix` (https) gets through.
+fn openInBrowser(address: []const u8) void {
+    if (builtin.os.tag != .windows) return;
+    if (!std.mem.startsWith(u8, address, markdown.link_prefix)) return;
+    var buffer: [2048]u16 = undefined;
+    const length = std.unicode.utf8ToUtf16Le(buffer[0 .. buffer.len - 1], address) catch return;
+    buffer[length] = 0;
+    const sw_shownormal = 1;
+    _ = ShellExecuteW(null, std.unicode.utf8ToUtf16LeStringLiteral("open"), buffer[0..length :0], null, null, sw_shownormal);
+}
 
 /// Reports an unrecoverable problem and exits. Release builds have no
 /// console on Windows, so the message also goes to a dialog box there.

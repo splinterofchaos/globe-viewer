@@ -122,3 +122,13 @@ pub const menu_button = rgb(0x2A3242);
 pub const menu_button_hover = rgb(0x38435A);
 pub const menu_scroll_track = withAlpha(rgb(0xFFFFFF), 0.06);
 pub const menu_scroll_thumb = withAlpha(rgb(0xFFFFFF), 0.28);
+
+// The "Sources and licences" dialogue (sources.zig). Its other colours are
+// the menu's.
+/// Dims the window behind the dialogue.
+pub const dialogue_backdrop = withAlpha(rgb(0x05070B), 0.6);
+/// `menu_background` without its transparency, for running text.
+pub const dialogue_background = rgb(0x12161F);
+/// Emphasis and code spans: the menu font has no italic or monospaced face.
+pub const dialogue_emphasis = rgb(0xEAD9A8);
+pub const dialogue_code = rgb(0xA6CFAE);
