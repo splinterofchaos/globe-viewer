@@ -341,7 +341,7 @@ fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font)
 }
 
 fn filterSection(column: *ui.Column, filter: *Settings.Filter) void {
-    column.toggle("Name what the cursor is on", &filter.name_tag);
+    column.toggle("Enable tooltip", &filter.name_tag);
     column.divider();
     column.toggle("Countries", &filter.countries);
     column.toggle("Seas, gulfs and bays", &filter.seas);
