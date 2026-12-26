@@ -1,7 +1,7 @@
 # HarfBuzz
 
 The text shaper: it turns a run of text in one font into the glyphs to draw
-and where to put them (joined Arabic letters, stacked Indian syllables,
+and where to put them (Arabic joining forms, Indic conjuncts and reordering,
 kerning, right-to-left order). The app calls it from `src/shaping.zig`.
 
 - Version: 15.2.0

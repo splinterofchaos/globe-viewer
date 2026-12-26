@@ -5,7 +5,7 @@ sources and checks every file against its SHA-256. The font name,
 version, copyright and licence below are read from each font file itself.
 
 The fonts in `scripts` are not offered in the menu. They lend their
-letters to names that the chosen font cannot write (`src/fonts.zig`).
+glyphs to names that the chosen font cannot write (`src/fonts.zig`).
 
 ## Notes
 
@@ -21,7 +21,7 @@ letters to names that the chosen font cannot write (`src/fonts.zig`).
 - **Why the Medium weight, "hinted" builds.** To match the Noto Sans the app
   already had, which is the hinted Medium. (Hinting is extra data for small
   sizes on screen; the app does not use it, and the outlines are the same.)
-- **Eight fonts need text shaping.** Arabic letters join and change shape
+- **Eight fonts need text shaping.** Arabic glyphs join and change shape
   with their neighbours and run right to left; the scripts of India, Sri
   Lanka, the Maldives, Bhutan, Cambodia and Myanmar stack and reorder the
   parts of a syllable. The fonts hold the rules for it, and the app follows
@@ -29,7 +29,7 @@ letters to names that the chosen font cannot write (`src/fonts.zig`).
   source and where it came from are in `third_party/harfbuzz`).
 - **Chinese characters, and why Noto Sans JP waits.** China, Taiwan,
   Hong Kong and Japan draw some of the same characters a little
-  differently, and each has its font. The app takes each letter from the
+  differently, and each has its font. The app takes each code point from the
   first font that has it, whatever the country, so every Chinese character
   comes from Noto Sans TC, or from Noto Sans SC where TC lacks it. For
   臺灣 and 中国 that gives the right forms (中 and 国 are the same in both
@@ -52,7 +52,7 @@ letters to names that the chosen font cannot write (`src/fonts.zig`).
 ### `NotoSans-Medium.ttf`
 
 - Font: Noto Sans Medium, Version 2.015; ttfautohint (v1.8.4.7-5d5b)
-- Used for: The menu, and the names on the map: Latin, Greek and Cyrillic letters. It was in the app from the start (25 December 2026) and is the same file, byte for byte, as this one.
+- Used for: The menu, and the names on the map: Latin, Greek and Cyrillic. It was in the app from the start (25 December 2026) and is the same file, byte for byte, as this one.
 - Copyright: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
 - Licence: SIL Open Font License, Version 1.1 (https://scripts.sil.org/OFL)
 - Source: <https://raw.githubusercontent.com/notofonts/notofonts.github.io/fd17544827d0f0b9bb0c4c062f157bc2b324eea2/fonts/NotoSans/hinted/ttf/NotoSans-Medium.ttf>

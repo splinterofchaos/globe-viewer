@@ -61,10 +61,10 @@ def noto_cjk(region, used_for, sha256, retrieved="2026-12-26"):
 
 
 SOURCES = [
-    noto("NotoSans", "The menu, and the names on the map: Latin, Greek and Cyrillic letters. It was in the app from the start (25 December 2026) and is the same file, byte for byte, as this one.", "635d93d1131d791f2576de90b3bb0f7cdf61929906e8420a61b5f7f8e76420bb", folder=""),
+    noto("NotoSans", "The menu, and the names on the map: Latin, Greek and Cyrillic. It was in the app from the start (25 December 2026) and is the same file, byte for byte, as this one.", "635d93d1131d791f2576de90b3bb0f7cdf61929906e8420a61b5f7f8e76420bb", folder=""),
     Source("OFL.txt", "https://raw.githubusercontent.com/notofonts/latin-greek-cyrillic/2c06cdbe75ce8e1666e67d4cde87fc84c8b22ff3/OFL.txt", "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a", "2026-12-26", "https://github.com/notofonts/latin-greek-cyrillic", "The SIL Open Font License 1.1, as it comes with Noto Sans. Every font here is under this licence; the others differ only in the copyright line at the top, which is given for each font below."),
 
-    # Scripts whose letters stand one after another.
+    # Scripts whose glyphs neither join nor stack.
     noto("NotoSansArmenian", "Armenia.", "d028c91f4ebce32ec708dc9b1697eb7f96ea2c1bb8fe47ff1ffcfde9477fcdea"),
     noto("NotoSansGeorgian", "Georgia.", "92f16c581a8b3315b55275687506a015caee6adc5fe6945168556f68ce163523"),
     noto("NotoSansHebrew", "Israel.", "ae3d724f56101a961f6824c030ff827e3fcad4ec9eb5a902047506f00bf9516b"),
@@ -76,7 +76,7 @@ SOURCES = [
     noto_cjk("KR", "South Korea and North Korea.", "b46988ef13e8bac08f3933af686eaf770972994f9b6d335be0184d60169b5431"),
     Source("scripts/LICENSE-NotoSansCJK.txt", NOTO_CJK + "LICENSE", "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2", "2026-12-26", "https://github.com/notofonts/noto-cjk", "The licence file that comes with the three fonts above."),
 
-    # Scripts whose letters join or stack (see the note on shaping).
+    # Scripts whose glyphs join or stack (see the note on shaping).
     noto("NotoSansArabic", "Arabic script: Algeria, Bahrain, Egypt, Iraq, Jordan, Kuwait, Lebanon, Libya, Mauritania, Morocco, Oman, Palestine, Qatar, Saudi Arabia, Sudan, Syria, Tunisia, the United Arab Emirates, Western Sahara and Yemen; Iran and Afghanistan (Persian, Pashto); Pakistan (Urdu).", "5aaa32f0fe7fdd828342aea06a3c645edb51bcea2620af68b4c385a3b9fb0c42"),
     noto("NotoSansDevanagari", "India (Hindi) and Nepal.", "9e5a7818700cac18ae596543362c59c36dbcd28f0c1efc40dd0690ec638ffb35"),
     noto("NotoSansBengali", "Bangladesh.", "1359cbbe4866a90e19041e8ae2e53051e5b8d66cb76652826637f487e89302e3"),
@@ -105,7 +105,7 @@ NOTES = """\
 - **Why the Medium weight, "hinted" builds.** To match the Noto Sans the app
   already had, which is the hinted Medium. (Hinting is extra data for small
   sizes on screen; the app does not use it, and the outlines are the same.)
-- **Eight fonts need text shaping.** Arabic letters join and change shape
+- **Eight fonts need text shaping.** Arabic glyphs join and change shape
   with their neighbours and run right to left; the scripts of India, Sri
   Lanka, the Maldives, Bhutan, Cambodia and Myanmar stack and reorder the
   parts of a syllable. The fonts hold the rules for it, and the app follows
@@ -113,7 +113,7 @@ NOTES = """\
   source and where it came from are in `third_party/harfbuzz`).
 - **Chinese characters, and why Noto Sans JP waits.** China, Taiwan,
   Hong Kong and Japan draw some of the same characters a little
-  differently, and each has its font. The app takes each letter from the
+  differently, and each has its font. The app takes each code point from the
   first font that has it, whatever the country, so every Chinese character
   comes from Noto Sans TC, or from Noto Sans SC where TC lacks it. For
   臺灣 and 中国 that gives the right forms (中 and 国 are the same in both
@@ -212,7 +212,7 @@ def main():
         "version, copyright and licence below are read from each font file itself.",
         "",
         "The fonts in `scripts` are not offered in the menu. They lend their",
-        "letters to names that the chosen font cannot write (`src/fonts.zig`).",
+        "glyphs to names that the chosen font cannot write (`src/fonts.zig`).",
         "",
         NOTES,
         "## The files",
