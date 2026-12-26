@@ -1,0 +1,265 @@
+# Sources and licences
+
+This application was created with Anthropic's AI models, but many highly
+valuable sources of information were used. This section catelogues and
+celebrates the accomplishments made by humans which made this vibe-coded
+garbage possible.
+
+Source code is maintained at: TODO
+
+## Map data
+
+### Natural Earth 
+
+All public domain map data came from Natural Earth
+(<https://www.naturalearthdata.com>), and their repo at
+<https://github.com/nvkelso/natural-earth-vector> which contains information
+about borders, the locations of cities, and data about each location.
+
+### Wikidata
+
+Endonyms (country names in their native tongues) are based on each country's
+native language and name in that language in accordance with Wikidata.
+(<https://www.wikidata.org>).
+
+Some changes from the wikidata set were made, such as to use 
+
+- Comoros: Wikidata lists Comorian, Arabic and French as official
+  languages. We chose Comorian because it is the most widely spoken of the
+  three. Wikidata has no label in Comorian, so `Komori` comes from "Udzima wa
+  Komori" (Union of the Comoros), which Wikidata records only as an alias.
+- Palestine: We went with the Arabic label, but Wikimedia didn't list an
+  official langauge.
+
+## Height data
+
+### Terrain Tiles
+
+The shape of the land and of the sea floor comes from Terrain Tiles
+(<https://registry.opendata.aws/terrain-tiles/>), a global elevation data
+set assembled by Mapzen and hosted as open data on AWS. `zig build heights`
+downloads its zoom-6 tiles and resamples them into the app's height map,
+which the terrain displacement, lighting, shadows and sea floor are all
+computed from.
+
+At that zoom level the tiles are built from two data sets, both public
+domain:
+
+- GMTED2010, U.S. Geological Survey: land elevation. Danielson, J.J., and
+  Gesch, D.B. (2011). *Global multi-resolution terrain elevation data 2010
+  (GMTED2010)*. USGS Open-File Report 2011–1073. doi:10.3133/ofr20111073
+- ETOPO1, U.S. National Oceanic and Atmospheric Administration: sea-floor
+  depth; not to be used for navigation. Amante, C., and Eakins, B.W.
+  (2009). *ETOPO1 1 Arc-Minute Global Relief Model: Procedures, Data
+  Sources and Analysis*. NOAA Technical Memorandum NESDIS NGDC-24.
+  doi:10.7289/V5C8276M
+
+### Attribution required by Terrain Tiles
+
+Terrain Tiles asks for the following attribution wherever its tiles are
+used (<https://github.com/tilezen/joerd/blob/master/docs/attribution.md>).
+It covers the whole tile set, including data the app's zoom level does not
+draw on:
+
+- ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc.,
+  imagery and funded under National Science Foundation awards 1043681,
+  1559691, and 1542736;
+- Australia terrain data © Commonwealth of Australia (Geoscience Australia)
+  2017;
+- Austria terrain data © offene Daten Österreichs – Digitales Geländemodell
+  (DGM) Österreich;
+- Canada terrain data contains information licensed under the Open
+  Government Licence – Canada;
+- Europe terrain data produced using Copernicus data and information funded
+  by the European Union - EU-DEM layers;
+- Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric
+  Administration
+- Mexico terrain data source: INEGI, Continental relief, 2016;
+- New Zealand terrain data Copyright 2011 Crown copyright (c) Land
+  Information New Zealand and the New Zealand Government (All rights
+  reserved);
+- Norway terrain data © Kartverket;
+- United Kingdom terrain data © Environment Agency copyright and/or
+  database right 2015. All rights reserved;
+- United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain
+  data courtesy of the U.S. Geological Survey.
+
+## Fonts
+
+The menu and the map names are set in Noto Sans, with eighteen more Noto
+fonts for other scripts, from the Noto Project
+(<https://github.com/notofonts>) and, for Chinese, Japanese and Korean,
+Noto Sans CJK (<https://github.com/notofonts/noto-cjk>, © Adobe). They are
+under the SIL Open Font License 1.1 (<https://openfontlicense.org>) and
+ship unmodified, with the licence, in `assets/fonts`. The source, version
+and checksum of each file are in `assets/fonts/PROVENANCE.md`.
+
+Fonts installed with Windows (Arial, Georgia, Segoe UI and others) can also
+be chosen in the menu. They are read in place and are not distributed with
+the app.
+
+## Libraries and tools
+
+Compiled into the app:
+
+- Zig 0.16 and its standard library (<https://ziglang.org>), MIT licence.
+- sokol, through sokol-zig, by Andre Weissflog
+  (<https://github.com/floooh/sokol>), zlib licence: the window, input and
+  Direct3D 11.
+- HarfBuzz 15.2.0 (<https://github.com/harfbuzz/harfbuzz>), MIT-style
+  licence: text shaping.
+- stb_truetype 1.28 and stb_image 2.34 by Sean Barrett
+  (<https://github.com/nothings/stb>), public domain or MIT: font parsing
+  and rasterisation, PNG decoding. stb_truetype has one local addition,
+  marked in the file: cubic Bézier outlines are converted to quadratics so
+  that its distance-field generator accepts OpenType/CFF fonts.
+- The mingw-w64 runtime (<https://www.mingw-w64.org>), Zope Public License
+  2.1, and LLVM's libc++, libc++abi and libunwind
+  (<https://libcxx.llvm.org>), Apache 2.0 with LLVM exceptions: the C and
+  C++ runtimes Zig links.
+
+Additional resources:
+
+- sokol-shdc by Andre Weissflog (<https://github.com/floooh/sokol-tools>),
+  MIT licence: shader cross-compilation.
+- CDT 1.4.4 by Artem Amirkhanov and contributors
+  (<https://github.com/artem-ogre/CDT>), MPL 2.0: constrained Delaunay
+  triangulation in the map baker.
+- Python with NumPy and Pillow: builds the height map.
+
+### Map triangulation
+
+- Anglada, M.V. (1997). *An improved incremental algorithm for constructing
+  restricted Delaunay triangulations*. Computers & Graphics, 21(2).
+- Žalik, B., and Kolingerová, I. (2003). *An incremental construction
+  algorithm for Delaunay triangulation using the nearest-point paradigm*.
+  International Journal of Geographical Information Science, 17(2).
+- Devillers, O., Pion, S., and Teillaud, M. (2002). *Walking in a
+  triangulation*. International Journal of Foundations of Computer
+  Science, 13(2).
+- Liu, J., Yan, J., and Lo, S. (2013). *A new insertion sequence for
+  incremental Delaunay triangulation*. Acta Mechanica Sinica, 29.
+
+### Map projections
+
+The height map's source tiles are in Web Mercator. They are resampled to
+an equirectangular height map with the tile formula from the OpenStreetMap
+wiki (<https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames>).
+
+### Country names
+
+A name follows the country's medial axis, approximated by the Voronoi
+vertices of points sampled along its border. The border is simplified by
+Ramer–Douglas–Peucker and triangulated by Bowyer–Watson.
+
+- Blum, H. (1967). *A transformation for extracting new descriptors of
+  shape*. In Models for the Perception of Speech and Visual Form, MIT
+  Press.
+- Delaunay, B. (1934). *Sur la sphère vide*. Bulletin de l'Académie des
+  Sciences de l'URSS, 6.
+- Bowyer, A. (1981). *Computing Dirichlet tessellations*. The Computer
+  Journal, 24(2). <https://doi.org/10.1093/comjnl/24.2.162>
+- Watson, D.F. (1981). *Computing the n-dimensional Delaunay tessellation
+  with application to Voronoi polytopes*. The Computer Journal, 24(2).
+  <https://doi.org/10.1093/comjnl/24.2.167>
+- Ramer, U. (1972). *An iterative procedure for the polygonal approximation
+  of plane curves*. Computer Graphics and Image Processing, 1(3).
+- Douglas, D., and Peucker, T. (1973). *Algorithms for the reduction of the
+  number of points required to represent a digitized line or its
+  caricature*. Cartographica, 10(2).
+  <https://doi.org/10.3138/FM57-6770-U75U-7727>
+
+### Text
+
+Map names are drawn from signed distance fields, after Green. A long name
+is broken into lines at a subset of the break opportunities of the Unicode
+Line Breaking Algorithm.
+
+- Green, C. (2007). *Improved Alpha-Tested Magnification for Vector
+  Textures and Special Effects*. SIGGRAPH 2007 course notes.
+  <https://cdn.akamai.steamstatic.com/apps/valve/2007/SIGGRAPH2007_AlphaTestedMagnification.pdf>
+- Leroy, R. (ed.) (2026). *Unicode Standard Annex 14: Unicode Line Breaking
+  Algorithm*, revision 57. <https://www.unicode.org/reports/tr14/>
+
+### Terrain lighting and shadows
+
+Slopes are shaded by Lambert's cosine law. Cast shadows are ray marched
+through the height field, skipping empty space with the maximum mipmap of
+Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams. The mouse
+cursor's shadow is looked up by projective texture mapping, after Segal
+and others.
+
+- Lambert, J.H. (1760). *Photometria*.
+- Segal, M., Korobkin, C., van Widenfelt, R., Foran, J., and Haeberli, P.
+  (1992). *Fast shadows and lighting effects using texture mapping*.
+  SIGGRAPH '92. <https://doi.org/10.1145/133994.134071>
+- Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
+  fast, accurate, and scalable dynamic height field rendering*. Symposium
+  on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>
+- Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.
+  <https://doi.org/10.1145/800059.801126>
+
+### Sea floor
+
+When the sea floor is not drawn as a mesh, it is found per pixel by relief
+mapping.
+
+- Policarpo, F., Oliveira, M.M., and Comba, J.L.D. (2005). *Real-time
+  relief mapping on arbitrary polygonal surfaces*. Symposium on Interactive
+  3D Graphics and Games. <https://doi.org/10.1145/1053427.1053453>
+
+### Picking
+
+The place under the cursor is found by a point-in-polygon test with the
+even-odd rule.
+
+- Shimrat, M. (1962). *Algorithm 112: Position of point relative to
+  polygon*. Communications of the ACM, 5(8).
+  <https://doi.org/10.1145/368637.368653>
+
+### Camera
+
+The flight to a searched place was written with van Wijk and Nuij's paper
+as background. It does not follow their optimal path.
+
+- van Wijk, J.J., and Nuij, W.A.A. (2003). *Smooth and efficient zooming
+  and panning*. IEEE Symposium on Information Visualization.
+  <https://doi.org/10.1109/INFVIS.2003.1249004>
+
+### User interface
+
+This text is a CommonMark subset (<https://spec.commonmark.org/>). Typing
+with an input method editor goes through the
+Win32 Input Method Manager
+(<https://learn.microsoft.com/en-us/windows/win32/intl/input-method-manager>).
+
+## Additional sources
+
+Read while the app was written or checked, but not a source of anything in
+it:
+
+- Natural Earth's terms of use and download pages.
+- The Terrain Tiles registry entry and attribution document.
+- The sokol-zig README.
+- Red Blob Games, "Labels on Maps"
+  (<https://redblobgames.com/blog/2024-08-20-labels-on-maps>) and "Map
+  Typography" (<https://www.redblobgames.com/x/2428-map-typography/>), as
+  background on map lettering.
+- "Endonyms of the World", a map by Beth Mallory (2017), CC BY-SA 4.0
+  (<https://commons.wikimedia.org/wiki/File:Endonyms_of_the_World.svg>): a
+  second opinion on which name each country goes by.
+
+## Licence texts
+
+These licences must accompany the app. They are embedded in it and shown
+below, from these files:
+
+- HarfBuzz: `third_party/harfbuzz/COPYING`
+- Zig: `licences/zig.txt`
+- mingw-w64 runtime: `licences/mingw-w64.txt`
+- sokol and sokol-zig: `licences/sokol.txt`, `licences/sokol-zig.txt`
+- stb: `licences/stb.txt`
+- Noto fonts: `assets/fonts/OFL.txt`
+
+CDT's licence (MPL 2.0) covers its source and stays with it in
+`third_party/CDT/LICENSE`.
