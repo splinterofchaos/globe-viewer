@@ -277,6 +277,10 @@ pub const Options = struct {
     wind: f64 = 1,
     /// The "Turn speed" setting: a multiple of the turn rates.
     turn: f64 = 1,
+    /// The "Travel before turning" setting, in pixels: how far the
+    /// pointer has to go from where a model last took its course before
+    /// it takes another.
+    tow: f64 = 6,
 };
 
 const pole_length = 36.0;
@@ -296,9 +300,11 @@ const farthest_step = 120.0;
 /// mouse moves by whole pixels, whose direction from frame to frame is
 /// noise.
 const velocity_smoothing = 0.06;
-/// Slower than this, in pixels a second, the pointer has no course to
-/// turn to.
-const slowest_steering = 14.0;
+/// The models are steered as if towed: the pointer's course is the way to
+/// it from a point that trails it by `Options.tow` pixels. However slowly
+/// the pointer moves, that is a steady direction, which the direction of
+/// one frame's whole-pixel step is not. This is the shortest tow there is.
+const shortest_tow = 0.5;
 /// The share of the angle to its course a model turns through, per second
 /// (as a rate: after t seconds it has 1 - exp(-rate * t) of the way), at a
 /// "Turn speed" of 1. The boat answers its helm at once; the crab takes
@@ -398,6 +404,8 @@ pub const Actor = struct {
     time: f64 = 0,
     /// The point of the unit globe that was under the pointer last frame.
     place: ?Vec3 = null,
+    /// The point that trails the pointer by up to `Options.tow`.
+    trail: ?Vec3 = null,
     /// The pointer's velocity over the globe, smoothed: a vector of the
     /// world, in logical pixels a second.
     velocity: Vec3 = .{ 0, 0, 0 },
@@ -406,6 +414,7 @@ pub const Actor = struct {
     /// travelled there.
     pub fn forget(actor: *Actor) void {
         actor.place = null;
+        actor.trail = null;
         actor.velocity = .{ 0, 0, 0 };
         actor.cloth = null;
     }
@@ -427,10 +436,16 @@ pub const Actor = struct {
         // curved away under them.
         var heading = alongSurface(place, actor.heading orelse space.toWorld(alongSurface(space.up, .{ 1, 0, 0 })));
         var facing = alongSurface(place, actor.facing orelse space.toWorld(alongSurface(space.up, .{ 0, -1, 0 })));
-        const along_map = actor.velocity - math.scale(place, math.dot(actor.velocity, place));
-        const speed = math.length(along_map);
-        if (speed > slowest_steering) {
-            const course = math.scale(along_map, 1 / speed);
+        // A jump of the pointer leaves the trail behind with the travel.
+        if (math.length(moved) == 0 and actor.trail != null and math.length(place - actor.trail.?) * pixels_per_radius > farthest_step) actor.trail = null;
+        const towed = place - (actor.trail orelse place);
+        const along_map = towed - math.scale(place, math.dot(towed, place));
+        const tow = math.length(along_map) * pixels_per_radius;
+        if (actor.trail == null) actor.trail = place;
+        const tow_length = @max(options.tow, shortest_tow);
+        if (tow > tow_length) {
+            const course = math.scale(along_map, pixels_per_radius / tow);
+            actor.trail = place - math.scale(course, tow_length / pixels_per_radius);
             heading = turned(heading, course, place, 1 - @exp(-seconds * boat_turn_rate * options.turn));
             // Of the two ways of standing across the course, the crab
             // takes the nearer: when the pointer doubles back it walks the
@@ -983,6 +998,34 @@ test "a rectangular flag gets a dark edge, and no other does" {
     pennant[3] = 0; // a clear corner
     edgeFlag(&pennant, .{ 8, 8 });
     try testing.expectEqual(@as(u8, 255), pennant[4]);
+}
+
+test "the boat comes round however slowly the pointer travels, once it has gone the tow's length" {
+    var actor: Actor = .{};
+    var place = overhead_place;
+    actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+    const before = actor.heading.?;
+    // Three pixels a second toward the top of the screen: after a second
+    // the pointer has not gone the six pixels, and nothing has turned.
+    for (0..60) |_| {
+        place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
+        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+    }
+    try testing.expectApproxEqAbs(@as(f64, 1), math.dot(before, actor.heading.?), 1e-9);
+    // After three more it has, and the bow is on the course.
+    for (0..180) |_| {
+        place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
+        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+    }
+    try testing.expect(actor.heading.?[1] > 0.99);
+    // With no travel asked for, a second is enough.
+    var eager: Actor = .{};
+    place = overhead_place;
+    for (0..60) |_| {
+        place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
+        eager.update(.boat, overhead, place, 1.0 / 60.0, .{ .tow = 0 });
+    }
+    try testing.expect(eager.heading.?[1] > 0.99);
 }
 
 test "a jump of the pointer is not travel" {

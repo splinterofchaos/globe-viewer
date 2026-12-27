@@ -91,6 +91,8 @@ pub const NumberOptions = struct {
     min: f64 = 0,
     max: f64 = 1,
     unit: Unit = .percent,
+    /// Shown when the cursor rests on the row.
+    hint: []const u8 = "",
 };
 
 /// The number field that is being typed into or scrubbed, kept between
@@ -555,6 +557,7 @@ pub const Column = struct {
         const hovered = c.hovers(row);
         const over_box = hovered and box.contains(c.input.mouse.?);
         const editing = entry.editing == value;
+        if (hovered and !editing) c.overlay.offerHint(id, options.hint);
 
         if (editing) {
             // The mouse on the typed text: a press puts the caret there

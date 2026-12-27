@@ -285,6 +285,10 @@ pub const Settings = struct {
         /// course, as a multiple of the designed rates. At 0 they keep
         /// the way they face.
         turn_speed: f64 = 1,
+        /// How many pixels the pointer has to travel before the boat and
+        /// the crab take its new course: less follows every small motion,
+        /// more steadies them.
+        turn_travel: f64 = 6,
         /// The cursor casts a shadow in the lamp's light ("Terrain
         /// lighting"), from where its hot spot touches the map.
         shadow: bool = true,

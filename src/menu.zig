@@ -450,6 +450,10 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         // The occluder is the cursor made taller, from its hot spot.
         column.number("Shadow exaggeration (height)", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
     }
+    if (cursor.model) {
+        column.divider();
+        column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
+    }
 }
 
 fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {

@@ -107,7 +107,8 @@ The gear drops down five sections; click one to open it.
   flag, a paper boat or a crab), at what size, how hard the wind blows on
   the flag, and how fast the boat and the crab turn to the pointer's
   course; the slant at which the cursor is seen off the map; whether the cursor casts a
-  shadow, and how many times taller the shadow makes it out to be.
+  shadow, and how many times taller the shadow makes it out to be; and how
+  far the pointer travels before the boat and the crab take a new course.
 - **Tooltip**: the name tag at the cursor: on or off, and its second line.
 - **Search**: how the camera flies to a place that was searched for (how
   long it takes, how high it climbs on the way, what becomes of the zoom),
@@ -363,8 +364,10 @@ country with no flag file keeps the system's cursor.
 - **The boat** turns its bow to the pointer's course, and **the crab**
   turns to stand across it, taking whichever of the two ways is nearer, so
   that it walks back the way it came without turning round. The course is
-  the pointer's velocity relative to the globe, low-pass filtered (a mouse
-  moves by whole pixels): the globe turning under a still pointer counts,
+  the way to the pointer from a point that trails it over the globe, as if
+  on a tow line "Travel before turning" pixels long (a mouse moves by whole
+  pixels, so one frame's step has no steady direction; a tow has, however
+  slowly the pointer goes): the globe turning under a still pointer counts,
   and dragging the globe does not. Each frame a model turns through a
   share 1 - exp(-rate * dt) of the angle left, where the rate is 28 a
   second for the boat and 9 for the crab, times "Turn speed". The boat

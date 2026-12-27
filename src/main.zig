@@ -1157,6 +1157,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 4),
             .wind = std.math.clamp(settings.wind, 0, 10),
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
+            .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };
         app.cursor_actor.update(look, space, place, dt, options);
         app.cursor_actor.build(&app.cursor_mesh, look, space, options);
