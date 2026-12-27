@@ -19,7 +19,23 @@ const texture = @import("texture.zig");
 const Allocator = std.mem.Allocator;
 
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u8;
+extern fn stbi_load_16_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u16;
 extern fn stbi_image_free(pixels: ?*anyopaque) void;
+
+/// What a file of tiles holds. The height map at its full size is kept the
+/// same way as the picture (tools/bake_heights.py): its tiles are 16-bit
+/// PNGs, and go to the GPU as they are.
+pub const Kind = enum {
+    picture,
+    heights,
+
+    fn format(kind: Kind) mipmap.Pyramid.Format {
+        return switch (kind) {
+            .picture => .bc1,
+            .heights => .r16,
+        };
+    }
+};
 
 /// How many tiles are kept on the GPU.
 pub const slices = 64;
@@ -122,6 +138,7 @@ const Loading = struct {
     len: usize,
     size: [2]u32,
     tile: u32,
+    kind: Kind,
     thread: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
     /// The tile's levels in BC1, largest first; null if it could not be read.
@@ -134,12 +151,30 @@ const Loading = struct {
 
     fn read(loading: *Loading) ![]u8 {
         const gpa = loading.gpa;
-        const jpeg = try gpa.alloc(u8, loading.len);
-        defer gpa.free(jpeg);
-        if (try loading.file.readPositionalAll(loading.io, jpeg, loading.offset) != jpeg.len) return error.NotATilesFile;
-        return compress(gpa, jpeg, loading.size);
+        const encoded = try gpa.alloc(u8, loading.len);
+        defer gpa.free(encoded);
+        if (try loading.file.readPositionalAll(loading.io, encoded, loading.offset) != encoded.len) return error.NotATilesFile;
+        return switch (loading.kind) {
+            .picture => compress(gpa, encoded, loading.size),
+            .heights => heightLevels(gpa, encoded, loading.size),
+        };
     }
 };
+
+/// A 16-bit PNG of `size` as the levels of a tile of heights.
+fn heightLevels(gpa: Allocator, png: []const u8, size: [2]u32) ![]u8 {
+    var width: c_int = 0;
+    var height: c_int = 0;
+    var channels_in_file: c_int = 0;
+    const decoded = stbi_load_16_from_memory(png.ptr, @intCast(png.len), &width, &height, &channels_in_file, 1) orelse return error.NotATilesFile;
+    defer stbi_image_free(decoded);
+    if (width != size[0] or height != size[1]) return error.NotATilesFile;
+    const chain = try mipmap.build(u16, 1, gpa, decoded[0 .. @as(usize, size[0]) * size[1]], size, .average);
+    defer chain.deinit(gpa);
+    // The chain's levels are one after another, largest first.
+    const format: mipmap.Pyramid.Format = .r16;
+    return gpa.dupe(u8, std.mem.sliceAsBytes(chain.pixels)[0..format.bytesOf(size, 0, num_levels)]);
+}
 
 /// A JPEG of `size` as the levels of a tile in BC1.
 fn compress(gpa: Allocator, jpeg: []const u8, size: [2]u32) ![]u8 {
@@ -170,6 +205,7 @@ pub const Tiles = struct {
     gpa: Allocator,
     io: std.Io,
     file: std.Io.File,
+    kind: Kind,
     head: Head,
     /// Where in the file each tile starts, and where the last ends.
     offsets: []u64,
@@ -187,7 +223,7 @@ pub const Tiles = struct {
 
     /// Takes the file, and closes it at the end. Null where there is no
     /// way to keep the tiles (see texture.TileArray).
-    pub fn open(gpa: Allocator, io: std.Io, file: std.Io.File, direct3d: anytype) !?Tiles {
+    pub fn open(gpa: Allocator, io: std.Io, file: std.Io.File, direct3d: anytype, kind: Kind) !?Tiles {
         var head: Head = undefined;
         if (try file.readPositionalAll(io, std.mem.asBytes(&head), 0) != @sizeOf(Head) or !head.isValid()) return error.NotATilesFile;
         const count = head.columns * head.rows;
@@ -205,14 +241,14 @@ pub const Tiles = struct {
         errdefer gpa.free(unreadable);
         @memset(unreadable, false);
 
-        const array = texture.TileArray.init(direct3d, .bc1, .{ head.tile_width, head.tile_height }, num_levels, slices, .{ head.columns, head.rows }, head.gutter) orelse {
+        const array = texture.TileArray.init(direct3d, kind.format(), .{ head.tile_width, head.tile_height }, num_levels, slices, .{ head.columns, head.rows }, head.gutter) orelse {
             gpa.free(offsets);
             gpa.free(slots);
             gpa.free(unreadable);
             return null;
         };
         array.writeSlots(slots);
-        return .{ .gpa = gpa, .io = io, .file = file, .head = head, .offsets = offsets, .array = array, .slots = slots, .unreadable = unreadable };
+        return .{ .gpa = gpa, .io = io, .file = file, .kind = kind, .head = head, .offsets = offsets, .array = array, .slots = slots, .unreadable = unreadable };
     }
 
     pub fn deinit(tiles: *Tiles) void {
@@ -264,6 +300,7 @@ pub const Tiles = struct {
                 .len = @intCast(tiles.offsets[tile + 1] - tiles.offsets[tile]),
                 .size = .{ tiles.head.tile_width, tiles.head.tile_height },
                 .tile = tile,
+                .kind = tiles.kind,
             };
             loading.thread = std.Thread.spawn(.{}, Loading.run, .{loading}) catch return tiles.gpa.destroy(loading);
             tiles.loading = loading;
@@ -285,7 +322,7 @@ pub const Tiles = struct {
 
     fn put(tiles: *Tiles, tile: u32, slice: u32, bytes: []const u8) void {
         if (tiles.slice_tile[slice]) |old| tiles.slots[old] = 0;
-        tiles.array.write(slice, .{ .format = .bc1, .bytes = bytes, .size = .{ tiles.head.tile_width, tiles.head.tile_height }, .num_levels = num_levels });
+        tiles.array.write(slice, .{ .format = tiles.kind.format(), .bytes = bytes, .size = .{ tiles.head.tile_width, tiles.head.tile_height }, .num_levels = num_levels });
         tiles.slice_tile[slice] = tile;
         tiles.slice_wanted[slice] = tiles.updates;
         tiles.slots[tile] = @intCast(slice + 1);

@@ -32,8 +32,10 @@ be had again from this script.
 Needs Python with numpy and Pillow.
 """
 
+import io
 import math
 import os
+import struct
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -46,6 +48,13 @@ ZOOM = 6
 TILE_FOLDER = "data/terrain-tiles"
 OUTPUT = "data/heights.png"
 DOWNLOADS_AT_ONCE = 16
+# The height map at twice that size, which is more than a texture can be:
+# the app reads it a tile at a time, close up.
+FINE_ZOOM = 7
+FINE_OUTPUT = "assets/heights_tiles.bin"
+# A tile's own pixels, and the pixels of its neighbours on each side of it.
+FINE_TILE = 512
+FINE_GUTTER = 8
 
 TILE = 256
 # Added to every height so that the deepest sea floor is still positive.
@@ -136,18 +145,26 @@ def fill_cap(edge, outside, outside_radii, radii):
     )
 
 
-def main(tile_folder, zoom, output_path):
+def equirectangular(tile_folder, zoom, whole_metres=False):
+    """The height map of one zoom level: 16-bit, twice as wide as tall.
+
+    `whole_metres` keeps the tiles' heights without their fractions of a
+    metre, in half the memory: for a zoom level whose mosaic would not
+    otherwise fit.
+    """
     fetch_tiles(tile_folder, zoom)
     tiles_across = 2**zoom
     size = tiles_across * TILE  # the Mercator mosaic is square
 
     print(f"stitching {tiles_across * tiles_across} tiles...")
-    mercator = np.zeros((size, size), dtype=np.float32)
+    mercator = np.zeros((size, size), dtype=np.int16 if whole_metres else np.float32)
     for x in range(tiles_across):
         for y in range(tiles_across):
             rgb = np.asarray(Image.open(f"{tile_folder}/{x}_{y}.png").convert("RGB"), dtype=np.float32)
             # Terrarium encoding: red and green are the whole metres, blue the fraction.
             metres = rgb[:, :, 0] * 256 + rgb[:, :, 1] + rgb[:, :, 2] / 256 - 32768
+            if whole_metres:
+                metres = np.rint(metres)
             mercator[y * TILE : (y + 1) * TILE, x * TILE : (x + 1) * TILE] = metres
 
     # Columns are evenly spaced in longitude in both projections, so only
@@ -190,14 +207,58 @@ def main(tile_folder, zoom, output_path):
     out[: -cap_rows - 1 : -1] = fill_cap(mercator[size - 1], out[-cap_rows - 1 : -2 * cap_rows - 1 : -1], outside, inside)
 
     print(f"heights from {out.min():.0f} m to {out.max():.0f} m")
-    stored = np.clip(np.rint(out + OFFSET), 0, 65535).astype(np.uint16)
+    del mercator
+    out += OFFSET
+    np.rint(out, out=out)
+    np.clip(out, 0, 65535, out=out)
+    return out.astype(np.uint16)
+
+
+def main(tile_folder, zoom, output_path):
+    stored = equirectangular(tile_folder, zoom)
     print(f"writing {output_path}...")
     Image.fromarray(stored).save(output_path, compress_level=6)
 
 
+def write_tiles(heights, output_path):
+    """Writes a height map as tiles, for src/satellite_tiles.zig.
+
+    The file is laid out as tools/bake_satellite.py lays out the satellite
+    picture's, gutters and all; a tile here is a 16-bit greyscale PNG.
+    """
+    height, width = heights.shape
+    columns, rows = width // FINE_TILE, height // FINE_TILE
+    print(f"cutting {columns} by {rows} tiles of {FINE_TILE} pixels...")
+    # The gutters of the outermost tiles: the far side of the map across the
+    # 180th meridian, and the edge's own row again at the poles.
+    padded = np.pad(heights, ((0, 0), (FINE_GUTTER, FINE_GUTTER)), mode="wrap")
+    padded = np.pad(padded, ((FINE_GUTTER, FINE_GUTTER), (0, 0)), mode="edge")
+    size = FINE_TILE + 2 * FINE_GUTTER
+    tiles = []
+    for row in range(rows):
+        for column in range(columns):
+            tile = padded[row * FINE_TILE : row * FINE_TILE + size, column * FINE_TILE : column * FINE_TILE + size]
+            encoded = io.BytesIO()
+            Image.fromarray(np.ascontiguousarray(tile)).save(encoded, "PNG", compress_level=6)
+            tiles.append(encoded.getvalue())
+    offset = 8 + 5 * 4 + 8 * (len(tiles) + 1)
+    with open(output_path + ".part", "wb") as file:
+        file.write(b"GlobeTil" + struct.pack("<5I", columns, rows, size, size, FINE_GUTTER))
+        for tile in tiles:
+            file.write(struct.pack("<Q", offset))
+            offset += len(tile)
+        file.write(struct.pack("<Q", offset))
+        for tile in tiles:
+            file.write(tile)
+    os.replace(output_path + ".part", output_path)
+    print(f"wrote {output_path}: {offset / 1e6:.0f} MB")
+
+
 if __name__ == "__main__":
     # With arguments: another tile folder, zoom level and output file.
-    if len(sys.argv) == 4:
+    if len(sys.argv) == 2 and sys.argv[1] == "fine":
+        write_tiles(equirectangular(f"{TILE_FOLDER}/{FINE_ZOOM}", FINE_ZOOM, whole_metres=True), FINE_OUTPUT)
+    elif len(sys.argv) == 4:
         main(sys.argv[1], int(sys.argv[2]), sys.argv[3])
     else:
         main(f"{TILE_FOLDER}/{ZOOM}", ZOOM, OUTPUT)

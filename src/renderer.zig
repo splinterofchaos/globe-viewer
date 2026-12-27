@@ -394,7 +394,9 @@ pub const Renderer = struct {
     /// The tiles of the satellite picture at its full size, where there
     /// are any (satellite_tiles.zig).
     satellite_tiles: ?texture.TileArray = null,
-    /// What stands in for them where there are none.
+    /// The tiles of the height map at its full size, likewise.
+    height_tiles: ?texture.TileArray = null,
+    /// What stands in for either where there are none.
     blank_tiles: texture.Texture,
     tile_sampler: sg.Sampler,
     /// The height map: land heights and sea depths, which shape the globe
@@ -774,6 +776,12 @@ pub const Renderer = struct {
         const missing_levels: f32 = @floatFromInt(terrain.missing_levels);
         const highest_first_level = @max(heights_file.coarse_level - missing_levels, 0);
         const relief_level = @max(style.raised_relief_mip_level - missing_levels, 0);
+        const heights_tiles: [4]f32 = if (r.height_tiles) |t| .{
+            @floatFromInt(t.grid[0]),
+            @as(f32, @floatFromInt(t.gutter)) / @as(f32, @floatFromInt(t.tiles.width)),
+            @floatFromInt(t.grid[0] * (t.tiles.width - 2 * t.gutter)),
+            @floatFromInt(t.tiles.width),
+        } else .{ 0, 0, 0, 0 };
         const heights_size = [4]f32{ @floatFromInt(terrain.heights.width), @floatFromInt(terrain.heights.height), if (lit) 1 else 0, highest_first_level };
         // What the lamp does not supply, the ambient light does.
         const ambient = narrow(1 - std.math.clamp(render.lighting_intensity, 0, 1));
@@ -852,6 +860,9 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
             bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
+            bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
+            bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
+            bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
             var vs_params: shd.FillVsParams = .{
                 .view_projection = view_projection,
                 .relief_shape = .{ raise_scale, relief_level, 0, 0 },
@@ -863,6 +874,7 @@ pub const Renderer = struct {
                 // Land below sea level is lowered by the land's own scale.
                 .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
                 .heights_size = heights_size,
+                .heights_tiles = heights_tiles,
                 .cursor_ray = cursor.ray,
                 .cursor_ground = cursor.ground,
                 .cursor_u = cursor.u,
@@ -946,6 +958,9 @@ pub const Renderer = struct {
             bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
+            bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
+            bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
+            bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
             bindings.samplers[shd.SMP_cursor_sampler] = r.shadow_sampler;
             const params: shd.SphereParams = .{
                 .camera_position = camera_position,
@@ -968,6 +983,7 @@ pub const Renderer = struct {
                 // level sheet that the land's shadows fall on.
                 .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else relief_level, ambient },
                 .heights_size = heights_size,
+                .heights_tiles = heights_tiles,
                 .cursor_ray = cursor.ray,
                 .cursor_ground = cursor.ground,
                 .cursor_u = cursor.u,

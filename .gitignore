@@ -15,6 +15,7 @@ data/heights.png
 # The satellite picture (`zig build satellite`, from Wikimedia Commons).
 assets/satellite.bin
 assets/satellite_tiles.bin
+assets/heights_tiles.bin
 data/satellite.png
 data/satellite/
 data/terrain-tiles/

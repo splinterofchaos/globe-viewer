@@ -238,6 +238,8 @@ const App = struct {
     satellite_loader: ?fine_levels.Loader(satellite_file) = null,
     satellite_tried: bool = false,
     satellite_tiles: ?satellite_tiles_zig.Tiles = null,
+    /// The height map at its full size, as tiles, where the file is there.
+    height_tiles: ?satellite_tiles_zig.Tiles = null,
 
     /// Laying out a font's names for the first time can take most of a
     /// second, nearly all of it spent making its glyphs' distance fields
@@ -463,6 +465,9 @@ fn loadCoarseHeights() !void {
     };
     app.heights_loader = .{ .gpa = app.gpa, .io = app.io, .file = file, .coarse = coarse };
     app.heights_loader.?.start();
+    // The height map at its full size is extra: without it the terrain is
+    // only less sharp close up.
+    openHeightTiles() catch {};
 }
 
 /// Takes the whole height map from its loader in the frame it is ready.
@@ -505,19 +510,41 @@ fn syncSatelliteTiles() void {
     const tiles = &(app.satellite_tiles orelse return);
     const base = app.renderer.satellite orelse return;
     if (app.settings.render.political >= 1) return;
-    const degrees_per_pixel = std.math.radiansToDegrees(2 * @tan(Camera.fov_y / 2) * app.camera.altitude() / @as(f64, sapp.heightf()));
-    tiles.update(.{
+    tiles.update(tileView(), 360.0 / @as(f64, @floatFromInt(base.width)));
+}
+
+/// Has the tiles of the height map that the camera is close enough to
+/// want read in.
+fn syncHeightTiles() void {
+    const tiles = &(app.height_tiles orelse return);
+    const base = (app.renderer.terrain orelse return).heights;
+    // Not until the heights texture is whole: the tiles are for closer
+    // than that is sharp.
+    if (!app.settings.render.terrain_lighting or app.heights_loader != null) return;
+    tiles.update(tileView(), 360.0 / @as(f64, @floatFromInt(base.width)));
+}
+
+fn openHeightTiles() !void {
+    const file = try openAsset("heights_tiles.bin");
+    errdefer file.close(app.io);
+    app.height_tiles = try satellite_tiles_zig.Tiles.open(app.gpa, app.io, file, sapp.getEnvironment().d3d11, .heights) orelse return file.close(app.io);
+    app.renderer.height_tiles = app.height_tiles.?.array;
+}
+
+/// What the camera sees, as the tiles are chosen by.
+fn tileView() satellite_tiles_zig.View {
+    return .{
         .lon = std.math.radiansToDegrees(app.camera.lon),
         .lat = std.math.radiansToDegrees(app.camera.lat),
-        .degrees_per_pixel = degrees_per_pixel,
+        .degrees_per_pixel = std.math.radiansToDegrees(2 * @tan(Camera.fov_y / 2) * app.camera.altitude() / @as(f64, sapp.heightf())),
         .size = .{ sapp.widthf(), sapp.heightf() },
-    }, 360.0 / @as(f64, @floatFromInt(base.width)));
+    };
 }
 
 fn openSatelliteTiles() !void {
     const file = try openAsset("satellite_tiles.bin");
     errdefer file.close(app.io);
-    app.satellite_tiles = try satellite_tiles_zig.Tiles.open(app.gpa, app.io, file, sapp.getEnvironment().d3d11) orelse return file.close(app.io);
+    app.satellite_tiles = try satellite_tiles_zig.Tiles.open(app.gpa, app.io, file, sapp.getEnvironment().d3d11, .picture) orelse return file.close(app.io);
     app.renderer.satellite_tiles = app.satellite_tiles.?.array;
 }
 
@@ -1038,6 +1065,7 @@ fn onFrame() callconv(.c) void {
     finishLoadingHeights();
     syncSatellite();
     syncSatelliteTiles();
+    syncHeightTiles();
     syncMapImage();
     update(dt);
 

@@ -441,6 +441,65 @@ float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
     return 1.0 - covered / float(CURSOR_SHADOW_SAMPLES);
 }
 
+// The height map at its full size, which is kept as tiles the way the
+// satellite picture is (see the picture block): the tiles that have been
+// read are the slices of height_tiles, and height_slots says which slice
+// each tile of the grid is in.
+layout(binding=8) uniform texture2D height_slots;
+layout(binding=9) uniform texture2DArray height_tiles;
+layout(binding=5) uniform sampler height_tile_sampler;
+
+// How many mipmap levels a tile has (satellite_tiles.zig).
+const float HEIGHT_TILE_LEVELS = 3.0;
+
+// The surface's normal at `uv` (x east, y north, z up) from the tiles of
+// the full-size height map, where a pixel of the screen is smaller than a
+// pixel of the heights texture and the tile has been read; `normal`, which
+// is that texture's, elsewhere, and fading into it between.
+//
+// heights_tiles: x = how many columns of tiles there are (twice as many as
+//                rows), or 0 where there are none; y = how much of a tile's
+//                width each of its gutters is; z = the width of the
+//                full-size height map in pixels; w = the width of a tile
+//                with its gutters, in pixels
+vec3 fine_normal(vec3 normal, vec2 uv, float lat, vec4 terrain, vec4 heights_size) {
+    if (heights_tiles.x <= 0.0) return normal;
+    // How many rows of the heights texture a pixel of the screen covers.
+    // The camera keeps north up, so this is free of the jump in uv.x at the
+    // 180th meridian.
+    float covered = length(vec2(dFdx(uv.y), dFdy(uv.y))) * heights_size.y;
+    if (covered >= 1.5) return normal;
+    vec2 tiles_across = vec2(heights_tiles.x, heights_tiles.x * 0.5);
+    vec2 at = vec2(fract(uv.x), clamp(uv.y, 0.0, 0.999999)) * tiles_across;
+    float slot = texelFetch(sampler2D(height_slots, height_tile_sampler), ivec2(at), 0).r * 255.0;
+    if (slot < 0.5) return normal;
+
+    // The slope, as terrain_light() takes it, over a pixel of the level of
+    // the tiles that suits the screen.
+    float rows = heights_tiles.z * 0.5;
+    float level = clamp(log2(max(covered * rows / heights_size.y, 1.0)), 0.0, HEIGHT_TILE_LEVELS - 1.0);
+    float pixel = exp2(level) / rows;
+    float reach = pixel * PI;
+    float parallel = max(cos(lat), sin(0.5 * reach));
+    float turn = asin(min(reach / parallel, 1.0));
+    // The tile's own pixels lie between its gutters, and the four samples
+    // have to stay on the tile: near the poles, where they are too far
+    // apart for its gutters, the heights texture's normal stands.
+    float inside = 1.0 - 2.0 * heights_tiles.y;
+    vec2 east = vec2(turn / (2.0 * PI) * tiles_across.x * inside, 0.0);
+    vec2 south = vec2(0.0, pixel * tiles_across.y * inside);
+    if (east.x + exp2(level) / heights_tiles.w > heights_tiles.y) return normal;
+    vec3 within = vec3(heights_tiles.y + fract(at) * inside, slot - 1.0);
+    vec2 rise = vec2(
+        ground_radius(textureLod(sampler2DArray(height_tiles, height_tile_sampler), within + vec3(east, 0.0), level).r, terrain) -
+            ground_radius(textureLod(sampler2DArray(height_tiles, height_tile_sampler), within - vec3(east, 0.0), level).r, terrain),
+        ground_radius(textureLod(sampler2DArray(height_tiles, height_tile_sampler), within - vec3(south, 0.0), level).r, terrain) -
+            ground_radius(textureLod(sampler2DArray(height_tiles, height_tile_sampler), within + vec3(south, 0.0), level).r, terrain));
+    vec2 run = vec2(2.0 * parallel * sin(turn), 2.0 * reach);
+    vec3 fine = normalize(vec3(-rise / run, 1.0));
+    return normalize(mix(fine, normal, smoothstep(1.0, 1.5, covered)));
+}
+
 // The light arriving at `point` of the unit sphere, as a colour to multiply
 // the map's own colour by: white where the lamp shines squarely on the
 // ground. `uv` is sphere_uv(point).
@@ -485,6 +544,7 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
     // East to west, the chord of the parallel between the two samples.
     vec2 run = vec2(2.0 * parallel * sin(turn), 2.0 * reach);
     vec3 normal = normalize(vec3(-rise / run, 1.0)); // x east, y north, z up
+    normal = fine_normal(normal, uv, lat, terrain, heights_size);
 
     // The lamp's light: by how squarely the surface faces the lamp, and
     // only as far as nothing is in the way: the cursor (the cheaper to
@@ -642,6 +702,7 @@ layout(binding=0) uniform sphere_params {
     vec4 light;           // where the lamp is; see light_toward()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
     vec4 heights_size;    // see terrain_light()
+    vec4 heights_tiles;   // see fine_normal()
     vec4 cursor_ray;      // these five: see cursor_light()
     vec4 cursor_ground;
     vec4 cursor_u;
@@ -880,6 +941,7 @@ layout(binding=1) uniform fill_fs_params {
     vec4 light;        // where the lamp is; see light_toward()
     vec4 terrain;      // see terrain_light()
     vec4 heights_size; // see terrain_light()
+    vec4 heights_tiles; // see fine_normal()
     vec4 cursor_ray;   // these five: see cursor_light()
     vec4 cursor_ground;
     vec4 cursor_u;
