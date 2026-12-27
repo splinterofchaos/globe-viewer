@@ -323,6 +323,9 @@ pub const Settings = struct {
         hide_ui: bool = false,
         /// Whether the globe keeps turning when let go mid-drag.
         spin: bool = true,
+        /// The seconds in which that spin falls to half: its friction.
+        /// (With 0 the globe stops where it is let go.)
+        spin_half_life: f64 = 0.1,
         /// Whether to start at `last_view` rather than the standard view.
         remember_view: bool = true,
         /// Whether to show frames per second in the top-right corner.

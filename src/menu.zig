@@ -468,6 +468,7 @@ fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bo
     column.toggle("Hide UI", &settings.config.hide_ui);
     if (settings.config.hide_ui) column.note("The gear and the magnifying glass show while the cursor is near the top-left corner.");
     column.toggle("Keep spinning after a drag", &settings.config.spin);
+    if (settings.config.spin) column.number("Spin half-life", &settings.config.spin_half_life, .{ .max = 5, .unit = .seconds });
     column.toggle("Start where I left off", &settings.config.remember_view);
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.divider();

@@ -185,9 +185,9 @@ const App = struct {
     grabbed: ?math.Vec3 = null,
     /// Rotation speed in radians per second, carried on after a drag is released.
     spin: spin_zig.Velocity = .{ 0, 0 },
-    /// How fast the drag in progress has been turning the globe.
+    /// Timestamped camera orientations of the drag in progress; the
+    /// release velocity is taken from them.
     drag_velocity: spin_zig.DragVelocity = .{},
-    last_orbit: [2]f64 = .{ 0, 0 },
 
     /// What the cursor is on, for the name tag.
     hovered: ?picking.Hit = null,
@@ -601,13 +601,14 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
                 app.pressed_at = app.mouse;
                 app.grabbed = app.camera.pick(cursor().?, aspect());
                 app.drag_velocity = .{};
+                app.drag_velocity.record(stm.sec(stm.now()), app.camera.lon, app.camera.lat);
                 app.zoom_anchor = null;
                 app.flight = null;
             }
         },
         .MOUSE_UP => if (event.mouse_button == .LEFT) {
             app.input.down = false;
-            if (app.grabbed != null and app.settings.config.spin) app.spin = app.drag_velocity.atRelease();
+            if (app.grabbed != null and app.settings.config.spin) app.spin = app.drag_velocity.atRelease(stm.sec(stm.now()), app.camera.lon, app.camera.lat);
             app.grabbed = null;
             // A press and release at one place is a click, not a drag.
             if (app.pressed_at) |pressed| {
@@ -1208,17 +1209,16 @@ fn update(dt: f64) void {
         app.zoom_anchor = null;
     }
 
-    // While dragging, record how fast the globe turned this frame; the
+    // While dragging, record where the globe has been turned to; the
     // release takes its spin from those records (spin.zig) and it then dies
     // away.
     if (app.grabbed != null) {
-        if (dt > 0) app.drag_velocity.record(.{ camera_zig.wrapAngle(camera.lon - app.last_orbit[0]) / dt, (camera.lat - app.last_orbit[1]) / dt });
+        app.drag_velocity.record(stm.sec(stm.now()), camera.lon, camera.lat);
     } else if (@abs(app.spin[0]) + @abs(app.spin[1]) > 1e-4) {
         camera.orbitBy(app.spin[0] * dt, app.spin[1] * dt);
-        const decay = @exp(-dt * 5);
+        const decay = spin_zig.kept(dt, app.settings.config.spin_half_life);
         app.spin = .{ app.spin[0] * decay, app.spin[1] * decay };
     }
-    app.last_orbit = .{ camera.lon, camera.lat };
 
     // What is the cursor on? Names always come from the detailed map, so
     // that small seas and countries can be found from far away too.

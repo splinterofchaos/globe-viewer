@@ -4,9 +4,11 @@ A political-map globe you turn with the mouse, in the style of a classroom
 wall map: every country a different colour, blue seas, and mountains shaded
 from a height map.
 
-- **Drag** to turn the globe; let go while moving and it keeps spinning a
-  little, at the speed of the three frames before the last one of the drag
-  (the hand usually stops as it lets go, so the last frame reads slow).
+- **Drag** to turn the globe; let go while moving and it keeps spinning
+  at its mean angular velocity over the last 0.1 s of the drag, decaying
+  exponentially with the "Spin half-life" (0.1 s unless changed). A
+  pointer at rest for part of those 0.1 s gives a slower spin, and one at
+  rest for all of them gives none.
 - **Scroll** to zoom toward the cursor.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
@@ -98,9 +100,10 @@ The gear drops down five sections; click one to open it.
   long it takes, how high it climbs on the way, what becomes of the zoom),
   and which kinds of place are found (see "Searching for a place" below).
 - **Config**: zoom speed, hiding the gear and the search button until the
-  cursor nears their corner ("Hide UI"), spinning, starting where you left off, a
-  frames-per-second readout, reset, and the "Sources and licences"
-  dialogue (credits, provenance and licence texts; see "Credits" below).
+  cursor nears their corner ("Hide UI"), spinning and its half-life,
+  starting where you left off, a frames-per-second readout, reset, and
+  the "Sources and licences" dialogue (credits, provenance and licence
+  texts; see "Credits" below).
 
 Every number is a drag field: drag left or right anywhere on its row to
 lower or raise it (faster the larger the number is), or click its box and
@@ -194,7 +197,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
-| `src/spin.zig` | the angular velocity the globe keeps when a drag is released |
+| `src/spin.zig` | the angular velocity the globe keeps when a drag is released, and its decay |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
 | `src/regions.zig` | the names of the entered country's states and provinces, laid out a few in each frame |
