@@ -801,6 +801,10 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
                 app.zoom_anchor = null;
                 callOffFlight();
             }
+        } else if (event.mouse_button == .RIGHT) {
+            // A right click on the globe leaves the country that was entered.
+            app.mouse = .{ event.mouse_x, event.mouse_y };
+            if (!overMenu()) app.entered = null;
         },
         .MOUSE_UP => if (event.mouse_button == .LEFT) {
             app.input.down = false;

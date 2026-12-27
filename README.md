@@ -42,6 +42,7 @@ from a height map.
 | `+` or `Ctrl`+`V` | paste the clipboard into the search box (`+` is vim's `"+` register) |
 | `T` | terrain lighting on/off |
 | `B` | borders and coastlines on/off |
+| Right click | leave the country that was entered |
 | `Esc` | close the sources dialogue, else the settings, else leave the country that was entered, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
