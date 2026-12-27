@@ -480,7 +480,8 @@ pub const SetName = struct {
 /// number of lines that scores best. Every number up to `names.max_lines`
 /// is tried, with the breaks that leave the widest line narrowest
 /// (`line_breaks.balance`); each line after the first divides the score by
-/// `1 + names.line_break_penalty`. Null if the font cannot write the name.
+/// `1 + names.line_break_penalty`. A name in a script that is also written
+/// in columns has one line. Null if the font cannot write the name.
 pub fn setName(country: Country, names: Names, font: Font, block: *Block) ?SetName {
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
     block.count = 1;
@@ -490,6 +491,13 @@ pub fn setName(country: Country, names: Names, font: Font, block: *Block) ?SetNa
     var best: SetName = .{ .want = wantOf(block, country, names), .placement = null };
     best.placement = placeName(country, names, best.want);
     var best_score: f64 = if (best.placement) |found| found.score else 0;
+
+    // Chinese characters, kana and hangul are written in rows or in
+    // columns, so several lines of them could be read either way: a name
+    // with any stays on one line.
+    for (text) |codepoint| {
+        if (codepoints_zig.isSquare(codepoint)) return best;
+    }
 
     var piece_buffer: [line_breaks.most_pieces]line_breaks.Piece = undefined;
     const pieces = line_breaks.pieces(text, &piece_buffer);
