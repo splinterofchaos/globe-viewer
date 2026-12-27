@@ -5,8 +5,7 @@
 // Six programs:
 //   sphere  the globe's base (ocean, optional base map image, graticule) and
 //           the sky around it, drawn as one full-screen triangle
-//   seabed  the sunken sea floor as a mesh, an alternative to finding it
-//           per pixel in the sphere program
+//   seabed  the sunken sea floor, a mesh
 //   fill    country and lake triangles lying on the sphere
 //   line    borders and coastlines, drawn as screen-space quads
 //   label   the country names lying on the globe (see labels.zig)
@@ -342,13 +341,11 @@ layout(binding=0) uniform sphere_params {
     vec4 ocean_color;
     vec4 sky_color;
     vec4 graticule_color; // a = opacity
-    // x = base map opacity, y = degrees between graticule lines, z = 1 when
-    // the sunken sea floor is drawn as a mesh (the seabed program), which
-    // leaves only the sky to the sphere program
+    // x = base map opacity, y = degrees between graticule lines
     vec4 options;
     vec4 look;            // see shade_surface()
     vec4 light;           // where the lamp is; see light_toward()
-    vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a flat sea
+    vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
     vec4 heights_size;    // see terrain_light()
 };
 layout(binding=0) uniform texture2D base_map;
@@ -365,8 +362,6 @@ float terrain_highest(vec2 uv, float level) {
 @end
 
 @block sea
-// The deepest the sea goes, in units of the heights texture.
-const float DEEPEST = 11000.0 / 65535.0;
 // The mip level of the heights that the glow around the globe follows.
 const float GLOW_LEVEL = 7.0;
 
@@ -435,77 +430,6 @@ void main() {
 in vec2 screen;
 out vec4 frag_color;
 
-// The sunken sea floor, found per pixel. The sea's surface is not a mesh:
-// every pixel's view ray is intersected with the globe by arithmetic. The
-// sunken floor can be found the same way: walk along the ray from where it
-// enters the globe and stop where it goes below the floor. (This is "relief
-// mapping"; it is as detailed as the height map at any zoom. The other way,
-// a mesh, is the seabed program below.) Reference: Policarpo, F., Oliveira,
-// M.M., and Comba, J.L.D. (2005). Real-time relief mapping on arbitrary
-// polygonal surfaces. Symposium on Interactive 3D Graphics and Games.
-// https://doi.org/10.1145/1053427.1053453 The search here is in world
-// space, not tangent space.
-const int WALK_STEPS = 72;
-const int REFINE_STEPS = 7;
-
-// Where the ray meets the sea floor, as a distance along the ray. `enter`
-// and `leave` are where the ray enters and leaves the unit sphere; `miss`
-// is how far it passes from the centre. `level` is the mip level of the
-// heights that suits the screen.
-//
-// Near the globe's edge a ray can pass over the sunken floor without ever
-// touching it, and come out the other side into the sky. `clearance` then
-// returns how far above the floor it stayed (0 when it hit), and the result
-// is where it came closest.
-float sea_floor_hit(vec3 origin, vec3 ray, float enter, float leave, float miss, float level, out float clearance) {
-    // No need to walk below the deepest trench.
-    float lowest = max(1.0 - DEEPEST * terrain.y, 0.2);
-    float end = leave;
-    bool found = false;
-    if (miss < lowest) {
-        // This ray goes deeper than any trench, so it must hit by then.
-        end = 0.5 * (enter + leave) - sqrt(lowest * lowest - miss * miss);
-        found = true;
-    }
-
-    // Long steps (near the globe's edge) read a blurrier level of the
-    // heights, one whose pixels are a few steps wide, so that a seamount
-    // cannot fall between two steps and be missed by one pixel's ray but
-    // not its neighbour's.
-    float step_length = (end - enter) / float(WALK_STEPS);
-    float texels_per_step = step_length * heights_size.x / (2.0 * PI);
-    float walk_level = max(level, log2(max(texels_per_step * 4.0, 1.0)));
-
-    float above = enter; // the last place known to be above the floor
-    float below = end;   // the first place known to be below it
-    float nearest = end; // where the ray came closest to the floor
-    clearance = 1.0;
-    for (int i = 1; i <= WALK_STEPS; i++) {
-        float t = enter + step_length * float(i);
-        vec3 position = origin + t * ray;
-        float gap = length(position) - floor_radius(position, walk_level);
-        if (gap <= 0.0) {
-            below = t;
-            found = true;
-            break;
-        }
-        if (gap < clearance) {
-            clearance = gap;
-            nearest = t;
-        }
-        above = t;
-    }
-    if (!found) return nearest;
-    clearance = 0.0;
-    // Close in on the exact place by halving.
-    for (int i = 0; i < REFINE_STEPS; i++) {
-        float t = 0.5 * (above + below);
-        vec3 position = origin + t * ray;
-        if (length(position) <= floor_radius(position, walk_level)) below = t; else above = t;
-    }
-    return below;
-}
-
 void main() {
     vec3 origin = camera_position.xyz;
     vec3 ray = normalize(ray_forward.xyz + screen.x * ray_right.xyz + screen.y * ray_up.xyz);
@@ -529,44 +453,26 @@ void main() {
     vec2 surface_uv = equirect_uv(surface, uv_dx, uv_dy);
     float level = detail_level(uv_dx, uv_dy, heights_size.xy);
 
-    bool floor_is_sunk = terrain.y > 0.0;
-    bool floor_is_mesh = options.z > 0.5;
-    // The point of the map this pixel shows: straight below the ray's meeting
-    // with the sea floor, or the surface point itself when the floor is flat.
-    vec3 point = surface;
     // How far the ray passes from the globe's outline; 0 when it hits.
     float clearance = max(miss - 1.0, 0.0);
-    if (floor_is_sunk) {
-        // With the sea floor sunk, the globe's outline is no longer a
-        // circle: over the sea it is the floor itself.
-        if (miss < 1.0 && !floor_is_mesh) {
-            float hit = sea_floor_hit(origin, ray, along - half_chord, along + half_chord, miss, level, clearance);
-            point = normalize(origin + hit * ray);
-        } else {
-            // The ray misses the sea's surface (or the floor is a mesh,
-            // drawn separately); measure from where the ray comes closest
-            // to the globe, against a heavily blurred floor: this only
-            // shapes the glow, and a lone seamount under that one spot
-            // should not send a streak of glow out into the sky.
-            vec3 closest = origin + along * ray;
-            clearance = max(miss - floor_radius(closest, max(level, GLOW_LEVEL)), 0.0);
-        }
-        // A ray that passes clean over the floor sees the sky; one that
-        // skims within a pixel of it is partly floor, for a smooth outline.
-        coverage = clamp(1.0 - clearance / pixel, 0.0, 1.0);
+    if (terrain.y > 0.0) {
+        // A sunken sea floor is a mesh, drawn by the seabed program, and
+        // only the sky is left to draw here. The globe's outline is then
+        // no longer a circle: over the sea it is the floor itself. The
+        // glow is measured from where the ray comes closest to the globe,
+        // against a heavily blurred floor, so that a lone seamount under
+        // that one spot does not send a streak of glow out into the sky.
+        vec3 closest = origin + along * ray;
+        clearance = max(miss - floor_radius(closest, max(level, GLOW_LEVEL)), 0.0);
+        coverage = 0.0;
     }
-    // A floor that is a mesh covers the sea itself, and only the sky is
-    // left to draw here.
-    if (floor_is_mesh) coverage = 0.0;
 
     // Sky, with a thin atmospheric glow hugging the globe's outline.
     vec3 color = sky_color.rgb + vec3(0.30, 0.50, 0.85) * exp(-clearance * 45.0) * look.z;
     // Lighting the sea is the costly part, so it is left out for pixels
     // that show none of it.
     if (coverage > 0.0) {
-        vec3 sea = sea_color(point, sphere_uv(point), uv_dx, uv_dy, level);
-        // The grid is drawn on the sea's surface, as if printed on a clear
-        // shell, so that the lines stay whole where the floor beneath them drops.
+        vec3 sea = sea_color(surface, sphere_uv(surface), uv_dx, uv_dy, level);
         sea = with_grid(sea, surface_uv, uv_dx, uv_dy);
         color = mix(color, shade_surface(sea, surface, origin, look), coverage);
     }
@@ -581,8 +487,8 @@ void main() {
 //
 // The sunken sea floor as a mesh: a grid covering the whole globe, whose
 // vertices are lowered by the depth of the sea, just as the land's are
-// raised by its height. It is used instead of the per-pixel walk in the
-// sphere program when the "Sea floor as a mesh" setting is on.
+// raised by its height. It is drawn whenever the floor is sunk ("Sea
+// floor" in the menu), and the sphere program then draws only the sky.
 
 @vs seabed_vs
 @include_block globe

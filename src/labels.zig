@@ -537,7 +537,7 @@ fn wantOf(block: *const Block, country: Country, names: Names) Want {
 /// English name. Returns the name's code points, which are in `buffer`.
 /// They and `line` are empty if the font can write neither.
 fn writeName(country: Country, names: Names, font: Font, buffer: *[codepoints_zig.longest]Codepoint, line: *Line) []const Codepoint {
-    if (names.endonyms) {
+    if (names.display_name == .endonym) {
         const endonym = endonymText(country, names.capitals, buffer);
         if (endonym.len > 0 and font.write(endonym, line)) return endonym;
     }
@@ -1679,25 +1679,25 @@ test "a country is given its endonym only if the font can write all of it" {
     country.endonym = "日本";
     var line: Line = .{};
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
-    try testing.expectEqualSlices(Codepoint, &.{ 'J', 'A', 'P', 'A', 'N' }, writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line));
+    try testing.expectEqualSlices(Codepoint, &.{ 'J', 'A', 'P', 'A', 'N' }, writeName(country, .{ .display_name = .endonym }, test_font.font(), &buffer, &line));
     try TestFont.expectWritten(&.{ 'J', 'A', 'P', 'A', 'N' }, &line);
 
     test_font.codepoints = &.{ 'J', 'A', 'P', 'N', 0xDC, '日', '本' };
-    try testing.expectEqualSlices(Codepoint, &.{ '日', '本' }, writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line));
+    try testing.expectEqualSlices(Codepoint, &.{ '日', '本' }, writeName(country, .{ .display_name = .endonym }, test_font.font(), &buffer, &line));
     try TestFont.expectWritten(&.{ '日', '本' }, &line);
-    _ = writeName(country, .{ .endonyms = false }, test_font.font(), &buffer, &line);
+    _ = writeName(country, .{ .display_name = .english }, test_font.font(), &buffer, &line);
     try TestFont.expectWritten(&.{ 'J', 'A', 'P', 'A', 'N' }, &line);
 
     // Capitals that are given ready-made are used as they are.
     country.endonym = "N\u{fc}";
     country.endonym_capitals = "NAP\u{dc}";
-    _ = writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line);
+    _ = writeName(country, .{ .display_name = .endonym }, test_font.font(), &buffer, &line);
     try TestFont.expectWritten(&.{ 'N', 'A', 'P', 0xDC }, &line);
 
     // A name the font can write in neither language is left out.
     country.name = "Xyz";
     country.endonym = "";
-    try testing.expectEqual(@as(usize, 0), writeName(country, .{ .endonyms = true }, test_font.font(), &buffer, &line).len);
+    try testing.expectEqual(@as(usize, 0), writeName(country, .{ .display_name = .endonym }, test_font.font(), &buffer, &line).len);
     try testing.expectEqual(@as(usize, 0), line.count);
 }
 

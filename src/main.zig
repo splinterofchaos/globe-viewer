@@ -19,7 +19,7 @@
 //!   canvas.zig     text and flat shapes drawn over the globe (text.zig
 //!                  is their font, and faces.zig the font files both
 //!                  fonts take their glyphs from)
-//!   menu.zig       the settings menu; ui.zig has its switches and sliders
+//!   menu.zig       the settings menu; ui.zig has its switches and number fields
 //!   search_box.zig the box a place's name is typed in, with places.zig
 //!                  for which places have that name and where they are,
 //!                  flight.zig for the camera's move to one, and ime.zig
@@ -27,6 +27,7 @@
 //!   sources.zig    the "Sources and licences" dialogue: SOURCES.md and the
 //!                  licence texts (documents.zig), parsed by markdown.zig
 //!                  and broken into rows by word_wrap.zig
+//!   spin.zig       the spin the globe keeps when a drag is released
 //!   settings.zig   what the menu changes, and the file it is kept in
 //!   style.zig      colours and line widths
 //!   math.zig       vectors and matrices
@@ -52,11 +53,14 @@ const labels = @import("labels.zig");
 const fonts_zig = @import("fonts.zig");
 const codepoints_zig = @import("codepoints.zig");
 const SdfFont = @import("sdf_font.zig").SdfFont;
-const Menu = @import("menu.zig").Menu;
+const menu_zig = @import("menu.zig");
+const Menu = menu_zig.Menu;
 const SearchBox = @import("search_box.zig").SearchBox;
 const places_zig = @import("places.zig");
 const flight_zig = @import("flight.zig");
+const spin_zig = @import("spin.zig");
 const ime = @import("ime.zig");
+const text_field = @import("text_field.zig");
 const sources_zig = @import("sources.zig");
 const markdown = @import("markdown.zig");
 
@@ -70,9 +74,6 @@ const detail_altitude: f64 = 0.45;
 /// Each notch of the scroll wheel multiplies the altitude by this (at the
 /// standard zoom speed).
 const zoom_per_notch: f64 = 0.85;
-/// How far back, in seconds, the drag speed is averaged when the globe is
-/// let go and keeps turning.
-const spin_memory: f64 = 0.05;
 
 const Options = struct {
     /// An equirectangular image to wrap around the globe.
@@ -109,6 +110,9 @@ const App = struct {
     menu: Menu = .{},
     /// What the mouse did since the last frame, for the menu.
     input: ui.Input = .{},
+    /// How far the gear and the search box are slid into the window, 0 to
+    /// 1: they slide out while "Hide UI" is on and they are not wanted.
+    controls_reveal: f32 = 1,
     /// A key press that types "+" has pasted, and the character it types
     /// is still to arrive: that one is not to paste again.
     plus_key_pasted: bool = false,
@@ -146,7 +150,9 @@ const App = struct {
     /// While dragging, the globe point that was grabbed.
     grabbed: ?math.Vec3 = null,
     /// Rotation speed in radians per second, carried on after a drag is released.
-    spin: [2]f64 = .{ 0, 0 },
+    spin: spin_zig.Velocity = .{ 0, 0 },
+    /// How fast the drag in progress has been turning the globe.
+    drag_velocity: spin_zig.DragVelocity = .{},
     last_orbit: [2]f64 = .{ 0, 0 },
 
     /// What the cursor is on, for the name tag.
@@ -386,7 +392,7 @@ fn syncNames() void {
     }
     font.upload();
     app.renderer.setLabels(app.name_vertices.items);
-    if (wanted.endonyms and font_changed) logMissingEndonyms(font, wanted.capitals);
+    if (wanted.display_name == .endonym and font_changed) logMissingEndonyms(font, wanted.capitals);
 }
 
 fn layOutNames(font: *SdfFont, wanted: Settings.Names) !void {
@@ -471,20 +477,24 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             app.input.down = true;
             app.input.shift = event.modifiers & sapp.modifier_shift != 0;
             app.spin = .{ 0, 0 };
-            // A click anywhere but on the search box takes the keyboard from it.
+            // A click anywhere but on the search box takes the keyboard from
+            // it, and one anywhere but on the open number field commits what
+            // was typed there.
             if (!app.search.covers(mousePixels().?)) app.search.focused = false;
+            if (!app.menu.number_entry.covers(mousePixels().?)) app.menu.number_entry.commit();
             if (overMenu()) {
                 app.input.pressed = true;
             } else {
                 app.grabbed = app.camera.pick(cursor().?, aspect());
+                app.drag_velocity = .{};
                 app.zoom_anchor = null;
                 app.flight = null;
             }
         },
         .MOUSE_UP => if (event.mouse_button == .LEFT) {
             app.input.down = false;
+            if (app.grabbed != null and app.settings.config.spin) app.spin = app.drag_velocity.atRelease();
             app.grabbed = null;
-            if (!app.settings.config.spin) app.spin = .{ 0, 0 };
         },
         .MOUSE_MOVE => {
             app.mouse = .{ event.mouse_x, event.mouse_y };
@@ -512,17 +522,21 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         // A "+" that the key press below has not already acted on: one
         // that arrives only as a character, as from an input method
         // editor, which may also make it the fullwidth form.
-        .CHAR => if (event.char_code == '+' or event.char_code == 0xFF0B) {
+        .CHAR => if (app.menu.number_entry.editing != null) {
+            app.menu.number_entry.insert(event.char_code);
+        } else if (event.char_code == '+' or event.char_code == 0xFF0B) {
             if (!app.plus_key_pasted and (app.search.focused or !app.sources.open)) pasteIntoSearch();
             app.plus_key_pasted = false;
         } else if (app.search.focused) app.search.insert(event.char_code),
         // Sent by sokol on Ctrl+V.
-        .CLIPBOARD_PASTED => if (app.search.focused) pasteIntoSearch(),
+        .CLIPBOARD_PASTED => if (app.menu.number_entry.editing != null) {
+            app.menu.number_entry.paste(sapp.getClipboardString());
+        } else if (app.search.focused) pasteIntoSearch(),
         // "+", vim's name for the clipboard's register, pastes: no place
         // has one in its name. It is taken from the key press, whose
         // character sokol gives by the keyboard layout (ToUnicode); the
         // WM_CHAR that follows is then skipped.
-        .KEY_DOWN => if (isPlusKey(event) and (app.search.focused or !app.sources.open)) {
+        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (isPlusKey(event) and (app.search.focused or !app.sources.open)) {
             if (!event.key_repeat) pasteIntoSearch();
             app.plus_key_pasted = true;
         } else if (app.search.focused) searchKey(event) else if (app.sources.open) switch (event.key_code) {
@@ -567,7 +581,11 @@ fn pasteIntoSearch() void {
 }
 
 fn copyFromSearch() void {
-    const selected = app.search.selected();
+    copy(app.search.selected());
+}
+
+/// Puts a field's selected text on the clipboard.
+fn copy(selected: []const u8) void {
     if (selected.len == 0) return;
     var buffer: [places_zig.longest_typed + 1]u8 = undefined;
     @memcpy(buffer[0..selected.len], selected);
@@ -580,6 +598,11 @@ fn cutFromSearch() void {
     app.search.cut();
 }
 
+fn cutFromNumber() void {
+    copy(app.menu.number_entry.selected());
+    app.menu.number_entry.cut();
+}
+
 /// Whether the key pressed types "+" on this keyboard layout (Shift+= on
 /// a US one, or the keypad's plus).
 fn isPlusKey(event: sapp.Event) bool {
@@ -587,11 +610,34 @@ fn isPlusKey(event: sapp.Event) bool {
     return event.char_code == '+' and !with_ctrl_or_alt;
 }
 
+/// The key of a single-line edit control that `event` is, if it is one.
+fn editKey(event: sapp.Event) ?text_field.Key {
+    const shift = event.modifiers & sapp.modifier_shift != 0;
+    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
+    return switch (event.key_code) {
+        .LEFT => .left,
+        .RIGHT => .right,
+        .HOME => .home,
+        .END => .end,
+        .BACKSPACE => .backspace,
+        .DELETE => if (shift) null else .delete,
+        .A => if (ctrl) .select_all else null,
+        .Z => if (!ctrl) null else if (shift) .redo else .undo,
+        .Y => if (ctrl) .redo else null,
+        else => null,
+    };
+}
+
+fn editModifiers(event: sapp.Event) text_field.Modifiers {
+    return .{ .shift = event.modifiers & sapp.modifier_shift != 0, .word = event.modifiers & sapp.modifier_ctrl != 0 };
+}
+
 /// A key pressed while the search box has the keyboard: the keys of a
 /// single-line edit control, with Up, Down and Enter for the list of
 /// matches. Ctrl+V arrives as sokol's CLIPBOARD_PASTED.
 fn searchKey(event: sapp.Event) void {
     const box = &app.search;
+    if (editKey(event)) |key| return box.press(.{ .edit = key }, editModifiers(event));
     const shift = event.modifiers & sapp.modifier_shift != 0;
     const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
     const repeated = event.key_repeat;
@@ -600,20 +646,35 @@ fn searchKey(event: sapp.Event) void {
         .ENTER, .KP_ENTER => box.press(.enter, .{}),
         .UP => box.press(.up, .{}),
         .DOWN => box.press(.down, .{}),
-        .LEFT => box.press(.left, .{ .shift = shift, .word = ctrl }),
-        .RIGHT => box.press(.right, .{ .shift = shift, .word = ctrl }),
-        .HOME => box.press(.home, .{ .shift = shift }),
-        .END => box.press(.end, .{ .shift = shift }),
-        .BACKSPACE => box.press(.backspace, .{ .word = ctrl }),
-        .DELETE => if (!shift) box.press(.delete, .{ .word = ctrl }) else if (!repeated) cutFromSearch(),
+        .DELETE => if (!repeated) cutFromSearch(),
         .INSERT => if (!repeated) {
             if (shift) pasteIntoSearch() else if (ctrl) copyFromSearch();
         },
-        .A => if (ctrl) box.press(.select_all, .{}),
         .C => if (ctrl and !repeated) copyFromSearch(),
         .X => if (ctrl and !repeated) cutFromSearch(),
-        .Z => if (ctrl) box.press(if (shift) .redo else .undo, .{}),
-        .Y => if (ctrl) box.press(.redo, .{}),
+        .F11 => sapp.toggleFullscreen(),
+        else => {},
+    }
+}
+
+/// A key pressed while a number field of the menu is open for typing:
+/// the keys of a single-line edit control; Enter or Tab commits what was
+/// typed and Escape discards it.
+fn numberKey(event: sapp.Event) void {
+    const entry = &app.menu.number_entry;
+    if (editKey(event)) |key| return entry.press(key, editModifiers(event));
+    const shift = event.modifiers & sapp.modifier_shift != 0;
+    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
+    const repeated = event.key_repeat;
+    switch (event.key_code) {
+        .ESCAPE => entry.cancel(),
+        .ENTER, .KP_ENTER, .TAB => entry.commit(),
+        .DELETE => if (!repeated) cutFromNumber(),
+        .X => if (ctrl and !repeated) cutFromNumber(),
+        .INSERT => if (!repeated) {
+            if (shift) entry.paste(sapp.getClipboardString()) else if (ctrl) copy(entry.selected());
+        },
+        .C => if (ctrl and !repeated) copy(entry.selected()),
         .F11 => sapp.toggleFullscreen(),
         else => {},
     }
@@ -676,6 +737,11 @@ fn onFrame() callconv(.c) void {
     // Nor is anything under the sources dialogue.
     const under_dialogue: ui.Input = .{ .down = app.input.down };
     if (app.sources.open) menu_input = under_dialogue;
+    const controls_wanted = !app.settings.config.hide_ui or app.menu.open or app.menu.held != null or
+        app.search.isOpen() or menu_zig.nearControls(app.input.mouse, sapp.dpiScale());
+    ui.ease(&app.controls_reveal, if (controls_wanted) 1 else 0, menu_zig.animation_speed, @floatCast(dt));
+    app.menu.reveal = app.controls_reveal;
+    app.search.reveal = app.controls_reveal;
     const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.fonts);
     // An input method editor is only wanted while a name is being typed.
     ime.setEnabled(app.search.focused);
@@ -697,7 +763,14 @@ fn onFrame() callconv(.c) void {
     // opens it is acted on after this frame's `frame`, so that the dialogue
     // does not take the same click for one outside its panel and close.
     if (app.sources.frame(&app.canvas, app.input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() })) |address| openInBrowser(address);
-    sapp.setMouseCursor(if (app.sources.over_link) .POINTING_HAND else if (app.search.over_text) .IBEAM else .DEFAULT);
+    sapp.setMouseCursor(if (app.sources.over_link)
+        .POINTING_HAND
+    else if (app.search.over_text or app.menu.number_entry.cursor == .text)
+        .IBEAM
+    else if (app.menu.number_entry.cursor == .scrub)
+        .RESIZE_EW
+    else
+        .DEFAULT);
     if (app.menu.sources_requested) {
         app.menu.sources_requested = false;
         app.sources.open = true;
@@ -705,7 +778,7 @@ fn onFrame() callconv(.c) void {
     app.input.pressed = false;
     app.input.wheel = 0;
 
-    // Save changes once they pause, rather than on every step of a slider being dragged.
+    // Save changes once they pause, rather than on every step of a number being scrubbed.
     if (changed) app.unsaved_for = 0;
     if (app.unsaved_for) |waited| {
         app.unsaved_for = waited + dt;
@@ -782,16 +855,11 @@ fn update(dt: f64) void {
         app.zoom_anchor = null;
     }
 
-    // While dragging, measure how fast the globe is turning; after release,
-    // keep turning at that speed and let it die away. The measurement is
-    // smoothed over about `spin_memory` seconds, because the mouse reports
-    // movement in steps that don't line up with frames.
+    // While dragging, record how fast the globe turned this frame; the
+    // release takes its spin from those records (spin.zig) and it then dies
+    // away.
     if (app.grabbed != null) {
-        if (dt > 0 and app.settings.config.spin) {
-            const now = [2]f64{ camera_zig.wrapAngle(camera.lon - app.last_orbit[0]) / dt, (camera.lat - app.last_orbit[1]) / dt };
-            const blend = 1 - @exp(-dt / spin_memory);
-            app.spin = .{ app.spin[0] + (now[0] - app.spin[0]) * blend, app.spin[1] + (now[1] - app.spin[1]) * blend };
-        }
+        if (dt > 0) app.drag_velocity.record(.{ camera_zig.wrapAngle(camera.lon - app.last_orbit[0]) / dt, (camera.lat - app.last_orbit[1]) / dt });
     } else if (@abs(app.spin[0]) + @abs(app.spin[1]) > 1e-4) {
         camera.orbitBy(app.spin[0] * dt, app.spin[1] * dt);
         const decay = @exp(-dt * 5);
@@ -802,16 +870,10 @@ fn update(dt: f64) void {
     // What is the cursor on? Names always come from the detailed map, so
     // that small seas and countries can be found from far away too.
     app.hovered = null;
-    const filter = app.settings.filter;
-    if (filter.name_tag and app.grabbed == null and !overMenu()) {
+    if (app.settings.tooltip.enabled and app.grabbed == null and !overMenu()) {
         if (cursor()) |at| if (camera.pick(at, aspect())) |point| {
             const lon_lat = camera_zig.toLonLatDegrees(point);
-            app.hovered = picking.pick(app.meshes[1].world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]), .{
-                .countries = filter.countries,
-                .seas = filter.seas,
-                .oceans = filter.oceans,
-                .lakes = filter.lakes,
-            });
+            app.hovered = picking.pick(app.meshes[1].world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
         };
     }
 }
@@ -858,7 +920,7 @@ fn drawNameTag() void {
     const title = world.str(feature.name);
     // Second line: the country's continent or the sea's ocean.
     var subtitle: []const u8 = "";
-    if (app.settings.filter.second_line) {
+    if (app.settings.tooltip.second_line) {
         if (hit.group != wf.no_group) {
             subtitle = world.str(world.groups[hit.group].name);
         } else if (feature.kind == .lake) {

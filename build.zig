@@ -86,7 +86,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,

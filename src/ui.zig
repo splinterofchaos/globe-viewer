@@ -1,19 +1,24 @@
-//! The controls that settings are made of: switches, sliders, buttons.
+//! The controls that settings are made of: switches, number fields,
+//! dropdowns, buttons.
 //!
 //! This is an "immediate mode" toolkit. There are no control objects; each
 //! frame the menu calls one function per control, top to bottom, and that
 //! call both draws the control and reacts to the mouse:
 //!
 //!     column.toggle("Borders", &settings.borders);
-//!     column.slider("Brightness", &settings.brightness, .{ .max = 1.2 });
+//!     column.number("Brightness", &settings.brightness, .{ .max = 1.2 });
 //!
-//! The only thing remembered between frames is which control the mouse
-//! button is holding, identified by the address of the value it edits.
+//! What is remembered between frames: which control the mouse button is
+//! holding, identified by the address of the value it edits; how far open
+//! each `Subsection` is; the `Overlay`, which holds the open dropdown's
+//! list and the hover hint and is drawn after every control, over them;
+//! and the `NumberEntry`, the number field that is being typed into or
+//! scrubbed.
 
 const std = @import("std");
 const canvas_zig = @import("canvas.zig");
 const style = @import("style.zig");
-const Range = @import("settings.zig").Range;
+const text_field = @import("text_field.zig");
 const lamp_zig = @import("lamp.zig");
 const math = @import("math.zig");
 const word_wrap = @import("word_wrap.zig");
@@ -49,7 +54,8 @@ pub const Unit = enum {
     /// A height in globe radii, shown in kilometres.
     altitude,
 
-    /// How many values a slider can settle on in a span of 1.
+    /// How many values a scrubbed number field can settle on in a span of
+    /// 1: whole percents, whole degrees, tenths of a second.
     fn stepsPerUnit(unit: Unit) f64 {
         return switch (unit) {
             .percent, .altitude => 100,
@@ -57,27 +63,318 @@ pub const Unit = enum {
             .degrees, .times, .pixels, .count => 1,
         };
     }
+
+    /// What a value of 1 is shown and typed as.
+    fn shownPerValue(unit: Unit) f64 {
+        return switch (unit) {
+            .percent => 100,
+            .altitude => style.earth_radius_m / 1000.0,
+            .degrees, .times, .pixels, .seconds, .count => 1,
+        };
+    }
+
+    fn suffix(unit: Unit) []const u8 {
+        return switch (unit) {
+            .percent => "%",
+            .degrees => "\u{b0}",
+            .times => "\u{d7}",
+            .pixels => " px",
+            .seconds => " s",
+            .count => "",
+            .altitude => " km",
+        };
+    }
 };
 
-pub const SliderOptions = struct {
+pub const NumberOptions = struct {
     min: f64 = 0,
     max: f64 = 1,
     unit: Unit = .percent,
-    /// When given, the slider runs between these two limits rather than
-    /// between `min` and `max`, and shows each limit under its end of the
-    /// track with a pair of arrows that move it. `min` and `max` are then
-    /// the furthest the limits may be moved.
-    range: ?*Range = null,
 };
 
-/// The values a slider's limit steps through when its arrows are clicked,
-/// in tenths of the unit for percentages (so 10%, 20%, 50%, ...).
-const limit_steps = [_]f64{ 0, 1, 2, 5, 10, 20, 50, 100, 200, 500 };
+/// The number field that is being typed into or scrubbed, kept between
+/// frames. While `editing` is set the app sends the keyboard here.
+///
+/// A number field is a drag field, as in Unity's inspector: a horizontal
+/// drag begun anywhere on its row scrubs the value, and a click on its box
+/// that does not turn into a drag opens the box for typing. Enter, Tab or
+/// a click elsewhere commits what was typed; Escape discards it.
+pub const NumberEntry = struct {
+    /// The most that can be typed, in bytes.
+    pub const longest = 10;
+    const Field = text_field.TextField(longest);
+    /// How far the mouse moves from the press, in logical pixels, before
+    /// the press is a scrub and no longer a click.
+    const scrub_threshold = 3;
+    /// A scrub moves the value by this many steps a logical pixel, and
+    /// for large values by this share of the value, whichever is more.
+    const steps_per_pixel = 0.5;
+    const share_per_pixel = 0.01;
+
+    /// The value being typed, with the limits and unit of its field.
+    editing: ?*f64 = null,
+    options: NumberOptions = .{},
+    field: Field = .{},
+    /// What the box held as it was opened. Left at that, the value is not
+    /// written back: the box shows it rounded.
+    opened_with: f64 = 0,
+    /// Where the open box was drawn, and whether it was this frame.
+    area: Rect = .{},
+    laid_out: bool = false,
+    /// Seconds since the last keystroke, for the caret's blinking.
+    since_key: f32 = 0,
+    /// A typed value was written since the menu last looked.
+    committed: bool = false,
+
+    /// The value on whose row the button went down, where it did, and
+    /// whether that was on the box.
+    pressed: ?*f64 = null,
+    pressed_at: Point = .{ 0, 0 },
+    pressed_on_box: bool = false,
+    /// The press has become a scrub, and the value it has reached before
+    /// rounding to a step.
+    scrubbing: bool = false,
+    scrub_value: f64 = 0,
+
+    /// What the cursor is on, for the app to show its shape.
+    cursor: enum { elsewhere, scrub, text } = .elsewhere,
+
+    pub fn covers(entry: *const NumberEntry, point: Point) bool {
+        return entry.editing != null and entry.area.contains(point);
+    }
+
+    /// Called before the controls are laid out.
+    pub fn begin(entry: *NumberEntry) void {
+        entry.laid_out = false;
+        entry.cursor = .elsewhere;
+    }
+
+    /// Called after the controls are laid out.
+    pub fn end(entry: *NumberEntry, input: Input, dt: f32) void {
+        // A box scrolled or folded out of sight keeps what was typed.
+        if (entry.editing != null and !entry.laid_out) entry.commit();
+        if (!input.down) entry.pressed = null;
+        entry.since_key += dt;
+    }
+
+    fn open(entry: *NumberEntry, value: *f64, options: NumberOptions) void {
+        var buffer: [32]u8 = undefined;
+        const shown = formatNumber(&buffer, value.*, options.unit, .plain);
+        entry.editing = value;
+        entry.options = options;
+        entry.field = .{};
+        entry.field.set(shown);
+        entry.field.selectAll();
+        entry.opened_with = parseNumber(shown) orelse 0;
+        entry.since_key = 0;
+    }
+
+    /// Writes what was typed to the value, within its limits, and shuts
+    /// the box. Text that is not a number leaves the value as it was.
+    pub fn commit(entry: *NumberEntry) void {
+        const value = entry.editing orelse return;
+        entry.editing = null;
+        const typed = parseNumber(entry.field.text()) orelse return;
+        if (typed == entry.opened_with) return;
+        const unit = entry.options.unit;
+        const wanted = if (unit == .count) @round(typed) else typed / unit.shownPerValue();
+        const new = std.math.clamp(wanted, entry.options.min, entry.options.max);
+        if (new == value.*) return;
+        value.* = new;
+        entry.committed = true;
+    }
+
+    /// Shuts the box and discards what was typed.
+    pub fn cancel(entry: *NumberEntry) void {
+        entry.editing = null;
+    }
+
+    /// A character was typed.
+    pub fn insert(entry: *NumberEntry, code_point: u32) void {
+        if (!isNumeric(code_point)) return;
+        if (entry.field.typeCodepoint(@intCast(code_point))) entry.since_key = 0;
+    }
+
+    pub fn press(entry: *NumberEntry, key: text_field.Key, held: text_field.Modifiers) void {
+        _ = entry.field.press(key, held);
+        entry.since_key = 0;
+    }
+
+    /// Puts the digits, points and signs of the clipboard's text in place
+    /// of the selection.
+    pub fn paste(entry: *NumberEntry, clipboard: []const u8) void {
+        var cleaned: [longest]u8 = undefined;
+        var length: usize = 0;
+        for (clipboard) |byte| {
+            if (length == cleaned.len or byte == '\n') break;
+            if (isNumeric(byte)) {
+                cleaned[length] = byte;
+                length += 1;
+            }
+        }
+        if (length > 0 and entry.field.insert(cleaned[0..length])) entry.since_key = 0;
+    }
+
+    /// The selected text, for the clipboard.
+    pub fn selected(entry: *const NumberEntry) []const u8 {
+        return entry.field.selected();
+    }
+
+    /// Erases the selection, after the app has put it on the clipboard.
+    pub fn cut(entry: *NumberEntry) void {
+        if (entry.field.hasSelection()) _ = entry.field.erase(.backward, false);
+        entry.since_key = 0;
+    }
+
+    fn isNumeric(code_point: u32) bool {
+        return (code_point >= '0' and code_point <= '9') or code_point == '.' or code_point == '-';
+    }
+
+    /// The byte offset in the typed text nearest to `x`, in pixels from
+    /// the start of the text.
+    fn offsetAt(entry: *const NumberEntry, font: anytype, x: f32) usize {
+        const typed = entry.field.text();
+        for (0..typed.len) |offset| {
+            if (x < (font.measure(typed[0..offset]) + font.measure(typed[0 .. offset + 1])) / 2) return offset;
+        }
+        return typed.len;
+    }
+};
+
+/// One alternative of a `Column.dropdown`. The hint is shown when the
+/// cursor rests on the option.
+pub const Option = struct {
+    label: []const u8,
+    hint: []const u8 = "",
+};
+
+/// A collapsible group of controls in a column, under a title of its own.
+pub const Subsection = struct {
+    open: bool = false,
+    /// Eased toward 1 while open and 0 while shut: the share of `height`
+    /// that is shown.
+    openness: f32 = 0,
+    /// The height of the contents, in framebuffer pixels, measured the last
+    /// frame they were laid out.
+    height: f32 = 0,
+};
+
+/// What is drawn over a column's controls, after all of them and outside
+/// their clip rectangle: the list of the open dropdown, and the hint for
+/// what the cursor rests on.
+pub const Overlay = struct {
+    /// The dropdown whose list is open, by the address of its value.
+    open: ?usize = null,
+    /// Set by the open dropdown each frame it is laid out; a dropdown that
+    /// is no longer laid out (its section was shut) is closed.
+    laid_out: bool = false,
+    anchor: Rect = .{},
+    options: []const Option = &.{},
+    chosen: usize = 0,
+    /// Where the list was drawn last frame. Controls under it do not react.
+    list_area: Rect = .{},
+    /// The option clicked last frame, for its dropdown to take this frame.
+    picked: ?usize = null,
+
+    /// The hint offered this frame, what offered it, and for how long the
+    /// same thing has offered one.
+    hint: []const u8 = "",
+    hint_from: usize = 0,
+    hint_shown_for: usize = 0,
+    hint_seconds: f32 = 0,
+
+    /// Seconds the cursor has to rest on something before its hint shows.
+    const hint_delay = 0.35;
+    const option_height = 32;
+
+    pub fn covers(overlay: *const Overlay, point: Point) bool {
+        return overlay.open != null and overlay.list_area.contains(point);
+    }
+
+    /// To be called before the frame's controls are laid out.
+    pub fn begin(overlay: *Overlay) void {
+        overlay.laid_out = false;
+        overlay.hint = "";
+    }
+
+    fn offerHint(overlay: *Overlay, from: usize, hint: []const u8) void {
+        if (hint.len == 0) return;
+        overlay.hint = hint;
+        overlay.hint_from = from;
+    }
+
+    /// To be called after the frame's controls, with no clip rectangle set.
+    pub fn frame(overlay: *Overlay, canvas: *Canvas, input: Input, s: f32, window: Point, dt: f32) void {
+        if (!overlay.laid_out) {
+            overlay.open = null;
+            overlay.picked = null;
+        }
+        overlay.list_area = .{};
+        if (overlay.open != null) {
+            const options = overlay.options;
+            const anchor = overlay.anchor;
+            const height = @as(f32, @floatFromInt(options.len)) * option_height * s + 8 * s;
+            // Under its dropdown, or over it where there is no room under.
+            const below = anchor.bottom() + 4 * s;
+            const list: Rect = .{
+                .x = anchor.x,
+                .y = if (below + height <= window[1] - 4 * s) below else anchor.y - 4 * s - height,
+                .w = anchor.w,
+                .h = height,
+            };
+            overlay.list_area = list;
+            canvas.roundedRect(.{ .x = list.x - s, .y = list.y - s, .w = list.w + 2 * s, .h = list.h + 2 * s }, 7 * s, style.menu_line);
+            canvas.roundedRect(list, 6 * s, style.menu_list);
+            for (options, 0..) |option, i| {
+                const row: Rect = .{ .x = list.x, .y = list.y + 4 * s + @as(f32, @floatFromInt(i)) * option_height * s, .w = list.w, .h = option_height * s };
+                const hovered = input.mouse != null and row.contains(input.mouse.?);
+                if (hovered) {
+                    canvas.roundedRect(.{ .x = row.x + 4 * s, .y = row.y, .w = row.w - 8 * s, .h = row.h }, 4 * s, style.menu_button_hover);
+                    overlay.offerHint(@intFromPtr(option.label.ptr), option.hint);
+                    if (input.pressed) overlay.picked = i;
+                }
+                const is_chosen = i == overlay.chosen;
+                if (is_chosen) canvas.disc(.{ row.x + 16 * s, row.y + row.h / 2 }, 3 * s, style.menu_accent);
+                canvas.textInRow(.{ .x = row.x + 30 * s, .y = row.y, .w = row.w - 30 * s, .h = row.h }, option.label, if (hovered or is_chosen) style.menu_text_bright else style.menu_text);
+            }
+            // A click anywhere else shuts the list (and does whatever else it does).
+            if (input.pressed and overlay.picked == null) {
+                const mouse = input.mouse orelse Point{ -1, -1 };
+                if (!list.contains(mouse) and !anchor.contains(mouse)) overlay.open = null;
+            }
+        }
+
+        if (overlay.hint.len == 0) {
+            overlay.hint_shown_for = 0;
+            return;
+        }
+        if (overlay.hint_shown_for != overlay.hint_from) {
+            overlay.hint_shown_for = overlay.hint_from;
+            overlay.hint_seconds = 0;
+        }
+        overlay.hint_seconds += dt;
+        const mouse = input.mouse orelse return;
+        if (overlay.hint_seconds < hint_delay) return;
+        const padding = 8 * s;
+        const width = canvas.font.measure(overlay.hint) + padding * 2;
+        const height = canvas.font.line_height + padding;
+        const box: Rect = .{
+            .x = @round(@min(mouse[0] + 14 * s, window[0] - width - 4 * s)),
+            .y = @round(@min(mouse[1] + 20 * s, window[1] - height - 4 * s)),
+            .w = width,
+            .h = height,
+        };
+        canvas.roundedRect(box, 5 * s, style.label_background);
+        canvas.textInRow(.{ .x = box.x + padding, .y = box.y, .w = box.w, .h = box.h }, overlay.hint, style.label_text);
+    }
+};
 
 /// Lays controls out one under the other.
 pub const Column = struct {
     canvas: *Canvas,
     input: Input,
+    /// Seconds since the last frame, for what is animated.
+    dt: f32,
     /// Framebuffer pixels per logical pixel; every size below is multiplied by it.
     scale: f32,
     x: f32,
@@ -91,16 +388,101 @@ pub const Column = struct {
     /// Kept between frames for the control being dragged: where the mouse
     /// was last frame.
     dragged_from: *Point,
+    overlay: *Overlay,
+    number_entry: *NumberEntry,
     /// Set when a control changed its value this frame.
     changed: bool = false,
+    /// While a subsection's contents are laid out: where they began, and
+    /// `visible` as it was outside the subsection.
+    subsection_top: f32 = 0,
+    outside_subsection: Rect = .{},
 
     const row_height = 40;
-    const slider_height = 58;
-    const limits_height = 20;
+    const number_box_width = 92;
+    const number_box_height = 28;
+    const label_line_height = 20;
     const button_height = 38;
     const option_height = 30;
     const lamp_area_height = 180;
     const line_height = 24;
+    const subsection_height = 38;
+    /// Higher is snappier; see `ease`.
+    const subsection_speed = 16;
+
+    /// The title of a collapsible group of controls; a click on it opens or
+    /// shuts the group. When this returns true, lay the group's controls
+    /// out and then call `endSubsection`. Subsections do not nest.
+    pub fn beginSubsection(c: *Column, title: []const u8, state: *Subsection) bool {
+        const s = c.scale;
+        const row = c.take(subsection_height);
+        const hovered = c.hovers(row);
+        if (hovered and c.input.pressed) state.open = !state.open;
+        ease(&state.openness, if (state.open) 1 else 0, subsection_speed, c.dt);
+
+        c.canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
+        drawArrow(c.canvas, .{ row.x + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
+        c.canvas.textInRow(.{ .x = row.x + 22 * s, .y = row.y, .w = row.w - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
+        if (state.openness == 0) return false;
+
+        // The contents are laid out whole and clipped to the share of
+        // their height that is open so far.
+        c.subsection_top = c.y;
+        c.outside_subsection = c.visible;
+        const shown: Rect = .{ .x = c.visible.x, .y = c.y, .w = c.visible.w, .h = state.openness * state.height };
+        c.visible = shown.intersect(c.visible);
+        c.canvas.setClip(c.visible);
+        return true;
+    }
+
+    pub fn endSubsection(c: *Column, state: *Subsection) void {
+        _ = c.take(8);
+        state.height = c.y - c.subsection_top;
+        c.y = c.subsection_top + state.openness * state.height;
+        c.visible = c.outside_subsection;
+        c.canvas.setClip(c.visible);
+    }
+
+    /// One of a few alternatives, shown on a single row: the label, and a
+    /// box with the chosen option that opens a list of them all. The list
+    /// is drawn by the `Overlay`, so `options` has to outlive the frame.
+    pub fn dropdown(c: *Column, label: []const u8, options: []const Option, chosen: *usize) void {
+        const s = c.scale;
+        const row = c.take(row_height);
+        const id = @intFromPtr(chosen);
+        const overlay = c.overlay;
+        const box: Rect = .{ .x = row.x + row.w * 0.48, .y = row.y + 5 * s, .w = row.w * 0.52, .h = row.h - 10 * s };
+        const hovered = c.hovers(row);
+
+        if (overlay.open == id) {
+            if (overlay.picked) |picked| {
+                if (picked < options.len and picked != chosen.*) {
+                    chosen.* = picked;
+                    c.changed = true;
+                }
+                overlay.open = null;
+                overlay.picked = null;
+            } else if (hovered and c.input.pressed) {
+                overlay.open = null;
+            }
+        } else if (hovered and c.input.pressed) {
+            overlay.open = id;
+            overlay.picked = null;
+        }
+        const is_open = overlay.open == id;
+        if (is_open) {
+            overlay.laid_out = c.visible.contains(.{ box.x + box.w / 2, box.y + box.h / 2 });
+            overlay.anchor = box;
+            overlay.options = options;
+            overlay.chosen = chosen.*;
+        }
+
+        const current: Option = if (chosen.* < options.len) options[chosen.*] else .{ .label = "" };
+        if (hovered and !is_open) overlay.offerHint(id, current.hint);
+        c.canvas.textInRow(row, label, if (hovered) style.menu_text_bright else style.menu_text);
+        c.canvas.roundedRect(box, 6 * s, if (hovered or is_open) style.menu_button_hover else style.menu_button);
+        c.canvas.textInRow(.{ .x = box.x + 12 * s, .y = box.y, .w = box.w - 34 * s, .h = box.h }, current.label, style.menu_text_bright);
+        drawArrow(c.canvas, .{ box.right() - 16 * s, box.y + box.h / 2 }, 4.5 * s, std.math.pi / 2.0, style.menu_text_dim);
+    }
 
     /// An on/off switch. Clicking anywhere on its row flips it.
     pub fn toggle(c: *Column, label: []const u8, value: *bool) void {
@@ -119,96 +501,123 @@ pub const Column = struct {
         c.canvas.disc(.{ knob_x, track.y + track.h / 2 }, track.h / 2 - 3 * s, style.menu_knob);
     }
 
-    /// A slider for a number between `options.min` and `options.max`, shown
-    /// as a percentage (1 is 100%), as degrees, or as "so many times".
-    pub fn slider(c: *Column, label: []const u8, value: *f64, options: SliderOptions) void {
-        const row = c.take(slider_height);
+    /// A field for a number between `options.min` and `options.max`, shown
+    /// and typed in its unit (1 is 100%). See `NumberEntry` for how it is
+    /// scrubbed and typed into. The label wraps beside the box.
+    pub fn number(c: *Column, label: []const u8, value: *f64, options: NumberOptions) void {
         const s = c.scale;
-        var min = options.min;
-        var max = options.max;
-        if (options.range) |range| {
-            // Each limit may move as far as its outer bound one way and up
-            // to one step short of the other limit the other way.
-            const limits = c.take(limits_height);
-            const min_top = stepLimit(range.max, .down, options.unit) orelse range.min;
-            const max_bottom = stepLimit(range.min, .up, options.unit) orelse range.max;
-            const moved_min = c.limitArrows(limits, .left, &range.min, options.min, min_top, options.unit);
-            const moved_max = c.limitArrows(limits, .right, &range.max, max_bottom, options.max, options.unit);
-            if (moved_min or moved_max) {
-                value.* = std.math.clamp(value.*, range.min, range.max);
-                c.changed = true;
-            }
-            min = range.min;
-            max = range.max;
-        }
+        const font = c.canvas.font;
+        const entry = c.number_entry;
         const id = @intFromPtr(value);
-        const knob_radius = 8 * s;
-        const track: Rect = .{ .x = row.x + knob_radius, .y = row.bottom() - 18 * s, .w = row.w - knob_radius * 2, .h = 4 * s };
-        // Easier to hit than the thin track itself.
-        const grab_area: Rect = .{ .x = row.x, .y = track.y - 12 * s, .w = row.w, .h = 28 * s };
 
-        if (c.hovers(grab_area) and c.input.pressed) c.held.* = id;
-        const holding = c.held.* == id;
-        if (holding) {
-            if (c.input.mouse) |mouse| {
-                const along: f64 = std.math.clamp((mouse[0] - track.x) / track.w, 0, 1);
-                // Settle on whole percents, whole degrees, tenths of a second.
-                const steps_per_unit = options.unit.stepsPerUnit();
-                const new = @round((min + along * (max - min)) * steps_per_unit) / steps_per_unit;
-                if (new != value.*) {
-                    value.* = new;
-                    c.changed = true;
+        const label_width = c.width - (number_box_width + 12) * s;
+        var lines: f32 = 0;
+        var counted = word_wrap.rows(label, label_width, font);
+        while (counted.next()) |_| lines += 1;
+        const row = c.take(@max(row_height, lines * label_line_height + 16));
+        const box: Rect = .{
+            .x = row.right() - number_box_width * s,
+            .y = row.y + (row.h - number_box_height * s) / 2,
+            .w = number_box_width * s,
+            .h = number_box_height * s,
+        };
+        const text_right = box.right() - 10 * s;
+        const suffix = options.unit.suffix();
+        const suffix_width = font.measure(suffix);
+        const hovered = c.hovers(row);
+        const over_box = hovered and box.contains(c.input.mouse.?);
+        const editing = entry.editing == value;
+
+        if (editing) {
+            // The mouse on the typed text: a press puts the caret there
+            // (or, with Shift, extends the selection), a drag selects.
+            const text_left = text_right - suffix_width - font.measure(entry.field.text());
+            if (over_box) entry.cursor = .text;
+            if (over_box and c.input.pressed) {
+                c.held.* = id;
+                entry.field.moveTo(entry.offsetAt(font, c.input.mouse.?[0] - text_left), c.input.shift);
+                entry.since_key = 0;
+            } else if (c.held.* == id and c.input.down) {
+                if (c.input.mouse) |mouse| entry.field.moveTo(entry.offsetAt(font, mouse[0] - text_left), true);
+                entry.since_key = 0;
+            }
+        } else {
+            if (hovered and c.input.pressed) {
+                c.held.* = id;
+                entry.pressed = value;
+                entry.pressed_at = c.input.mouse.?;
+                entry.pressed_on_box = over_box;
+                entry.scrubbing = false;
+                entry.scrub_value = value.*;
+            }
+            if (entry.pressed == value) {
+                if (c.input.down) {
+                    if (c.input.mouse) |mouse| c.scrub(mouse, value, options);
+                } else if (!entry.scrubbing and entry.pressed_on_box) {
+                    entry.open(value, options);
                 }
             }
+            if (hovered or entry.pressed == value) entry.cursor = .scrub;
         }
 
-        var number: [16]u8 = undefined;
-        const shown = formatValue(&number, value.*, options.unit);
-        const label_row: Rect = .{ .x = row.x, .y = row.y + 4 * s, .w = row.w, .h = 26 * s };
-        c.canvas.textInRow(label_row, label, style.menu_text);
-        c.canvas.textRightInRow(label_row, shown, style.menu_text_dim);
+        const lively = hovered or entry.pressed == value;
+        var y = row.y + (row.h - lines * label_line_height * s) / 2;
+        var rows = word_wrap.rows(label, label_width, font);
+        while (rows.next()) |line| {
+            c.canvas.textInRow(.{ .x = row.x, .y = y, .w = label_width, .h = label_line_height * s }, line, if (lively) style.menu_text_bright else style.menu_text);
+            y += label_line_height * s;
+        }
 
-        const along: f32 = @floatCast(std.math.clamp((value.* - min) / (max - min), 0, 1));
-        const knob_x = track.x + along * track.w;
-        c.canvas.roundedRect(track, track.h / 2, style.menu_track);
-        c.canvas.roundedRect(.{ .x = track.x, .y = track.y, .w = knob_x - track.x, .h = track.h }, track.h / 2, style.menu_accent);
-        const lively = holding or c.hovers(grab_area);
-        c.canvas.disc(.{ knob_x, track.y + track.h / 2 }, if (lively) knob_radius else knob_radius - 1.5 * s, if (lively) style.menu_knob else style.menu_accent);
+        const now_editing = entry.editing == value;
+        if (now_editing) {
+            entry.laid_out = true;
+            entry.area = box;
+            const ring = 1.5 * s;
+            c.canvas.roundedRect(.{ .x = box.x - ring, .y = box.y - ring, .w = box.w + ring * 2, .h = box.h + ring * 2 }, 6 * s + ring, style.menu_accent);
+        }
+        c.canvas.roundedRect(box, 6 * s, if (now_editing) style.menu_list else if (lively) style.menu_button_hover else style.menu_button);
+        const line_top = box.y + (box.h - font.line_height) / 2;
+        c.canvas.text(text_right - suffix_width, line_top, suffix, style.menu_text_dim);
+        if (now_editing) {
+            const field = &entry.field;
+            const typed = field.text();
+            const text_left = text_right - suffix_width - font.measure(typed);
+            if (field.hasSelection()) {
+                const range = field.selection();
+                const from = text_left + font.measure(typed[0..range.start]);
+                const to = text_left + font.measure(typed[0..range.end]);
+                c.canvas.rect(.{ .x = from, .y = line_top, .w = to - from, .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
+            } else if (@mod(entry.since_key, 1.0) < 0.55) {
+                const caret_x = text_left + font.measure(typed[0..field.caret]);
+                c.canvas.rect(.{ .x = @round(caret_x), .y = line_top + 1 * s, .w = @max(1, @round(1.5 * s)), .h = font.line_height - 2 * s }, style.menu_text_bright);
+            }
+            c.canvas.text(text_left, line_top, typed, style.menu_text_bright);
+        } else {
+            var buffer: [32]u8 = undefined;
+            const shown = formatNumber(&buffer, value.*, options.unit, .grouped);
+            c.canvas.text(text_right - suffix_width - font.measure(shown), line_top, shown, style.menu_text_bright);
+        }
     }
 
-    /// One end of an adjustable slider: the limit's value with an arrow
-    /// either side of it. Clicking an arrow moves the limit one step down
-    /// or up, staying within `lowest`..`highest`. Returns whether it moved.
-    fn limitArrows(c: *Column, row: Rect, side: enum { left, right }, limit: *f64, lowest: f64, highest: f64, unit: Unit) bool {
-        const s = c.scale;
-        var number: [16]u8 = undefined;
-        const shown = formatValue(&number, limit.*, unit);
-        const text_width = c.canvas.font.measure(shown);
-        const arrow_width = 20 * s;
-        const width = text_width + arrow_width * 2;
-        const x = if (side == .left) row.x else row.right() - width;
-        // The limits sit just under the track, tucked up toward it.
-        const y = row.y - 6 * s;
-
-        var moved = false;
-        for ([_]Direction{ .down, .up }) |direction| {
-            const area: Rect = .{ .x = if (direction == .down) x else x + arrow_width + text_width, .y = y, .w = arrow_width, .h = row.h };
-            const next = stepLimit(limit.*, direction, unit);
-            const possible = next != null and next.? >= lowest and next.? <= highest;
-            const hovered = possible and c.hovers(area);
-            if (hovered and c.input.pressed) {
-                limit.* = next.?;
-                moved = true;
-            }
-            // A small triangle pointing left (lower) or right (higher).
-            const tip: f32 = if (direction == .down) -1 else 1;
-            const cx = area.x + area.w / 2;
-            const cy = area.y + area.h / 2;
-            const color = if (hovered) style.menu_text_bright else if (possible) style.menu_text_dim else style.menu_track;
-            c.canvas.triangle(.{ cx + tip * 4 * s, cy }, .{ cx - tip * 3 * s, cy - 5 * s }, .{ cx - tip * 3 * s, cy + 5 * s }, color);
+    /// The mouse is at `mouse` with the button held since a press on the
+    /// row of `value`: past the threshold, its travel scrubs the value.
+    fn scrub(c: *Column, mouse: Point, value: *f64, options: NumberOptions) void {
+        const entry = c.number_entry;
+        if (!entry.scrubbing) {
+            if (@abs(mouse[0] - entry.pressed_at[0]) <= NumberEntry.scrub_threshold * c.scale) return;
+            entry.scrubbing = true;
+            c.dragged_from.* = mouse;
         }
-        c.canvas.textInRow(.{ .x = x + arrow_width, .y = y, .w = text_width, .h = row.h }, shown, style.menu_text_dim);
-        return moved;
+        const travel: f64 = (mouse[0] - c.dragged_from.*[0]) / c.scale;
+        c.dragged_from.* = mouse;
+        const steps_per_unit = options.unit.stepsPerUnit();
+        const per_pixel = @max(NumberEntry.steps_per_pixel / steps_per_unit, @abs(entry.scrub_value) * NumberEntry.share_per_pixel);
+        entry.scrub_value = std.math.clamp(entry.scrub_value + travel * per_pixel, options.min, options.max);
+        const new = std.math.clamp(@round(entry.scrub_value * steps_per_unit) / steps_per_unit, options.min, options.max);
+        if (new != value.*) {
+            value.* = new;
+            c.changed = true;
+        }
     }
 
     /// The lamp that lights the terrain (see lamp.zig): a ball with the lamp
@@ -263,9 +672,9 @@ pub const Column = struct {
             }
         }
 
-        var number: [32]u8 = undefined;
+        var buffer: [32]u8 = undefined;
         c.canvas.textInRow(label_row, label, style.menu_text);
-        c.canvas.textRightInRow(label_row, formatKilometres(&number, height.* * style.earth_radius_m / 1000), style.menu_text_dim);
+        c.canvas.textRightInRow(label_row, formatKilometres(&buffer, height.* * style.earth_radius_m / 1000, .grouped, " km"), style.menu_text_dim);
 
         const d = lamp_zig.normalized(direction.*);
         const along_line: f32 = @floatCast(lamp_zig.alongLineForHeight(height.*));
@@ -421,25 +830,33 @@ pub const Column = struct {
 
     fn hovers(c: *const Column, area: Rect) bool {
         const mouse = c.input.mouse orelse return false;
-        // While something is held (a slider being dragged), nothing else reacts.
-        return c.held.* == null and area.contains(mouse) and c.visible.contains(mouse);
+        // While something is held (a number being scrubbed), nothing else
+        // reacts; nor does anything under the open dropdown's list.
+        return c.held.* == null and area.contains(mouse) and c.visible.contains(mouse) and !c.overlay.covers(mouse);
     }
 };
 
-fn formatValue(buffer: []u8, value: f64, unit: Unit) []const u8 {
-    return switch (unit) {
-        .percent => std.fmt.bufPrint(buffer, "{d:.0}%", .{value * 100}),
-        .degrees => std.fmt.bufPrint(buffer, "{d:.0}\u{b0}", .{value}),
-        .times => std.fmt.bufPrint(buffer, "{d:.0}\u{d7}", .{value}),
-        .pixels => std.fmt.bufPrint(buffer, "{d:.0} px", .{value}),
-        .seconds => std.fmt.bufPrint(buffer, "{d:.1} s", .{value}),
-        .count => std.fmt.bufPrint(buffer, "{d:.0}", .{value}),
-        .altitude => formatKilometres(buffer, value * style.earth_radius_m / 1000),
-    } catch "";
+const Grouping = enum { plain, grouped };
+
+/// `value` as a number field shows it, without its unit: in the unit's own
+/// scale, to two decimal places at most, and for an altitude to two
+/// significant figures of kilometres. `.grouped` sets thousands apart;
+/// `.plain` is what `parseNumber` reads back.
+fn formatNumber(buffer: []u8, value: f64, unit: Unit, grouping: Grouping) []const u8 {
+    if (unit == .altitude) return formatKilometres(buffer, value * unit.shownPerValue(), grouping, "");
+    const decimals = std.fmt.bufPrint(buffer, "{d:.2}", .{value * unit.shownPerValue()}) catch return "";
+    const trimmed = std.mem.trimEnd(u8, std.mem.trimEnd(u8, decimals, "0"), ".");
+    return if (std.mem.eql(u8, trimmed, "-0")) "0" else trimmed;
+}
+
+/// The number typed into a number field, if it is one.
+fn parseNumber(typed: []const u8) ?f64 {
+    const number = std.fmt.parseFloat(f64, typed) catch return null;
+    return if (std.math.isFinite(number)) number else null;
 }
 
 /// A distance to two figures, with its thousands set apart: "64,000 km".
-fn formatKilometres(buffer: []u8, kilometres: f64) []const u8 {
+fn formatKilometres(buffer: []u8, kilometres: f64, grouping: Grouping, suffix: []const u8) []const u8 {
     var unit: f64 = 1;
     while (kilometres / unit >= 100) unit *= 10;
     const rounded: u64 = @intFromFloat(@round(kilometres / unit) * unit);
@@ -447,37 +864,28 @@ fn formatKilometres(buffer: []u8, kilometres: f64) []const u8 {
     const digits = std.fmt.bufPrint(&digits_buffer, "{d}", .{rounded}) catch return "";
     var length: usize = 0;
     for (digits, 0..) |digit, i| {
-        if (i > 0 and (digits.len - i) % 3 == 0) {
+        if (grouping == .grouped and i > 0 and (digits.len - i) % 3 == 0) {
             buffer[length] = ',';
             length += 1;
         }
         buffer[length] = digit;
         length += 1;
     }
-    const suffix = " km";
     @memcpy(buffer[length..][0..suffix.len], suffix);
     return buffer[0 .. length + suffix.len];
 }
 
-const Direction = enum { down, up };
-
-/// The next of `limit_steps` below or above `value`, if there is one.
-fn stepLimit(value: f64, direction: Direction, unit: Unit) ?f64 {
-    const step_size: f64 = if (unit == .percent) 0.1 else 1;
-    const tolerance = step_size * 1e-6;
-    switch (direction) {
-        .up => for (limit_steps) |step| {
-            if (step * step_size > value + tolerance) return step * step_size;
-        },
-        .down => {
-            var i = limit_steps.len;
-            while (i > 0) : (i -= 1) {
-                const step = limit_steps[i - 1] * step_size;
-                if (step < value - tolerance) return step;
-            }
-        },
+/// A small arrowhead pointing right, turned clockwise by `rotation`.
+pub fn drawArrow(canvas: *Canvas, center: Point, size: f32, rotation: f32, color: canvas_zig.Color) void {
+    const shape = [3]Point{ .{ -0.6, -1 }, .{ 0.8, 0 }, .{ -0.6, 1 } };
+    var corners: [3]Point = undefined;
+    for (shape, &corners) |from, *to| {
+        to.* = .{
+            center[0] + (from[0] * @cos(rotation) - from[1] * @sin(rotation)) * size,
+            center[1] + (from[0] * @sin(rotation) + from[1] * @cos(rotation)) * size,
+        };
     }
-    return null;
+    canvas.triangle(corners[0], corners[1], corners[2], color);
 }
 
 /// Width of a scrollbar, in logical pixels.
@@ -547,4 +955,63 @@ pub const Scroll = struct {
 pub fn ease(value: *f32, target: f32, speed: f32, dt: f32) void {
     value.* += (target - value.*) * (1 - @exp(-dt * speed));
     if (@abs(target - value.*) < 0.001) value.* = target;
+}
+
+test "numbers are shown in their unit and read back" {
+    var buffer: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("85", formatNumber(&buffer, 0.85, .percent, .plain));
+    try std.testing.expectEqualStrings("85.5", formatNumber(&buffer, 0.855, .percent, .plain));
+    try std.testing.expectEqualStrings("2.5", formatNumber(&buffer, 2.5, .seconds, .plain));
+    try std.testing.expectEqualStrings("0", formatNumber(&buffer, -0.0001, .degrees, .plain));
+    try std.testing.expectEqualStrings("64,000", formatNumber(&buffer, 64_000_000 / style.earth_radius_m, .altitude, .grouped));
+    try std.testing.expectEqualStrings("64000", formatNumber(&buffer, 64_000_000 / style.earth_radius_m, .altitude, .plain));
+    try std.testing.expectEqual(@as(?f64, 85.5), parseNumber("85.5"));
+    try std.testing.expectEqual(@as(?f64, -3), parseNumber("-3"));
+    try std.testing.expectEqual(@as(?f64, null), parseNumber("-"));
+    try std.testing.expectEqual(@as(?f64, null), parseNumber("1.2.3"));
+    try std.testing.expectEqual(@as(?f64, null), parseNumber(""));
+}
+
+test "a typed number is written in the value's own scale, within its limits" {
+    var value: f64 = 0.85;
+    var entry: NumberEntry = .{};
+
+    // Opened and shut untouched, the value keeps the precision the box does not show.
+    value = 0.8549;
+    entry.open(&value, .{ .max = 1.2 });
+    try std.testing.expectEqualStrings("85.49", entry.field.text());
+    value = 0.854912;
+    entry.open(&value, .{ .max = 1.2 });
+    entry.commit();
+    try std.testing.expectEqual(@as(f64, 0.854912), value);
+    try std.testing.expect(!entry.committed);
+
+    // The box opens with its text selected, so typing replaces it.
+    entry.open(&value, .{ .max = 1.2 });
+    for ("40") |digit| entry.insert(digit);
+    entry.insert('x');
+    entry.commit();
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), value, 1e-12);
+    try std.testing.expect(entry.committed and entry.editing == null);
+
+    entry.open(&value, .{ .max = 1.2 });
+    for ("500") |digit| entry.insert(digit);
+    entry.commit();
+    try std.testing.expectEqual(@as(f64, 1.2), value);
+
+    // Not a number, and Escape: the value stays.
+    entry.open(&value, .{ .max = 1.2 });
+    entry.insert('-');
+    entry.commit();
+    try std.testing.expectEqual(@as(f64, 1.2), value);
+    entry.open(&value, .{ .max = 1.2 });
+    entry.insert('7');
+    entry.cancel();
+    try std.testing.expectEqual(@as(f64, 1.2), value);
+
+    var count: f64 = 5;
+    entry.open(&count, .{ .min = 3, .max = 15, .unit = .count });
+    for ("7.6") |digit| entry.insert(digit);
+    entry.commit();
+    try std.testing.expectEqual(@as(f64, 8), count);
 }

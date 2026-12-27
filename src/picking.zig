@@ -13,33 +13,17 @@ pub const Hit = struct {
     group: u32,
 };
 
-/// Which kinds of thing `pick` may answer with.
-pub const Wanted = struct {
-    countries: bool = true,
-    /// Seas, gulfs, bays, straits: every named piece of salt water but the oceans.
-    seas: bool = true,
-    oceans: bool = true,
-    lakes: bool = true,
-};
-
 /// `lon` and `lat` are in degrees.
-pub fn pick(world: wf.World, lon: f32, lat: f32, wanted: Wanted) ?Hit {
-    // Lakes sit on top of countries, which sit on top of seas. Land that
-    // isn't wanted still hides the sea under it.
-    if (pickKind(world, .lake, lon, lat, wanted)) |hit| return if (wanted.lakes) hit else null;
-    if (pickKind(world, .country, lon, lat, wanted)) |hit| return if (wanted.countries) hit else null;
-    return pickKind(world, .sea, lon, lat, wanted);
+pub fn pick(world: wf.World, lon: f32, lat: f32) ?Hit {
+    // Lakes sit on top of countries, which sit on top of seas.
+    return pickKind(world, .lake, lon, lat) orelse pickKind(world, .country, lon, lat) orelse pickKind(world, .sea, lon, lat);
 }
 
-fn pickKind(world: wf.World, kind: wf.FeatureKind, lon: f32, lat: f32, wanted: Wanted) ?Hit {
+fn pickKind(world: wf.World, kind: wf.FeatureKind, lon: f32, lat: f32) ?Hit {
     var best: ?Hit = null;
     var best_area: f32 = std.math.inf(f32);
     for (world.features, 0..) |feature, index| {
         if (feature.kind != kind or !boxContains(feature.bbox, lon, lat)) continue;
-        if (kind == .sea) {
-            const is_wanted = if (isOcean(world, feature)) wanted.oceans else wanted.seas;
-            if (!is_wanted) continue;
-        }
         var group = groupAt(world, feature, lon, lat) orelse continue;
         if (lon > feature.split_lon) group = feature.split_group; // false when split_lon is NaN
 

@@ -205,15 +205,6 @@ Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams.
 - Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.
   <https://doi.org/10.1145/800059.801126>
 
-### Sea floor
-
-When the sea floor is not drawn as a mesh, it is found per pixel by relief
-mapping.
-
-- Policarpo, F., Oliveira, M.M., and Comba, J.L.D. (2005). *Real-time
-  relief mapping on arbitrary polygonal surfaces*. Symposium on Interactive
-  3D Graphics and Games. <https://doi.org/10.1145/1053427.1053453>
-
 ### Picking
 
 The place under the cursor is found by a point-in-polygon test with the

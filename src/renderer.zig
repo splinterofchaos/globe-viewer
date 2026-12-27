@@ -2,9 +2,9 @@
 //!
 //! A frame is drawn in this order:
 //!   1. country fills, then lake fills
-//!   2. the sea: its sunken floor (when that is a mesh), then the sphere
-//!      program for whatever of the screen is left: the sea's surface (or
-//!      the floor found per pixel), an optional base map image, and the sky
+//!   2. the sea: its sunken floor, a mesh, or its level surface when the
+//!      floor is switched off; and the sky. An optional base map image is
+//!      painted on either
 //!   3. borders and coastlines
 //!   4. country names
 //!   5. the canvas: name tag and settings menu
@@ -352,8 +352,9 @@ pub const Renderer = struct {
         const radii_per_unit = 65535.0 / style.earth_radius_m;
         const raise_scale = @min(narrow(render.land_height), most) * radii_per_unit;
         const sink_scale = if (render.sea_floor) @min(narrow(render.sea_depth), most) * radii_per_unit else 0;
-        // The sunken floor is either a mesh or found per pixel.
-        const sea_mesh = render.sea_mesh and sink_scale > 0;
+        // A sunken floor is a mesh (the seabed program); a level sea is
+        // left to the sphere program.
+        const sea_mesh = sink_scale > 0;
         // The mesh's vertices read the level of the heights whose pixels
         // are as far apart as they are.
         const sea_mesh_level = @log2(@max(style.sea_mesh_cell_deg / 360 * heights_size[0], 1));
@@ -417,7 +418,7 @@ pub const Renderer = struct {
                 .ocean_color = style.ocean,
                 .sky_color = style.sky,
                 .graticule_color = graticule,
-                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, if (sea_mesh) 1 else 0, 0 },
+                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, 0, 0 },
                 .look = look,
                 .light = light,
                 // The sea floor is part of the one surface that is lit: it

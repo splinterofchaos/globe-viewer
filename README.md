@@ -4,7 +4,9 @@ A political-map globe you turn with the mouse, in the style of a classroom
 wall map: every country a different colour, blue seas, and mountains shaded
 from a height map.
 
-- **Drag** to turn the globe; let go while moving and it keeps spinning a little.
+- **Drag** to turn the globe; let go while moving and it keeps spinning a
+  little, at the speed of the three frames before the last one of the drag
+  (the hand usually stops as it lets go, so the last frame reads slow).
 - **Scroll** to zoom toward the cursor.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
@@ -53,27 +55,35 @@ as utf8proc finds it.
 
 ## Settings
 
-The gear drops down five sections; click one to open it.
+The gear drops down four sections; click one to open it.
 
-- **Render**: brightness, colour strength, borders, how far mountains stand
-  up, whether the sea shows its floor (and how far that sinks) or is plain
-  water, terrain lighting (one switch; with it, how intense the lighting
-  is, and a ball with a lamp on it for placing the light), grid lines, glow.
-- **Names**: the country names written on the map: in English or as
-  endonyms (each country's name in its own language), their font, opacity,
-  halo and smallest size, and how each is fitted to its country (see
-  "Country names" below).
-- **Filter**: which kinds of thing the cursor names.
+- **Display**: how the globe is drawn, in five subsections that open and
+  shut on their own.
+  - **Names**: whether countries have their names on them, and the display
+    name: English, or endonyms (each country's name in its own language).
+  - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
+    names, how each is fitted to its country (see "Country names" below),
+    and their font.
+  - **Terrain**: how far mountains stand up, and whether the sea shows its
+    floor (and how far that sinks) or is plain water.
+  - **Political Map**: country colours, borders and coastlines, and the map
+    picture if one was dropped on the window.
+  - **Graphics**: brightness, colour strength, terrain lighting (one
+    switch; with it, how intense the lighting is, and a ball with a lamp on
+    it for placing the light), line width, grid lines, glow.
+- **Tooltip**: the name tag at the cursor: on or off, and its second line.
 - **Search**: how the camera flies to a place that was searched for (how
   long it takes, how high it climbs on the way, what becomes of the zoom),
   and which kinds of place are found (see "Searching for a place" below).
-- **Config**: zoom speed, spinning, starting where you left off, a
+- **Config**: zoom speed, hiding the gear and the search button until the
+  cursor nears their corner ("Hide UI"), spinning, starting where you left off, a
   frames-per-second readout, reset, and the "Sources and licences"
   dialogue (credits, provenance and licence texts; see "Credits" below).
 
-The three relief sliders have their limits written under each end of the
-track, with a pair of arrows that move that limit down or up, for when the
-range is too narrow (or too wide to set finely).
+Every number is a drag field: drag left or right anywhere on its row to
+lower or raise it (faster the larger the number is), or click its box and
+type one. Enter, Tab or a click elsewhere takes what was typed, within the
+setting's limits; Escape discards it.
 
 Changes are saved as you make them, in `settings.json` next to the program
 (`zig-out/bin/settings.json`), and loaded at the next start. The file is
@@ -130,7 +140,7 @@ zig build run -- --map path/to/map.jpg
 ```
 
 or drop the image file onto the window. The picture replaces the country
-colours and is remembered in the settings; the Render section has a button
+colours and is remembered in the settings; Political Map (under Display) has a button
 to go back to the built-in map, and switches to put the built-in colours
 and borders on top of the picture.
 
@@ -148,7 +158,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/shaders.glsl` | the GPU side of the drawing |
 | `src/settings.zig` | everything the menu can change, and its file |
 | `src/menu.zig` | the gear menu and what is in each section |
-| `src/ui.zig` | the menu's switches, sliders and buttons |
+| `src/ui.zig` | the menu's controls: switches, number fields, dropdowns, buttons, collapsible subsections, hover hints |
 | `src/sources.zig` | the "Sources and licences" dialogue: table of contents, scrolling page, links |
 | `src/documents.zig` | SOURCES.md and the licence texts, embedded at build time |
 | `src/markdown.zig` | parser for the CommonMark subset SOURCES.md is written in |
@@ -158,6 +168,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
+| `src/spin.zig` | the angular velocity the globe keeps when a drag is released |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
 | `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
@@ -196,11 +207,8 @@ for two things, the shape and the light.
 the "Mountain height" setting), so mountain ranges stand up at the globe's
 edge and hide what is behind them; the land mesh has a point every quarter
 of a degree for this. The sea floor is sunk by "Sea floor depth" times the
-real depth, in one of two ways, chosen by the "Sea floor as a mesh" switch:
-as a mesh (a grid over the whole globe, built at startup, with a point
-every quarter of a degree), or per pixel, where the sphere shader walks
-along each view ray until it goes below the floor. The mesh is smoother and
-cleaner at steep faces; per pixel is as detailed as the height map.
+real depth, as a mesh of its own: a grid over the whole globe, built at
+startup, with a point every quarter of a degree.
 
 **The light.** One light shines on that surface, and "Terrain lighting"
 switches it on and off. Everything that gives the map its relief follows
@@ -298,7 +306,7 @@ Each country is fitted on a flat map of its own, centred on the middle of
 its area (not the average of its border points, which crowd along intricate
 coasts and would drag the centre toward them).
 
-The Names section of the menu sets how this is done:
+The Calligraphy subsection of the menu sets how this is done:
 
 - Baseline smoothing, and how far its ends are cut back.
 - How far a baseline may turn along one name, altogether and for each

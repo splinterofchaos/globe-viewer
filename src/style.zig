@@ -108,7 +108,8 @@ pub const menu_line = withAlpha(rgb(0xFFFFFF), 0.09);
 pub const menu_text = rgb(0xD3DCEA);
 pub const menu_text_bright = rgb(0xFFFFFF);
 pub const menu_text_dim = rgb(0x8D99AD);
-/// Switches that are on, and the filled part of sliders.
+/// Switches that are on, the ring round a number field being typed into,
+/// and the selection in it.
 pub const menu_accent = rgb(0x2F9BE6);
 pub const menu_track = rgb(0x3A4252);
 pub const menu_knob = rgb(0xFFFFFF);
@@ -119,6 +120,8 @@ pub const menu_ball_rings = withAlpha(rgb(0xFFFFFF), 0.22);
 pub const menu_lamp = rgb(0xFFD35A);
 pub const menu_lamp_glow = withAlpha(rgb(0xFFD35A), 0.28);
 pub const menu_button = rgb(0x2A3242);
+/// The list an open dropdown shows over the controls under it.
+pub const menu_list = rgb(0x1B212D);
 pub const menu_button_hover = rgb(0x38435A);
 pub const menu_scroll_track = withAlpha(rgb(0xFFFFFF), 0.06);
 pub const menu_scroll_thumb = withAlpha(rgb(0xFFFFFF), 0.28);

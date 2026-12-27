@@ -41,11 +41,10 @@ const double_click_seconds = 0.5;
 /// A drag held past an end of the box scrolls a cluster this often.
 const drag_scroll_seconds = 0.03;
 
-pub const Key = enum { enter, up, down, left, right, home, end, backspace, delete, select_all, undo, redo, clear };
-
-/// What is held with a key: Shift extends the selection, and `word`
-/// (Ctrl) makes the arrows, Backspace and Delete go by words.
-pub const Modifiers = struct { shift: bool = false, word: bool = false };
+/// Enter, and Up and Down for the list of matches; `clear` empties the
+/// box; the rest are the edit control's own keys.
+pub const Key = union(enum) { enter, up, down, clear, edit: text_field.Key };
+pub const Modifiers = text_field.Modifiers;
 
 const Field = text_field.TextField(places.longest_typed);
 
@@ -94,6 +93,9 @@ pub const SearchBox = struct {
     /// How far the box is drawn out from the glass, 0 to 1: it shuts
     /// while it is empty and without the keyboard.
     openness: f32 = 0,
+    /// How far the box is slid into the window, 0 to 1; set by the app
+    /// ("Hide UI"). At 0 it is neither drawn nor reacts.
+    reveal: f32 = 1,
 
     /// Where the box and its list were drawn last frame, so the app can
     /// tell whether a click belongs to them or to the globe.
@@ -102,6 +104,12 @@ pub const SearchBox = struct {
 
     pub fn covers(box: *const SearchBox, point: Point) bool {
         return box.bar_area.contains(point) or box.list_area.contains(point);
+    }
+
+    /// Whether the box is drawn out from the glass: it holds text, or has
+    /// the keyboard.
+    pub fn isOpen(box: *const SearchBox) bool {
+        return box.focused or box.field.length > 0 or box.composing.len > 0;
     }
 
     pub fn text(box: *const SearchBox) []const u8 {
@@ -170,15 +178,7 @@ pub const SearchBox = struct {
             .enter => box.entered = true,
             .up => box.chosen -|= 1,
             .down => box.chosen += 1, // `frame` stops it at the end of the list
-            .left => field.move(if (held.word) .word_left else .left, held.shift),
-            .right => field.move(if (held.word) .word_right else .right, held.shift),
-            .home => field.move(.start, held.shift),
-            .end => field.move(.end, held.shift),
-            .select_all => field.selectAll(),
-            .backspace => if (field.erase(.backward, held.word)) box.edited(),
-            .delete => if (field.erase(.forward, held.word)) box.edited(),
-            .undo => if (field.undo()) box.edited(),
-            .redo => if (field.redo()) box.edited(),
+            .edit => |edit| if (field.press(edit, held)) box.edited(),
             .clear => {
                 field.selectAll();
                 _ = field.erase(.backward, false);
@@ -270,12 +270,18 @@ pub const SearchBox = struct {
         // The box: as tall as the gear, and when open as wide as the
         // menu's panel that opens under the two of them. Shut, it is a
         // square like the gear.
-        const is_open = box.focused or box.field.length > 0 or box.composing.len > 0;
+        const is_open = box.isOpen();
         ui.ease(&box.openness, if (is_open) 1 else 0, menu.animation_speed, dt);
+        if (box.reveal == 0) {
+            box.bar_area = .{};
+            box.list_area = .{};
+            box.over_text = false;
+            return null;
+        }
         const open_width = menu.panel_width - menu.gear_size - gap;
         const bar: Rect = .{
             .x = (menu.margin + menu.gear_size + gap) * s,
-            .y = menu.margin * s,
+            .y = menu.topEdge(box.reveal, s),
             .w = (menu.gear_size + (open_width - menu.gear_size) * box.openness) * s,
             .h = menu.gear_size * s,
         };
@@ -473,7 +479,7 @@ test "a paste is the clipboard's first line, put in at the caret" {
     var box: SearchBox = .{};
     box.insert('S');
     box.insert('a');
-    box.press(.left, .{});
+    box.press(.{ .edit = .left }, .{});
     box.paste("\r\n  ri L \r\nColombo\r\n");
     try std.testing.expectEqualStrings("Sri La", box.text());
     try std.testing.expect(box.focused);
@@ -499,31 +505,31 @@ test "the caret can be put inside the last place's name to edit it" {
     var box: SearchBox = .{};
     box.focused = true;
     box.show("Niger");
-    box.press(.end, .{});
+    box.press(.{ .edit = .end }, .{});
     try std.testing.expect(box.shows_result); // moving the caret lists nothing
     box.insert('i');
     box.insert('a');
     try std.testing.expectEqualStrings("Nigeria", box.text());
     try std.testing.expect(!box.shows_result);
-    box.press(.undo, .{});
+    box.press(.{ .edit = .undo }, .{});
     try std.testing.expectEqualStrings("Niger", box.text());
 }
 
 test "keys select, erase and cut" {
     var box: SearchBox = .{};
     for ("South Sudan") |c| box.insert(c);
-    box.press(.left, .{ .shift = true, .word = true });
+    box.press(.{ .edit = .left }, .{ .shift = true, .word = true });
     try std.testing.expectEqualStrings("Sudan", box.selected());
     box.cut();
     try std.testing.expectEqualStrings("South ", box.text());
     box.cut(); // nothing selected: nothing happens
-    box.press(.backspace, .{ .word = true });
+    box.press(.{ .edit = .backspace }, .{ .word = true });
     try std.testing.expectEqualStrings("", box.text());
-    box.press(.undo, .{});
-    box.press(.select_all, .{});
+    box.press(.{ .edit = .undo }, .{});
+    box.press(.{ .edit = .select_all }, .{});
     try std.testing.expectEqualStrings("South ", box.selected());
-    box.press(.home, .{});
-    box.press(.delete, .{});
+    box.press(.{ .edit = .home }, .{});
+    box.press(.{ .edit = .delete }, .{});
     try std.testing.expectEqualStrings("outh ", box.text());
 }
 

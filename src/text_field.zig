@@ -1,6 +1,7 @@
 //! The model of a single-line text field: a fixed UTF-8 buffer, a caret, a
 //! selection anchor and an undo history. No drawing and no input events;
-//! search_box.zig maps the mouse and the keys onto this.
+//! the search box (search_box.zig) and the menu's number fields (ui.zig)
+//! map the mouse and the keys onto this.
 //!
 //! Offsets are byte offsets into the buffer and always lie on a cluster
 //! boundary. A cluster is the extended grapheme cluster of UAX #29, found
@@ -29,6 +30,13 @@ pub const Range = struct {
 };
 
 pub const Move = enum { left, right, word_left, word_right, start, end };
+
+/// The keys of a single-line edit control that act on the field alone.
+pub const Key = enum { left, right, home, end, backspace, delete, select_all, undo, redo };
+
+/// What is held with a key: Shift extends the selection, and `word`
+/// (Ctrl) makes the arrows, Backspace and Delete go by words.
+pub const Modifiers = struct { shift: bool = false, word: bool = false };
 
 pub const Direction = enum { backward, forward };
 
@@ -200,6 +208,22 @@ pub fn TextField(comptime capacity: usize) type {
 
         pub fn selectAll(field: *Field) void {
             field.select(.{ .start = 0, .end = field.length });
+        }
+
+        /// Acts on a key. True if the text changed.
+        pub fn press(field: *Field, key: Key, held: Modifiers) bool {
+            switch (key) {
+                .left => field.move(if (held.word) .word_left else .left, held.shift),
+                .right => field.move(if (held.word) .word_right else .right, held.shift),
+                .home => field.move(.start, held.shift),
+                .end => field.move(.end, held.shift),
+                .select_all => field.selectAll(),
+                .backspace => return field.erase(.backward, held.word),
+                .delete => return field.erase(.forward, held.word),
+                .undo => return field.undo(),
+                .redo => return field.redo(),
+            }
+            return false;
         }
 
         // -------------------------------------------------------------------

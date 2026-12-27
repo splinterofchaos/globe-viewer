@@ -13,16 +13,10 @@ const Allocator = std.mem.Allocator;
 
 pub const file_name = "settings.json";
 
-/// The two ends of a slider whose ends can be moved.
-pub const Range = struct {
-    min: f64,
-    max: f64,
-};
-
 pub const Settings = struct {
     render: Render = .{},
     names: Names = .{},
-    filter: Filter = .{},
+    tooltip: Tooltip = .{},
     search: Search = .{},
     config: Config = .{},
     /// Where the camera was when the app last closed.
@@ -60,13 +54,6 @@ pub const Settings = struct {
         /// the sea is plain flat water.
         sea_floor: bool = true,
         sea_depth: f64 = 25,
-        /// Draw the sunken sea floor as a mesh, like the land. When off, it
-        /// is found per pixel instead (finer, but rougher at steep faces).
-        sea_mesh: bool = true,
-        /// The ends of the sliders for the two exaggerations above, which
-        /// the menu lets you move.
-        land_height_range: Range = .{ .min = 0, .max = 50 },
-        sea_depth_range: Range = .{ .min = 0, .max = 50 },
         /// How visible the latitude/longitude grid is; 0 hides it.
         grid: f64 = 0.5,
         /// The haze at the globe's edge and the glow around it.
@@ -82,9 +69,10 @@ pub const Settings = struct {
         /// One of the fonts that fonts.zig finds, by name.
         font: []const u8 = "NotoSans-Medium",
         capitals: bool = true,
-        /// Write each country's endonym (its name in its own language:
-        /// "日本" for Japan) wherever the fonts have the glyphs for it.
-        endonyms: bool = false,
+        /// Which of a country's names is written. An endonym (its name in
+        /// its own language: "日本" for Japan) is used wherever the fonts
+        /// have the glyphs for it, and the English name elsewhere.
+        display_name: DisplayName = .english,
         /// How opaque the glyphs are, and how opaque the halo under them
         /// (a soft patch of the country's own colour, which covers the
         /// shading of the mountains there).
@@ -158,6 +146,8 @@ pub const Settings = struct {
         /// see what the settings above are doing.
         show_fit: bool = false,
 
+        pub const DisplayName = enum { english, endonym };
+
         pub fn sameAs(a: Names, b: Names) bool {
             inline for (@typeInfo(Names).@"struct".fields) |field| {
                 const ours = @field(a, field.name);
@@ -169,14 +159,11 @@ pub const Settings = struct {
         }
     };
 
-    /// What the cursor names.
-    pub const Filter = struct {
-        name_tag: bool = true,
-        countries: bool = true,
-        seas: bool = true,
-        oceans: bool = true,
-        lakes: bool = true,
-        /// The name tag's second line: a country's continent, a sea's ocean.
+    /// The tooltip at the cursor, which names the country, sea or lake
+    /// under it.
+    pub const Tooltip = struct {
+        enabled: bool = true,
+        /// Its second line: a country's continent, a sea's ocean.
         second_line: bool = true,
     };
 
@@ -227,6 +214,10 @@ pub const Settings = struct {
 
     pub const Config = struct {
         zoom_speed: f64 = 1.0,
+        /// Keep the gear and the search button out of the window until
+        /// they are wanted: the cursor nears their corner, the menu is
+        /// open, or the search box holds text or has the keyboard.
+        hide_ui: bool = false,
         /// Whether the globe keeps turning when let go mid-drag.
         spin: bool = true,
         /// Whether to start at `last_view` rather than the standard view.
@@ -254,20 +245,43 @@ pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
     };
 }
 
-/// Settings that used to be saved under another name, old name first, so
-/// that a file from before still gives them.
-const renamed = [_][2][]const u8{
-    .{ "\"max_turn_per_letter\"", "\"max_turn_per_cluster\"" },
-    .{ "\"max_spacing\"", "\"max_tracking\"" },
+/// Settings that used to be saved under another name or in another group,
+/// as group and name, the old place first, so that a file from before still
+/// gives them.
+const moved = [_][2][2][]const u8{
+    .{ .{ "names", "max_turn_per_letter" }, .{ "names", "max_turn_per_cluster" } },
+    .{ .{ "names", "max_spacing" }, .{ "names", "max_tracking" } },
+    .{ .{ "filter", "name_tag" }, .{ "tooltip", "enabled" } },
+    .{ .{ "filter", "second_line" }, .{ "tooltip", "second_line" } },
 };
 
 fn parse(arena: Allocator, json: []const u8) !Settings {
-    var current = json;
-    for (renamed) |names| current = try std.mem.replaceOwned(u8, arena, current, names[0], names[1]);
-    return std.json.parseFromSliceLeaky(Settings, arena, current, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    });
+    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .allocate = .alloc_always });
+    if (root == .object) try bringUpToDate(arena, &root.object);
+    return std.json.parseFromValueLeaky(Settings, arena, root, .{ .ignore_unknown_fields = true });
+}
+
+/// Rewrites a settings file of an earlier version as this one saves it.
+fn bringUpToDate(arena: Allocator, root: *std.json.ObjectMap) !void {
+    for (moved) |move| {
+        const from = move[0];
+        const to = move[1];
+        const old_group = root.getPtr(from[0]) orelse continue;
+        if (old_group.* != .object) continue;
+        const entry = old_group.object.fetchOrderedRemove(from[1]) orelse continue;
+        const group = try root.getOrPut(arena, to[0]);
+        if (!group.found_existing) group.value_ptr.* = .{ .object = .empty };
+        if (group.value_ptr.* != .object) continue;
+        const setting = try group.value_ptr.object.getOrPut(arena, to[1]);
+        if (!setting.found_existing) setting.value_ptr.* = entry.value;
+    }
+    // "endonyms" was a switch before "display_name" had its two values.
+    const names = root.getPtr("names") orelse return;
+    if (names.* != .object) return;
+    const endonyms = names.object.get("endonyms") orelse return;
+    if (endonyms != .bool) return;
+    const display_name = try names.object.getOrPut(arena, "display_name");
+    if (!display_name.found_existing) display_name.value_ptr.* = .{ .string = if (endonyms.bool) "endonym" else "english" };
 }
 
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
@@ -283,23 +297,31 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
 
     var settings: Settings = .{};
     settings.render.brightness = 0.6;
-    settings.filter.lakes = false;
+    settings.tooltip.second_line = false;
+    settings.names.display_name = .endonym;
     settings.names.smoothing = 0.2;
     settings.render.map_image = "C:\\maps\\world.jpg";
     const json = try std.json.Stringify.valueAlloc(arena, settings, .{});
     const back = try std.json.parseFromSliceLeaky(Settings, arena, json, .{});
     try std.testing.expectEqual(@as(f64, 0.6), back.render.brightness);
-    try std.testing.expect(!back.filter.lakes);
+    try std.testing.expect(!back.tooltip.second_line);
+    try std.testing.expectEqual(Settings.Names.DisplayName.endonym, back.names.display_name);
     try std.testing.expectEqual(@as(f64, 0.2), back.names.smoothing);
     try std.testing.expect(back.names.sameAs(settings.names));
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
-    const partial = try parse(arena, "{\"render\":{\"grid\":0},\"gone\":1,\"names\":{\"max_turn_per_letter\":15,\"max_spacing\":2}}");
-    // Settings saved under their old names are still read.
+    const partial = try parse(arena,
+        \\{"render":{"grid":0},"gone":1,
+        \\ "names":{"max_turn_per_letter":15,"max_spacing":2,"endonyms":true},
+        \\ "filter":{"name_tag":false,"lakes":false}}
+    );
+    // Settings saved under their old names and in their old groups are still read.
     try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
     try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
+    try std.testing.expectEqual(Settings.Names.DisplayName.endonym, partial.names.display_name);
+    try std.testing.expect(!partial.tooltip.enabled);
+    try std.testing.expect(partial.tooltip.second_line);
     try std.testing.expectEqual(@as(f64, 0), partial.render.grid);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
-    try std.testing.expect(partial.filter.countries);
 }
