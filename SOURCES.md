@@ -74,10 +74,11 @@ The shape of the land and of the sea floor comes from Terrain Tiles
 set assembled by Mapzen and hosted as open data on AWS. `zig build heights`
 downloads its zoom-6 tiles and resamples them into the app's height map,
 which the terrain displacement, lighting, shadows and sea floor are all
-computed from.
+computed from. `zig build height-tiles` does the same with its zoom-7
+tiles, for a height map twice as fine that shades the terrain in close
+views.
 
-At that zoom level the tiles are built from two data sets, both public
-domain:
+At zoom 6 the tiles are built from two data sets, both public domain:
 
 - GMTED2010, U.S. Geological Survey: land elevation. Danielson, J.J., and
   Gesch, D.B. (2011). *Global multi-resolution terrain elevation data 2010
@@ -87,6 +88,19 @@ domain:
   (2009). *ETOPO1 1 Arc-Minute Global Relief Model: Procedures, Data
   Sources and Analysis*. NOAA Technical Memorandum NESDIS NGDC-24.
   doi:10.7289/V5C8276M
+
+At zoom 7 the sea floor is ETOPO1 again, and the land is GMTED2010 only
+north of 60°. South of that it is:
+
+- SRTM, the Shuttle Radar Topography Mission, U.S. National Aeronautics
+  and Space Administration. Farr, T.G., et al. (2007). *The Shuttle Radar
+  Topography Mission*. Reviews of Geophysics 45(2).
+  doi:10.1029/2005RG000183
+- In Canada, the Canadian Digital Elevation Model (CDEM), Natural Resources
+  Canada, under the Open Government Licence – Canada.
+
+Which data set each zoom level draws on is as Terrain Tiles documents it
+(<https://github.com/tilezen/joerd/blob/master/docs/data-sources.md>).
 
 ### Attribution required by Terrain Tiles
 

@@ -6,10 +6,11 @@
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
 //! zig build package    make zig-out/globe-windows-x64.zip, the app and its assets to give to others
 //! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
+//! zig build height-tiles  make assets/heights_tiles.bin, the height map at twice the size for close views (needs Python)
 //! zig build satellite  fetch NASA's Blue Marble and make assets/satellite.bin and assets/satellite_tiles.bin, the satellite view's picture (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
-//! The files those last five make are not kept in version control. In a
+//! The files those last six make are not kept in version control. In a
 //! fresh copy of the project the map files and the cities are baked by the
 //! first build; the height map has to be asked for, since making it
 //! downloads 210 MB.
@@ -63,6 +64,12 @@ pub fn build(b: *std.Build) !void {
         if (step == heights_step) pack.step.dependOn(&bake_heights.step);
         step.dependOn(&pack.step);
     }
+    // The height map at twice the size, as tiles, is extra.
+    const height_tiles_step = b.step("height-tiles", "Make assets/heights_tiles.bin, the height map at twice the size for close views, from the Terrain Tiles data set (needs Python with numpy and Pillow)");
+    const bake_height_tiles = b.addSystemCommand(&.{ "python", "tools/bake_heights.py", "fine" });
+    bake_height_tiles.setCwd(b.path("."));
+    bake_height_tiles.has_side_effects = true;
+    height_tiles_step.dependOn(&bake_height_tiles.step);
     // The satellite picture is fetched and packed the same way. Without
     // it the app runs, with the political map only.
     const satellite_step = b.step("satellite", "Rebuild assets/satellite.bin from NASA's Blue Marble, fetched from Wikimedia Commons (needs Python with Pillow, and curl)");

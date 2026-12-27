@@ -26,7 +26,13 @@ Web Mercator's square ends at 85.0511 degrees of latitude, and so do the
 tiles. Inside the two polar caps beyond it the height map is not measured
 but interpolated from the ground at the cap's edge: see fill_cap().
 
-Neither the tiles nor the height map are kept in version control: both can
+With the argument `fine` (`zig build height-tiles` does the same) it makes
+assets/heights_tiles.bin instead: the height map at twice the size, from
+zoom level 7 (128 x 128 tiles, about 700 MB, into data/terrain-tiles/7),
+which is more than a texture can be and so is cut into tiles that the app
+reads close up (src/satellite_tiles.zig). It needs 6 GB of memory.
+
+Neither the tiles nor the height maps are kept in version control: all can
 be had again from this script.
 
 Needs Python with numpy and Pillow.

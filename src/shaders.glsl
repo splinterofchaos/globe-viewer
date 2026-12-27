@@ -481,14 +481,15 @@ vec3 fine_normal(vec3 normal, vec2 uv, float lat, vec4 terrain, vec4 heights_siz
     float pixel = exp2(level) / rows;
     float reach = pixel * PI;
     float parallel = max(cos(lat), sin(0.5 * reach));
-    float turn = asin(min(reach / parallel, 1.0));
     // The tile's own pixels lie between its gutters, and the four samples
-    // have to stay on the tile: near the poles, where they are too far
-    // apart for its gutters, the heights texture's normal stands.
+    // have to stay on the tile, with a pixel to spare for the blending of
+    // the pixels beside them: toward the poles, the east and west ones
+    // are no further apart than its gutters let them be.
     float inside = 1.0 - 2.0 * heights_tiles.y;
+    float furthest = (heights_tiles.y - exp2(level) / heights_tiles.w) / (tiles_across.x * inside) * 2.0 * PI;
+    float turn = min(asin(min(reach / parallel, 1.0)), furthest);
     vec2 east = vec2(turn / (2.0 * PI) * tiles_across.x * inside, 0.0);
     vec2 south = vec2(0.0, pixel * tiles_across.y * inside);
-    if (east.x + exp2(level) / heights_tiles.w > heights_tiles.y) return normal;
     vec3 within = vec3(heights_tiles.y + fract(at) * inside, slot - 1.0);
     vec2 rise = vec2(
         ground_radius(textureLod(sampler2DArray(height_tiles, height_tile_sampler), within + vec3(east, 0.0), level).r, terrain) -

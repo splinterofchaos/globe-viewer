@@ -169,7 +169,13 @@ fn heightLevels(gpa: Allocator, png: []const u8, size: [2]u32) ![]u8 {
     const decoded = stbi_load_16_from_memory(png.ptr, @intCast(png.len), &width, &height, &channels_in_file, 1) orelse return error.NotATilesFile;
     defer stbi_image_free(decoded);
     if (width != size[0] or height != size[1]) return error.NotATilesFile;
-    const chain = try mipmap.build(u16, 1, gpa, decoded[0 .. @as(usize, size[0]) * size[1]], size, .average);
+    return heightsAsLevels(gpa, decoded[0 .. @as(usize, size[0]) * size[1]], size);
+}
+
+/// The heights of a tile of `size`, and under them its smaller levels, as
+/// the GPU takes them.
+fn heightsAsLevels(gpa: Allocator, heights: []const u16, size: [2]u32) ![]u8 {
+    const chain = try mipmap.build(u16, 1, gpa, heights, size, .average);
     defer chain.deinit(gpa);
     // The chain's levels are one after another, largest first.
     const format: mipmap.Pyramid.Format = .r16;
@@ -362,4 +368,16 @@ test "near a pole the view wants no more tiles than there are slices, the neares
     try testing.expectEqual(@as(usize, slices), tiles.len);
     // The first is in the top row, under the camera.
     try testing.expectEqual(@as(u32, 30), tiles[0]);
+}
+
+test "a tile of heights goes to the GPU as it is, with two smaller levels that average it" {
+    const size = [2]u32{ 16, 16 };
+    var heights: [16 * 16]u16 = undefined;
+    for (&heights, 0..) |*height, i| height.* = @intCast(12000 + (i % 16) * 100);
+    const bytes = try heightsAsLevels(testing.allocator, &heights, size);
+    defer testing.allocator.free(bytes);
+    try testing.expectEqual(@as(usize, (16 * 16 + 8 * 8 + 4 * 4) * 2), bytes.len);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&heights), bytes[0 .. 16 * 16 * 2]);
+    // The second level's first pixel: the average of 12000 and 12100, twice.
+    try testing.expectEqual(@as(u16, 12050), std.mem.readInt(u16, bytes[16 * 16 * 2 ..][0..2], .little));
 }

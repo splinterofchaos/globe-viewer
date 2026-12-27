@@ -189,6 +189,13 @@ what makes them. In a fresh copy of the project:
   from (about 210 MB, into `data/terrain-tiles`), stitches them into
   `data/heights.png` and packs that for the app; it needs Python with numpy
   and Pillow. Until it is there, the build stops and says so.
+- The height map at twice that size (`assets/heights_tiles.bin`, about
+  430 MB) is extra, and asked for with `zig build height-tiles`. It
+  downloads the next zoom level of the Terrain Tiles (about 700 MB, also
+  into `data/terrain-tiles`) and cuts the height map made from them into 64
+  by 32 tiles, which the app reads the tiles in view from when the camera
+  is close. It needs 6 GB of memory. Without the file the terrain's
+  shading is less sharp close up.
 - The satellite picture is asked for the same way, with
   `zig build satellite`. It downloads NASA's Blue Marble from Wikimedia
   Commons (332 MB, into `data/satellite`) and makes two files of it:
@@ -260,7 +267,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/heights_file.zig` | the height map's file: its mipmap chains ready for the GPU, coarse levels first |
 | `src/satellite_file.zig`, `src/bc1.zig` | the satellite picture's file, laid out the same way, and the BC1 texture compression it is stored in |
-| `src/satellite_tiles.zig` | the satellite picture at its full size: which tiles a view wants, and a cache of them on the GPU that a thread fills, one tile at a time |
+| `src/satellite_tiles.zig` | the satellite picture, and the height map, at their full size: which tiles a view wants, and a cache of them on the GPU that a thread fills, one tile at a time |
 | `src/fine_levels.zig` | brings in the fine levels of those two after their coarse ones are on screen: read on a second thread, sent to the GPU over many frames |
 | `src/d3d11_texture.c` | a Direct3D texture filled a piece at a time: a band of rows for those two, one tile of an array for the satellite tiles |
 | `src/first_paint.zig` | fills the new window with the sky's colour until the first frame, where Windows would show white |
@@ -278,7 +285,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `tools/bake.zig`, `tools/endonyms.zig`, `tools/region_endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of the countries' endonyms; the join of the regions' endonyms |
 | `tools/fetch_region_endonyms.py` | fetches the regions' endonyms from Wikidata into `data/wikidata/region_endonyms.tsv` |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
-| `tools/bake_heights.py`, `tools/pack_heights.zig` | turns elevation tiles into `data/heights.png`; packs that into `assets/heights.bin` |
+| `tools/bake_heights.py`, `tools/pack_heights.zig` | turns elevation tiles into `data/heights.png`, or into the tiles of `assets/heights_tiles.bin`; packs the first into `assets/heights.bin` |
 | `tools/bake_satellite.py`, `tools/pack_satellite.zig` | fetches the Blue Marble, cuts it into `assets/satellite_tiles.bin` and scales it into `data/satellite.png`; packs that into `assets/satellite.bin` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
@@ -326,8 +333,10 @@ from it, worked out per pixel by one function (`terrain_light` in
 - A slope is bright or dark according to how squarely it faces the light.
   The slope is that of the surface as drawn, exaggeration included, but
   read from the height map at the screen's own detail, so it shows what is
-  too fine for the mesh. That detail runs out at about 2.4 km, so very
-  close views are smooth rather than sharp. It is measured over the same
+  too fine for the mesh. That detail runs out at about 2.4 km; closer
+  than that the slope is read from the tiles of `assets/heights_tiles.bin`,
+  where that file is there, whose detail runs out at about 1.2 km. (The
+  shape and the shadows are the height map's at any distance.) It is measured over the same
   distance on the ground east to west as north to south, although the
   height map's pixels narrow toward the poles, and straight across a pole.
 - Ground that has a mountain between it and the light is in shadow. This is
