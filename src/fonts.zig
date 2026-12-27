@@ -64,8 +64,9 @@ const app_fallbacks = [_][]const u8{
     "NotoSansThai-Medium.ttf",
     "NotoSansLao-Medium.ttf",
     // Chinese characters: Taiwan's forms, then China's for the characters
-    // only China uses. Japan's forms (NotoSansJP) would never be reached
-    // after these two; see assets/fonts/PROVENANCE.md.
+    // only China uses. A country that draws them its own way has its own
+    // font before these (the settings' `country_fonts`); see
+    // assets/fonts/PROVENANCE.md.
     "NotoSansTC-Medium.otf",
     "NotoSansSC-Medium.otf",
     "NotoSansKR-Medium.otf", // Korean
@@ -113,13 +114,17 @@ pub fn findFallbacks(io: std.Io, arena: Allocator, app_fonts_folder: []const u8)
     return found.toOwnedSlice(arena);
 }
 
-/// Lists the fonts on offer. `app_fonts_folder` is assets/fonts. Everything
-/// returned is allocated from `arena`.
-pub fn find(io: std.Io, arena: Allocator, app_fonts_folder: []const u8) ![]Font {
-    var found: std.ArrayList(Font) = .empty;
+/// The fonts for other scripts (assets/fonts/scripts), which are on offer
+/// for a country's own font beside those that `find` lists.
+pub fn findForScripts(io: std.Io, arena: Allocator, app_fonts_folder: []const u8) ![]Font {
+    var found = try inFolder(io, arena, try std.fs.path.join(arena, &.{ app_fonts_folder, scripts_folder }));
+    return found.toOwnedSlice(arena);
+}
 
-    // The app's own fonts, in alphabetical order.
-    if (std.Io.Dir.cwd().openDir(io, app_fonts_folder, .{ .iterate = true })) |folder| {
+/// The font files of a folder, in alphabetical order.
+fn inFolder(io: std.Io, arena: Allocator, path: []const u8) !std.ArrayList(Font) {
+    var found: std.ArrayList(Font) = .empty;
+    if (std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true })) |folder| {
         defer folder.close(io);
         var entries = folder.iterate();
         while (entries.next(io) catch null) |entry| {
@@ -130,7 +135,7 @@ pub fn find(io: std.Io, arena: Allocator, app_fonts_folder: []const u8) ![]Font 
             if (entry.kind != .file or !is_font) continue;
             try found.append(arena, .{
                 .name = try arena.dupe(u8, std.fs.path.stem(entry.name)),
-                .path = try std.fs.path.join(arena, &.{ app_fonts_folder, entry.name }),
+                .path = try std.fs.path.join(arena, &.{ path, entry.name }),
             });
         }
     } else |_| {}
@@ -139,6 +144,14 @@ pub fn find(io: std.Io, arena: Allocator, app_fonts_folder: []const u8) ![]Font 
             return std.ascii.lessThanIgnoreCase(a.name, b.name);
         }
     }.lessThan);
+    return found;
+}
+
+/// Lists the fonts on offer. `app_fonts_folder` is assets/fonts. Everything
+/// returned is allocated from `arena`.
+pub fn find(io: std.Io, arena: Allocator, app_fonts_folder: []const u8) ![]Font {
+    // The app's own fonts.
+    var found = try inFolder(io, arena, app_fonts_folder);
 
     if (builtin.os.tag == .windows) {
         for (windows_fonts) |font| {

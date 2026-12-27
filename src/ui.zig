@@ -244,7 +244,7 @@ pub const NumberEntry = struct {
     }
 };
 
-/// One alternative of a `Column.dropdown`. The hint is shown when the
+/// One alternative of a `Column.dropdownEnum`. The hint is shown when the
 /// cursor rests on the option.
 pub const Option = struct {
     label: []const u8,
@@ -276,8 +276,20 @@ pub const Overlay = struct {
     chosen: usize = 0,
     /// Where the list was drawn last frame. Controls under it do not react.
     list_area: Rect = .{},
+    list_area_before: Rect = .{},
     /// The option clicked last frame, for its dropdown to take this frame.
     picked: ?usize = null,
+    /// The open list has a field at its top, and lists only the options
+    /// whose labels have what is typed there. The app sends the keyboard
+    /// here while `typing()`.
+    filtered: bool = false,
+    filter: text_field.TextField(longest_filter) = .{},
+    /// Seconds since the last keystroke, for the caret's blinking.
+    since_key: f32 = 0,
+    /// Enter was pressed: the first option listed is to be picked.
+    take_first: bool = false,
+    /// How many of the options listed are scrolled past.
+    first_row: usize = 0,
 
     /// The colour whose picker is open, by the address of its value, and
     /// where the picker's marks are: hue, saturation and value. (The
@@ -295,6 +307,34 @@ pub const Overlay = struct {
     /// Seconds the cursor has to rest on something before its hint shows.
     const hint_delay = 0.35;
     const option_height = 32;
+    const longest_filter = 32;
+    /// A longer list scrolls.
+    const most_rows = 10;
+
+    /// Whether the keyboard is the open list's.
+    pub fn typing(overlay: *const Overlay) bool {
+        return overlay.open != null and overlay.filtered;
+    }
+
+    /// A character was typed.
+    pub fn insert(overlay: *Overlay, code_point: u32) void {
+        if (code_point < 0x20 or code_point == 0x7F or code_point > 0x10FFFF) return;
+        if (overlay.filter.typeCodepoint(@intCast(code_point))) overlay.typed();
+    }
+
+    pub fn press(overlay: *Overlay, key: text_field.Key, held: text_field.Modifiers) void {
+        _ = overlay.filter.press(key, held);
+        overlay.typed();
+    }
+
+    fn typed(overlay: *Overlay) void {
+        overlay.since_key = 0;
+        overlay.first_row = 0;
+    }
+
+    fn lists(overlay: *const Overlay, option: Option) bool {
+        return !overlay.filtered or std.ascii.indexOfIgnoreCase(option.label, overlay.filter.text()) != null;
+    }
 
     pub fn covers(overlay: *const Overlay, point: Point) bool {
         return overlay.open != null and overlay.list_area.contains(point);
@@ -318,11 +358,24 @@ pub const Overlay = struct {
             overlay.open = null;
             overlay.picked = null;
         }
+        overlay.list_area_before = overlay.list_area;
         overlay.list_area = .{};
+        defer overlay.take_first = false;
         if (overlay.open != null) {
             const options = overlay.options;
             const anchor = overlay.anchor;
-            const height = @as(f32, @floatFromInt(options.len)) * option_height * s + 8 * s;
+            overlay.since_key += dt;
+            var listed: usize = 0;
+            for (options) |option| listed += @intFromBool(overlay.lists(option));
+            const rows = @min(listed, most_rows);
+            const over_list = input.mouse != null and overlay.list_area_before.contains(input.mouse.?);
+            if (over_list and input.wheel != 0) {
+                const wanted = @as(f32, @floatFromInt(overlay.first_row)) - input.wheel * 3;
+                overlay.first_row = @intFromFloat(@max(wanted, 0));
+            }
+            overlay.first_row = @min(overlay.first_row, listed - rows);
+            const field_height: f32 = if (overlay.filtered) option_height * s else 0;
+            const height = @as(f32, @floatFromInt(rows)) * option_height * s + field_height + 8 * s;
             // Under its dropdown, or over it where there is no room under.
             const below = anchor.bottom() + 4 * s;
             const list: Rect = .{
@@ -334,8 +387,43 @@ pub const Overlay = struct {
             overlay.list_area = list;
             canvas.roundedRect(.{ .x = list.x - s, .y = list.y - s, .w = list.w + 2 * s, .h = list.h + 2 * s }, 7 * s, style.menu_line);
             canvas.roundedRect(list, 6 * s, style.menu_list);
+            if (overlay.filtered) {
+                const field = &overlay.filter;
+                const box: Rect = .{ .x = list.x + 6 * s, .y = list.y + 6 * s, .w = list.w - 12 * s, .h = field_height - 6 * s };
+                canvas.roundedRect(box, 5 * s, style.menu_button);
+                const font = canvas.font;
+                const text_left = box.x + 10 * s;
+                const line_top = box.y + (box.h - font.line_height) / 2;
+                const typed_text = field.text();
+                if (field.hasSelection()) {
+                    const range = field.selection();
+                    const from = text_left + font.measure(typed_text[0..range.start]);
+                    const to = text_left + font.measure(typed_text[0..range.end]);
+                    canvas.rect(.{ .x = from, .y = line_top, .w = to - from, .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
+                } else if (@mod(overlay.since_key, 1.0) < 0.55) {
+                    const caret_x = text_left + font.measure(typed_text[0..field.caret]);
+                    canvas.rect(.{ .x = @round(caret_x), .y = line_top + 1 * s, .w = @max(1, @round(1.5 * s)), .h = font.line_height - 2 * s }, style.menu_text_bright);
+                }
+                canvas.text(text_left, line_top, typed_text, style.menu_text_bright);
+            }
+            if (listed > rows) {
+                // A thumb at the right, as long as the share that shows.
+                const track = @as(f32, @floatFromInt(rows)) * option_height * s;
+                const thumb: Rect = .{
+                    .x = list.right() - 5 * s,
+                    .y = list.y + 4 * s + field_height + track * @as(f32, @floatFromInt(overlay.first_row)) / @as(f32, @floatFromInt(listed)),
+                    .w = 3 * s,
+                    .h = track * @as(f32, @floatFromInt(rows)) / @as(f32, @floatFromInt(listed)),
+                };
+                canvas.roundedRect(thumb, 1.5 * s, style.menu_track);
+            }
+            var nth: usize = 0;
             for (options, 0..) |option, i| {
-                const row: Rect = .{ .x = list.x, .y = list.y + 4 * s + @as(f32, @floatFromInt(i)) * option_height * s, .w = list.w, .h = option_height * s };
+                if (!overlay.lists(option)) continue;
+                defer nth += 1;
+                if (nth == 0 and overlay.take_first) overlay.picked = i;
+                if (nth < overlay.first_row or nth >= overlay.first_row + rows) continue;
+                const row: Rect = .{ .x = list.x, .y = list.y + 4 * s + field_height + @as(f32, @floatFromInt(nth - overlay.first_row)) * option_height * s, .w = list.w, .h = option_height * s };
                 const hovered = input.mouse != null and row.contains(input.mouse.?);
                 if (hovered) {
                     canvas.roundedRect(.{ .x = row.x + 4 * s, .y = row.y, .w = row.w - 8 * s, .h = row.h }, 4 * s, style.menu_button_hover);
@@ -457,29 +545,91 @@ pub const Column = struct {
     /// One of a few alternatives, shown on a single row: the label, and a
     /// box with the chosen option that opens a list of them all. The list
     /// is drawn by the `Overlay`, so `options` has to outlive the frame.
-    pub fn dropdown(c: *Column, label: []const u8, options: []const Option, chosen: *usize) void {
-        c.dropdownOf(@intFromPtr(chosen), label, options, chosen);
-    }
-
-    /// A dropdown for a setting that is an enum, whose values are in the
-    /// order of `options`. The open list knows its dropdown by the
+    /// The setting is an enum whose values are in the order of `options`.
+    /// The open list knows its dropdown by the
     /// setting's address, so `chosen` has to point at the setting itself:
     /// the address of a local copy can be that of another dropdown's copy,
     /// and then the first of the two takes what was picked in either.
     pub fn dropdownEnum(c: *Column, label: []const u8, options: []const Option, chosen: anytype) void {
         var index: usize = @intFromEnum(chosen.*);
-        c.dropdownOf(@intFromPtr(chosen), label, options, &index);
+        _ = c.dropdownOf(@intFromPtr(chosen), label, options, &index, false, false);
         chosen.* = @enumFromInt(index);
     }
 
-    fn dropdownOf(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize) void {
+    /// A dropdown for a setting that is one of a list made while the app
+    /// runs: `chosen` is its index (past the end when it is none of them)
+    /// and `id` a number no other dropdown has.
+    pub fn dropdownOfList(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize) void {
+        _ = c.dropdownOf(id, label, options, chosen, false, false);
+    }
+
+    /// The same, for one of a list of settings that the user makes: a
+    /// "−" button ends the row. Whether that button was pressed.
+    pub fn removableDropdown(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize) bool {
+        return c.dropdownOf(id, label, options, chosen, false, true);
+    }
+
+    /// A "+" button that opens a field to type in, over a list of the
+    /// options that have what is typed. The option picked, if one was.
+    pub fn addFromList(c: *Column, id: usize, options: []const Option) ?usize {
         const s = c.scale;
-        const row = c.take(row_height);
+        const row = c.take(button_height + 10);
+        const box: Rect = .{ .x = row.x, .y = row.y + 5 * s, .w = row.w, .h = button_height * s };
+        const hovered = c.hovers(box);
+        const overlay = c.overlay;
+        var picked: ?usize = null;
+        if (overlay.open == id) {
+            if (overlay.picked) |index| {
+                if (index < options.len) picked = index;
+                overlay.open = null;
+                overlay.picked = null;
+            } else if (hovered and c.input.pressed) {
+                overlay.open = null;
+            }
+        } else if (hovered and c.input.pressed) {
+            overlay.open = id;
+            overlay.picked = null;
+            overlay.filtered = true;
+            overlay.filter = .{};
+            overlay.first_row = 0;
+            overlay.since_key = 0;
+        }
+        const is_open = overlay.open == id;
+        if (is_open) {
+            overlay.laid_out = c.visible.contains(.{ box.x + box.w / 2, box.y + box.h / 2 });
+            overlay.anchor = box;
+            overlay.options = options;
+            overlay.chosen = options.len;
+        }
+        c.canvas.roundedRect(box, 6 * s, if (hovered or is_open) style.menu_button_hover else style.menu_button);
+        const plus_width = c.canvas.font.measure("+");
+        c.canvas.textInRow(.{ .x = box.x + (box.w - plus_width) / 2, .y = box.y, .w = plus_width, .h = box.h }, "+", style.menu_text_bright);
+        if (picked != null) c.changed = true;
+        return picked;
+    }
+
+    fn dropdownOf(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize, filtered: bool, removable: bool) bool {
+        const s = c.scale;
+        const whole_row = c.take(row_height);
+        var row = whole_row;
+        var removed = false;
+        if (removable) {
+            // The button has the row's end; the dropdown has the rest.
+            const side = row.h - 10 * s;
+            const minus: Rect = .{ .x = row.right() - side, .y = row.y + 5 * s, .w = side, .h = side };
+            row.w -= side + 6 * s;
+            const over_button = c.hovers(minus);
+            c.canvas.roundedRect(minus, 6 * s, if (over_button) style.menu_button_hover else style.menu_button);
+            const bar = @max(1, @round(1.5 * s));
+            c.canvas.rect(.{ .x = minus.x + side * 0.3, .y = @round(minus.y + (side - bar) / 2), .w = side * 0.4, .h = bar }, style.menu_text_bright);
+            removed = over_button and c.input.pressed;
+            if (removed) c.changed = true;
+        }
         const overlay = c.overlay;
         // The box has the row's right-hand half, less what a long label
         // takes of it.
         const label_end = row.x + c.canvas.font.measure(label) + 12 * s;
-        const box_x = @max(row.x + row.w * 0.48, @min(label_end, row.right() - narrowest_dropdown * s));
+        const box_x = @max(row.x + whole_row.w * @as(f32, if (removable) 0.38 else 0.48), @min(label_end, row.right() - narrowest_dropdown * s));
         const box: Rect = .{ .x = box_x, .y = row.y + 5 * s, .w = row.right() - box_x, .h = row.h - 10 * s };
         const hovered = c.hovers(row);
 
@@ -497,6 +647,10 @@ pub const Column = struct {
         } else if (hovered and c.input.pressed) {
             overlay.open = id;
             overlay.picked = null;
+            overlay.filtered = filtered;
+            overlay.filter = .{};
+            overlay.first_row = 0;
+            overlay.since_key = 0;
         }
         const is_open = overlay.open == id;
         if (is_open) {
@@ -512,6 +666,7 @@ pub const Column = struct {
         c.canvas.roundedRect(box, 6 * s, if (hovered or is_open) style.menu_button_hover else style.menu_button);
         c.canvas.textInRow(.{ .x = box.x + 12 * s, .y = box.y, .w = box.w - 34 * s, .h = box.h }, current.label, style.menu_text_bright);
         drawArrow(c.canvas, .{ box.right() - 16 * s, box.y + box.h / 2 }, 4.5 * s, std.math.pi / 2.0, style.menu_text_dim);
+        return removed;
     }
 
     /// An on/off switch. Clicking anywhere on its row flips it.
@@ -1013,13 +1168,13 @@ pub const Column = struct {
         _ = c.take(4);
     }
 
-    /// A thin line between groups of controls.
     /// A line and, under it, the title of the controls that follow.
     pub fn heading(c: *Column, title: []const u8) void {
         c.divider();
         c.canvas.textInRow(c.take(line_height), title, style.menu_text_dim);
     }
 
+    /// A thin line between groups of controls.
     pub fn divider(c: *Column) void {
         const row = c.take(17);
         c.canvas.rect(.{ .x = row.x, .y = row.y + row.h / 2, .w = row.w, .h = @max(1, @round(c.scale)) }, style.menu_line);

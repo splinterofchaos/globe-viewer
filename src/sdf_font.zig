@@ -64,6 +64,9 @@ pub const SdfFont = struct {
     io: std.Io,
     /// The file the atlas is kept in between runs (`save`), if any.
     kept_path: ?[]const u8,
+    /// The countries whose names are set in a font of their own before
+    /// the chosen one: that font's number among the fallbacks.
+    country_faces: []const CountryFace = &.{},
     /// Glyphs have been drawn that the file does not have.
     unsaved: bool = false,
 
@@ -74,6 +77,8 @@ pub const SdfFont = struct {
     /// which must outlive the font, is where its atlas is kept between
     /// runs: making a glyph's distance field is slow, and the glyphs of
     /// one run are mostly those of the last.
+    pub const CountryFace = struct { country: [4]u8, face: u8 };
+
     pub fn init(gpa: Allocator, io: std.Io, font_path: []const u8, fallback_paths: []const []const u8, kept_path: ?[]const u8) !SdfFont {
         var faces: Faces = try .open(gpa, io, font_path, fallback_paths, .{ .em_pixels = em_pixels });
         errdefer faces.deinit();
@@ -235,10 +240,13 @@ pub const SdfFont = struct {
 
     /// Sets a name out as a line of glyphs, each with its picture. False if
     /// the fonts cannot write all of it, or the atlas has no room.
-    fn write(context: *anyopaque, text: []const Codepoint, line: *labels.Line) bool {
+    fn write(context: *anyopaque, country: [4]u8, text: []const Codepoint, line: *labels.Line) bool {
         const font: *SdfFont = @ptrCast(@alignCast(context));
+        const first: usize = for (font.country_faces) |own| {
+            if (std.mem.eql(u8, &own.country, &country)) break own.face;
+        } else 0;
         var shaped: shaping.Line = .{};
-        if (!shaping.shape(&font.faces, text, &shaped)) return false;
+        if (!shaping.shape(&font.faces, text, first, &shaped)) return false;
 
         line.* = .{ .length = shaped.length, .clusters = shaped.clusters, .gaps = shaped.gaps };
         for (shaped.slice()) |glyph| {

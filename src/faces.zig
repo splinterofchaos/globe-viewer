@@ -113,23 +113,32 @@ pub const Faces = struct {
 
     /// The first of the fonts that has the code point, if any has.
     pub fn withCodepoint(faces: *Faces, codepoint: Codepoint) ?*const Face {
-        return faces.at(faces.indexWithCodepoint(codepoint) orelse return null);
+        return faces.at(faces.indexWithCodepoint(codepoint, 0) orelse return null);
     }
 
     /// The same, as the font's number: 0 for the chosen font, 1 for the
-    /// first fallback, and so on.
-    pub fn indexWithCodepoint(faces: *Faces, codepoint: Codepoint) ?usize {
+    /// first fallback, and so on. The font numbered `first` is tried
+    /// before all the others.
+    pub fn indexWithCodepoint(faces: *Faces, codepoint: Codepoint, first: usize) ?usize {
+        if (first != 0) if (faces.fallbackAt(first)) |face| if (face.has(codepoint)) return first;
         if (faces.chosen.has(codepoint)) return 0;
-        for (faces.fallback_paths, 0..) |path, i| {
-            if (i == faces.fallbacks.items.len) {
-                const size: Size = .{ .em_pixels = faces.chosen.emPixels() };
-                faces.fallbacks.appendAssumeCapacity(Face.open(faces.gpa, faces.io, path, size, &faces.chosen) catch null);
-            }
-            if (faces.fallbacks.items[i]) |*face| {
-                if (face.has(codepoint)) return i + 1;
-            }
+        for (1..faces.fallback_paths.len + 1) |index| {
+            const face = faces.fallbackAt(index) orelse continue;
+            if (face.has(codepoint)) return index;
         }
         return null;
+    }
+
+    /// The fallback with a number (1 for the first), read from disk with
+    /// those before it if it has not been; null if it cannot be read.
+    fn fallbackAt(faces: *Faces, index: usize) ?*const Face {
+        if (index > faces.fallback_paths.len) return null;
+        while (faces.fallbacks.items.len < index) {
+            const size: Size = .{ .em_pixels = faces.chosen.emPixels() };
+            const path = faces.fallback_paths[faces.fallbacks.items.len];
+            faces.fallbacks.appendAssumeCapacity(Face.open(faces.gpa, faces.io, path, size, &faces.chosen) catch null);
+        }
+        return if (faces.fallbacks.items[index - 1]) |*face| face else null;
     }
 
     /// The font with a number that `indexWithCodepoint` gave.

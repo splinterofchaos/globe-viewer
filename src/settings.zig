@@ -77,6 +77,17 @@ pub const Settings = struct {
         show: bool = true,
         /// One of the fonts that fonts.zig finds, by name.
         font: []const u8 = "Bookman Old Style",
+        /// Countries whose names, and whose regions' names, are set in a
+        /// font of their own, with `font` for what it lacks. The defaults
+        /// are for Han unification: Japan, China and Taiwan write some
+        /// code points differently, and each has its font.
+        country_fonts: []const CountryFont = &.{
+            .{ .country = "JPN", .font = "NotoSansJP-Medium" },
+            .{ .country = "CHN", .font = "NotoSansSC-Medium" },
+            .{ .country = "TWN", .font = "NotoSansTC-Medium" },
+            .{ .country = "HKG", .font = "NotoSansTC-Medium" },
+            .{ .country = "MAC", .font = "NotoSansTC-Medium" },
+        },
         capitals: bool = true,
         /// Which of a country's names is written, and of a region's. An
         /// endonym (its name in the country's own language: "日本" for
@@ -158,11 +169,26 @@ pub const Settings = struct {
 
         pub const DisplayName = enum { english, endonym };
 
+        pub const CountryFont = struct {
+            /// Natural Earth's ADM0_A3 code.
+            country: []const u8,
+            /// One of the fonts that fonts.zig finds, by name.
+            font: []const u8,
+        };
+
+        pub fn sameCountryFonts(a: []const CountryFont, b: []const CountryFont) bool {
+            if (a.len != b.len) return false;
+            for (a, b) |ours, theirs| {
+                if (!std.mem.eql(u8, ours.country, theirs.country) or !std.mem.eql(u8, ours.font, theirs.font)) return false;
+            }
+            return true;
+        }
+
         pub fn sameAs(a: Names, b: Names) bool {
             inline for (@typeInfo(Names).@"struct".fields) |field| {
                 const ours = @field(a, field.name);
                 const theirs = @field(b, field.name);
-                const same = if (field.type == []const u8) std.mem.eql(u8, ours, theirs) else ours == theirs;
+                const same = if (field.type == []const u8) std.mem.eql(u8, ours, theirs) else if (field.type == []const CountryFont) sameCountryFonts(ours, theirs) else ours == theirs;
                 if (!same) return false;
             }
             return true;
@@ -437,6 +463,8 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
+    // A setting the file lacks takes its default, and one that is no longer
+    // a setting is passed over.
     const partial = try parse(arena,
         \\{"gone":1,"search":{"lakes":false},"cities":{"country_names":"avoid"}}
     );
@@ -444,5 +472,3 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(partial.cities.over_country_names);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
 }
-    // A setting the file lacks takes its default, and one that is no longer
-    // a setting is passed over.

@@ -182,9 +182,14 @@ const App = struct {
     /// names on screen were laid out with (null before the first time).
     countries: []labels.Country = &.{},
     fonts: []const fonts_zig.Font = &.{},
+    /// Those and the fonts for other scripts: what a country's own font
+    /// can be.
+    country_fonts: []const fonts_zig.Font = &.{},
+    menu_lists: menu_zig.Lists = .{},
     fallback_fonts: []const []const u8 = &.{},
     name_font: ?SdfFont = null,
     name_font_name: []const u8 = "",
+    name_font_countries: []const Settings.Names.CountryFont = &.{},
     names_shown: ?Settings.Names = null,
     name_vertices: std.ArrayList(labels.Vertex) = .empty,
     /// The names of the entered country's regions, which are laid out a
@@ -338,6 +343,7 @@ fn onInit() callconv(.c) void {
 fn start() !void {
     app.exe_dir = try std.process.executableDirPathAlloc(app.io, app.arena);
     app.settings_path = try std.fs.path.join(app.arena, &.{ app.exe_dir, settings_zig.file_name });
+    app.assets_dir = try findAssets();
     app.settings = settings_zig.load(app.io, app.arena, app.settings_path);
 
     app.renderer = try Renderer.init(app.gpa);
@@ -346,13 +352,13 @@ fn start() !void {
     inline for (.{ "world_50m.bin", "world_10m.bin" }, &app.meshes) |file_name, *mesh| {
         const bytes = try readAsset(file_name);
         mesh.* = try MapMesh.init(app.gpa, try wf.World.parse(bytes));
-    app.assets_dir = try findAssets();
     }
     app.regions = try wf.World.parse(try readAsset("regions.bin"));
     app.region_mesh = try .init(app.gpa, app.regions);
 
     const fonts_folder = try std.fs.path.join(app.arena, &.{ app.assets_dir, "fonts" });
     app.fonts = fonts_zig.find(app.io, app.arena, fonts_folder) catch &.{};
+    app.country_fonts = try std.mem.concat(app.arena, fonts_zig.Font, &.{ app.fonts, fonts_zig.findForScripts(app.io, app.arena, fonts_folder) catch &.{} });
     app.fallback_fonts = fonts_zig.findFallbacks(app.io, app.arena, fonts_folder) catch &.{};
 
     const menu_font = try std.fs.path.join(app.arena, &.{ fonts_folder, fonts_zig.default_name ++ ".ttf" });
@@ -368,6 +374,12 @@ fn start() !void {
     for (towns, app.cities.cities) |*town, city| {
         town.* = .{ .name = city.name, .position = city.position, .min_zoom = city.min_zoom, .country = city.country };
     }
+    // Small countries and lakes are only in the detailed map.
+    var countries: std.ArrayList(menu_zig.Lists.Country) = .empty;
+    for (app.meshes[1].world.features) |*feature| {
+        if (feature.kind == .country) try countries.append(app.arena, .{ .name = app.meshes[1].world.str(feature.name), .code = std.mem.sliceTo(&feature.code, 0) });
+    }
+    app.menu_lists = try .init(app.arena, app.fonts, app.country_fonts, countries.items);
     app.places = try places_zig.list(app.arena, app.meshes[1].world, app.regions, towns);
 
     app.names_arena = .init(app.gpa);
@@ -576,9 +588,10 @@ fn syncNames() void {
     app.region_names_shown = regions_wanted;
     if (!wanted.show) return;
 
-    const font_changed = app.name_font == null or !std.mem.eql(u8, app.name_font_name, wanted.font);
+    const font_changed = app.name_font == null or !std.mem.eql(u8, app.name_font_name, wanted.font) or
+        !Settings.Names.sameCountryFonts(app.name_font_countries, wanted.country_fonts);
     if (font_changed) {
-        const new_font = loadNameFont(wanted.font) catch |err| failed: {
+        const new_font = loadNameFont(wanted.font, wanted.country_fonts) catch |err| failed: {
             std.log.err("could not use the font {s}: {s}", .{ wanted.font, @errorName(err) });
             break :failed null;
         };
@@ -586,6 +599,7 @@ fn syncNames() void {
             if (app.name_font) |*old| old.deinit();
             app.name_font = font;
             app.name_font_name = wanted.font;
+            app.name_font_countries = wanted.country_fonts;
         }
     }
     // With no font at all (not even the previous one) there are no names.
@@ -694,19 +708,41 @@ fn layOutRegionNames() void {
 }
 
 /// Makes the names' font from the font file of that name.
-fn loadNameFont(name: []const u8) !SdfFont {
+/// `country_fonts` are the countries that have a font of their own.
+fn loadNameFont(name: []const u8, country_fonts: []const Settings.Names.CountryFont) !SdfFont {
     for (app.fonts) |font| {
         if (!std.mem.eql(u8, font.name, name)) continue;
+        // A country's font is one of the fallbacks, or is put after them.
+        var fallbacks: std.ArrayList([]const u8) = .empty;
+        try fallbacks.appendSlice(app.arena, app.fallback_fonts);
+        var country_faces: std.ArrayList(SdfFont.CountryFace) = .empty;
+        for (country_fonts) |own| {
+            const path = for (app.country_fonts) |candidate| {
+                if (std.mem.eql(u8, candidate.name, own.font)) break candidate.path;
+            } else continue;
+            if (std.mem.eql(u8, path, font.path) or own.country.len > 3) continue;
+            const index = for (fallbacks.items, 0..) |fallback, i| {
+                if (std.mem.eql(u8, fallback, path)) break i;
+            } else added: {
+                try fallbacks.append(app.arena, path);
+                break :added fallbacks.items.len - 1;
+            };
+            var code: [4]u8 = @splat(0);
+            @memcpy(code[0..own.country.len], own.country);
+            try country_faces.append(app.arena, .{ .country = code, .face = @intCast(index + 1) });
+        }
         // Its glyphs' distance fields are kept from one run to the next.
         const kept = try std.fmt.allocPrint(app.arena, "{s}.sdf", .{font.name});
-        return SdfFont.init(app.gpa, app.io, font.path, app.fallback_fonts, try std.fs.path.join(app.arena, &.{ app.exe_dir, "cache", kept }));
+        var loaded = try SdfFont.init(app.gpa, app.io, font.path, fallbacks.items, try std.fs.path.join(app.arena, &.{ app.exe_dir, "cache", kept }));
+        loaded.country_faces = country_faces.items;
+        return loaded;
     }
     // A font that this computer lacks: one that every Windows has, and
     // failing that the app's own.
     for ([_][]const u8{ fonts_zig.windows_fallback_name, fonts_zig.default_name }) |instead| {
         if (std.mem.eql(u8, name, instead)) continue;
         for (app.fonts) |font| {
-            if (std.mem.eql(u8, font.name, instead)) return loadNameFont(instead);
+            if (std.mem.eql(u8, font.name, instead)) return loadNameFont(instead, country_fonts);
         }
     }
     return error.FontNotFound;
@@ -838,6 +874,8 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         // editor, which may also make it the fullwidth form.
         .CHAR => if (app.menu.number_entry.editing != null) {
             app.menu.number_entry.insert(event.char_code);
+        } else if (app.menu.overlay.typing()) {
+            app.menu.overlay.insert(event.char_code);
         } else if (app.plus_key_pasted and (event.char_code == '+' or event.char_code == 0xFF0B)) {
             app.plus_key_pasted = false;
         } else if (app.search.focused) {
@@ -853,7 +891,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         // has one in its name. It is taken from the key press, whose
         // character sokol gives by the keyboard layout (ToUnicode); the
         // WM_CHAR that follows is then skipped.
-        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (isPlusKey(event) and !app.search.focused and !app.sources.open) {
+        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (app.menu.overlay.typing()) listKey(event) else if (isPlusKey(event) and !app.search.focused and !app.sources.open) {
             if (!event.key_repeat) pasteIntoSearch();
             app.plus_key_pasted = true;
         } else if (app.search.focused) searchKey(event) else if (app.sources.open) switch (event.key_code) {
@@ -978,18 +1016,27 @@ fn editModifiers(event: sapp.Event) text_field.Modifiers {
 /// matches.
 fn searchKey(event: sapp.Event) void {
     const box = &app.search;
+    if (clipboardKey(event)) |key| return clipboard(box, key);
     if (editKey(event)) |key| return box.press(.{ .edit = key }, editModifiers(event));
     switch (event.key_code) {
         .ESCAPE => box.focused = false,
         .ENTER, .KP_ENTER => box.press(.enter, .{}),
         .UP => box.press(.up, .{}),
         .DOWN => box.press(.down, .{}),
-        .DELETE => if (!repeated) cutFromSearch(),
-        .INSERT => if (!repeated) {
-            if (shift) pasteIntoSearch() else if (ctrl) copyFromSearch();
-        },
-        .C => if (ctrl and !repeated) copyFromSearch(),
-        .X => if (ctrl and !repeated) cutFromSearch(),
+        .F11 => sapp.toggleFullscreen(),
+        else => {},
+    }
+}
+
+/// A key pressed while a dropdown's list is open that has a field to type
+/// in: the keys of a single-line edit control; Enter picks the first
+/// option listed and Escape shuts the list.
+fn listKey(event: sapp.Event) void {
+    const list = &app.menu.overlay;
+    if (editKey(event)) |key| return list.press(key, editModifiers(event));
+    switch (event.key_code) {
+        .ESCAPE => list.open = null,
+        .ENTER, .KP_ENTER => list.take_first = true,
         .F11 => sapp.toggleFullscreen(),
         else => {},
     }
@@ -1000,6 +1047,7 @@ fn searchKey(event: sapp.Event) void {
 /// typed and Escape discards it.
 fn numberKey(event: sapp.Event) void {
     const entry = &app.menu.number_entry;
+    if (clipboardKey(event)) |key| return clipboard(entry, key);
     if (editKey(event)) |key| return entry.press(key, editModifiers(event));
     switch (event.key_code) {
         .ESCAPE => entry.cancel(),
@@ -1020,7 +1068,6 @@ fn aspect() f64 {
 }
 
 /// The cursor in framebuffer pixels from the top-left corner, or null when
-    if (clipboardKey(event)) |key| return clipboard(box, key);
 /// it is outside the window.
 fn mousePixels() ?[2]f32 {
     if (app.options.fixed_cursor) |fixed| {
@@ -1054,7 +1101,6 @@ fn overMenu() bool {
 }
 
 // ---------------------------------------------------------------------------
-    if (clipboardKey(event)) |key| return clipboard(entry, key);
 // Each frame
 
 fn onFrame() callconv(.c) void {
@@ -1093,7 +1139,7 @@ fn onFrame() callconv(.c) void {
     // The menu and the list of shortcuts open in the same place, so one
     // at a time: whichever was opened last.
     const menu_was_open = app.menu.open;
-    const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.fonts);
+    const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.menu_lists);
     // An input method editor is only wanted while a name is being typed.
     ime.setEnabled(app.search.focused);
     app.search.composing = ime.composition();
@@ -1371,6 +1417,7 @@ fn countryOf(place: places_zig.Place) ?[4]u8 {
     }
 }
 
+/// Sets the camera off toward a place that was searched for.
 fn flyTo(place: places_zig.Place) void {
     const search = app.settings.search;
     app.entered = countryOf(place);
@@ -1433,7 +1480,6 @@ fn update(dt: f64) void {
         if (flight.isOver()) app.flight = null;
     }
 
-/// Sets the camera off toward a place that was searched for.
     // Ease the altitude toward its target. Working with the logarithm makes
     // every scroll notch feel the same size at any zoom level.
     const log_now = @log(camera.altitude());
@@ -1454,7 +1500,7 @@ fn update(dt: f64) void {
     // that crosses the same share of the view at any altitude.
     const turn_east = @as(f64, @floatFromInt(@intFromBool(app.turning[1]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[0])));
     const turn_north = @as(f64, @floatFromInt(@intFromBool(app.turning[2]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[3])));
-    const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null;
+    const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null and !app.menu.overlay.typing();
     if (globe_has_keys and app.grabbed == null and (turn_east != 0 or turn_north != 0)) {
         callOffFlight();
         app.spin = .{ 0, 0 };
@@ -1569,6 +1615,7 @@ fn enteredFrame() ?renderer_zig.Entered {
     };
 }
 
+/// Puts the name of what the cursor is on next to the cursor.
 fn drawNameTag() void {
     const hit = app.hovered orelse return;
     const mouse = mousePixels() orelse return;
@@ -1631,7 +1678,6 @@ fn openInBrowser(address: []const u8) void {
     const length = std.unicode.utf8ToUtf16Le(buffer[0 .. buffer.len - 1], address) catch return;
     buffer[length] = 0;
     const sw_shownormal = 1;
-/// Puts the name of what the cursor is on next to the cursor.
     _ = ShellExecuteW(null, std.unicode.utf8ToUtf16LeStringLiteral("open"), buffer[0..length :0], null, null, sw_shownormal);
 }
 

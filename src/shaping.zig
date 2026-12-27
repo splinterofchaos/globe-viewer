@@ -96,7 +96,8 @@ pub const Line = struct {
 
 /// Shapes `text` (in logical order) into `line`. False if no font has a
 /// glyph for one of its code points, or it is too long; `line` is then worthless.
-pub fn shape(faces: *Faces, text: []const Codepoint, line: *Line) bool {
+/// The font numbered `preferred` is tried before the chosen one and the rest.
+pub fn shape(faces: *Faces, text: []const Codepoint, preferred: usize, line: *Line) bool {
     line.* = .{};
     if (text.len == 0) return true;
     if (text.len > codepoints_zig.longest) return false;
@@ -118,7 +119,7 @@ pub fn shape(faces: *Faces, text: []const Codepoint, line: *Line) bool {
                 continue;
             }
         }
-        face_of[i] = @intCast(faces.indexWithCodepoint(codepoint) orelse return false);
+        face_of[i] = @intCast(faces.indexWithCodepoint(codepoint, preferred) orelse return false);
     }
 
     // 2. and 3. The runs, shaped and put side by side.
@@ -279,7 +280,7 @@ fn testFaces() !Faces {
 
 fn testShape(faces: *Faces, name: []const u8, line: *Line) !void {
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
-    try testing.expect(shape(faces, codepoints_zig.spell(&buffer, name, false), line));
+    try testing.expect(shape(faces, codepoints_zig.spell(&buffer, name, false), 0, line));
 }
 
 test "an English name is one glyph a code point, in visual order, with a gap between each two" {
@@ -321,7 +322,7 @@ test "a code point the chosen font lacks comes from a fallback" {
     try testing.expectEqual(@as(u8, 2), line.glyphs[0].face);
     // And a name no font here can write is refused.
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
-    try testing.expect(!shape(&faces, codepoints_zig.spell(&buffer, "ไทย", false), &line));
+    try testing.expect(!shape(&faces, codepoints_zig.spell(&buffer, "ไทย", false), 0, &line));
 }
 
 test "Arabic runs from the right, and its glyphs are the joining forms" {

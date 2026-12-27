@@ -206,13 +206,14 @@ pub const Block = struct {
 pub const Font = struct {
     context: *anyopaque,
     /// Sets `text` (code points in logical order) out as a line of glyphs.
-    /// False if the fonts lack a glyph for any of it.
-    writeFn: *const fn (context: *anyopaque, text: []const Codepoint, line: *Line) bool,
+    /// False if the fonts lack a glyph for any of it. `country` is the code
+    /// of the country whose name it is, which may have a font of its own.
+    writeFn: *const fn (context: *anyopaque, country: [4]u8, text: []const Codepoint, line: *Line) bool,
     /// A spot in the font's atlas that is solid, for drawing plain shapes.
     solid_uv: [2]f32 = .{ 0, 0 },
 
-    pub fn write(font: Font, text: []const Codepoint, line: *Line) bool {
-        return font.writeFn(font.context, text, line);
+    pub fn write(font: Font, country: [4]u8, text: []const Codepoint, line: *Line) bool {
+        return font.writeFn(font.context, country, text, line);
     }
 };
 
@@ -501,9 +502,9 @@ pub fn setName(country: Country, names: Names, font: Font, block: *Block) ?SetNa
     var widths: [line_breaks.most_pieces]f64 = undefined;
     var spaces: [line_breaks.most_pieces]f64 = undefined;
     var scratch: Line = .{};
-    const space: f64 = if (font.write(&[_]Codepoint{' '}, &scratch)) scratch.length else 0;
+    const space: f64 = if (font.write(country.code, &[_]Codepoint{' '}, &scratch)) scratch.length else 0;
     for (pieces, 0..) |piece, i| {
-        if (!font.write(text[piece.first..piece.last], &scratch)) return best;
+        if (!font.write(country.code, text[piece.first..piece.last], &scratch)) return best;
         widths[i] = scratch.length;
         spaces[i] = if (i + 1 < pieces.len and pieces[i + 1].first > piece.last) space else 0;
     }
@@ -516,7 +517,7 @@ pub fn setName(country: Country, names: Names, font: Font, block: *Block) ?SetNa
         var first_piece: usize = 0;
         var written = true;
         for (ends, 0..) |end, line| {
-            written = written and font.write(text[pieces[first_piece].first..pieces[end - 1].last], &trial.lines[line]);
+            written = written and font.write(country.code, text[pieces[first_piece].first..pieces[end - 1].last], &trial.lines[line]);
             first_piece = end;
         }
         if (!written) continue;
@@ -565,10 +566,10 @@ fn wantOf(block: *const Block, country: Country, names: Names) Want {
 fn writeName(country: Country, names: Names, font: Font, buffer: *[codepoints_zig.longest]Codepoint, line: *Line) []const Codepoint {
     if (names.display_name == .endonym) {
         const endonym = endonymText(country, names.capitals, buffer);
-        if (endonym.len > 0 and font.write(endonym, line)) return endonym;
+        if (endonym.len > 0 and font.write(country.code, endonym, line)) return endonym;
     }
     const english = codepoints_zig.spell(buffer, country.name, names.capitals);
-    if (font.write(english, line)) return english;
+    if (font.write(country.code, english, line)) return english;
     line.* = .{};
     return english[0..0];
 }
@@ -578,7 +579,7 @@ fn writeName(country: Country, names: Names, font: Font, buffer: *[codepoints_zi
 pub fn writeEndonym(country: Country, capitals: bool, font: Font, line: *Line) bool {
     var buffer: [codepoints_zig.longest]Codepoint = undefined;
     const endonym = endonymText(country, capitals, &buffer);
-    return endonym.len > 0 and font.write(endonym, line);
+    return endonym.len > 0 and font.write(country.code, endonym, line);
 }
 
 /// A country's endonym as code points: empty if it has none.
@@ -1674,7 +1675,7 @@ const TestFont = struct {
         return .{ .context = test_font, .writeFn = write };
     }
 
-    fn write(context: *anyopaque, text: []const Codepoint, line: *Line) bool {
+    fn write(context: *anyopaque, _: [4]u8, text: []const Codepoint, line: *Line) bool {
         const test_font: *const TestFont = @ptrCast(@alignCast(context));
         line.* = .{};
         for (text) |codepoint| {
@@ -1773,8 +1774,8 @@ test "the lines of a block are written one above the other, the first on top" {
     defer out.deinit(testing.allocator);
     // The test font's glyphs have no pictures; give each a square one.
     const Pictured = struct {
-        fn write(context: *anyopaque, text: []const Codepoint, line: *Line) bool {
-            if (!TestFont.write(context, text, line)) return false;
+        fn write(context: *anyopaque, country: [4]u8, text: []const Codepoint, line: *Line) bool {
+            if (!TestFont.write(context, country, text, line)) return false;
             for (line.glyphs[0..line.count], 0..) |*glyph, i| {
                 glyph.picture = .{ .x1 = 1, .y1 = 1 };
                 glyph.x = @floatFromInt(i);

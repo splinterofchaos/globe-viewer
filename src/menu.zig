@@ -57,6 +57,53 @@ pub fn nearControls(mouse: ?Point, scale: f32) bool {
     return at[0] >= 0 and at[1] >= 0 and at[0] < reach + (gear_size + 8) * scale and at[1] < reach;
 }
 
+/// What the menu's dropdowns offer that is found while the app runs. The
+/// app makes it once; all of it outlives the menu.
+pub const Lists = struct {
+    /// The fonts on offer for the names.
+    fonts: []const Font = &.{},
+    font_options: []const ui.Option = &.{},
+    /// The fonts a country can have of its own.
+    country_fonts: []const Font = &.{},
+    country_font_options: []const ui.Option = &.{},
+    /// The countries, in the order of their English names.
+    countries: []const Country = &.{},
+    country_options: []const ui.Option = &.{},
+    /// For the lists among the settings, which the menu makes anew to
+    /// change.
+    arena: std.mem.Allocator = undefined,
+
+    pub const Country = struct {
+        name: []const u8,
+        /// Natural Earth's ADM0_A3.
+        code: []const u8,
+    };
+
+    /// `countries` is sorted here.
+    pub fn init(arena: std.mem.Allocator, fonts: []const Font, country_fonts: []const Font, countries: []Country) !Lists {
+        std.mem.sort(Country, countries, {}, struct {
+            fn lessThan(_: void, a: Country, b: Country) bool {
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+            }
+        }.lessThan);
+        const font_options = try arena.alloc(ui.Option, fonts.len);
+        for (font_options, fonts) |*option, font| option.* = .{ .label = font.name };
+        const country_font_options = try arena.alloc(ui.Option, country_fonts.len);
+        for (country_font_options, country_fonts) |*option, font| option.* = .{ .label = font.name };
+        const country_options = try arena.alloc(ui.Option, countries.len);
+        for (country_options, countries) |*option, country| option.* = .{ .label = country.name };
+        return .{
+            .fonts = fonts,
+            .font_options = font_options,
+            .country_fonts = country_fonts,
+            .country_font_options = country_font_options,
+            .countries = countries,
+            .country_options = country_options,
+            .arena = arena,
+        };
+    }
+};
+
 pub const Menu = struct {
     open: bool = false,
     /// How far the gear is slid into the window, 0 to 1; set by the app
@@ -94,9 +141,14 @@ pub const Menu = struct {
     }
 
     /// Draws the menu and lets it react to the mouse. Returns true when a
-    /// setting was changed. `fonts` are the fonts on offer for the names.
-    pub fn frame(menu: *Menu, canvas: *Canvas, input: ui.Input, dt: f32, scale: f32, window: Point, settings: *Settings, fonts: []const Font) bool {
+    /// setting was changed.
+    pub fn frame(menu: *Menu, canvas: *Canvas, given: ui.Input, dt: f32, scale: f32, window: Point, settings: *Settings, lists: Lists) bool {
         const s = scale;
+        // The wheel over an open dropdown's list scrolls that list alone.
+        var input = given;
+        if (given.mouse) |mouse| if (menu.overlay.covers(mouse)) {
+            input.wheel = 0;
+        };
         // A number typed in and committed by the app (Enter, or a click
         // outside the menu) counts as changed this frame.
         var changed = menu.number_entry.committed;
@@ -152,7 +204,7 @@ pub const Menu = struct {
         menu.panel_area = panel;
 
         menu.overlay.begin();
-        defer menu.overlay.frame(canvas, input, s, window, dt);
+        defer menu.overlay.frame(canvas, given, s, window, dt);
         canvas.setClip(panel);
         defer canvas.setClip(null);
         canvas.roundedRect(panel, 10 * s, style.menu_background);
@@ -203,7 +255,7 @@ pub const Menu = struct {
                 .number_entry = &menu.number_entry,
             };
             switch (section) {
-                .display => displaySection(&column, settings, fonts, &menu.groups),
+                .display => displaySection(&column, settings, lists, &menu.groups),
                 .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
@@ -245,7 +297,7 @@ fn drawGear(canvas: *Canvas, center: Point, radius: f32, rotation: f32, color: c
 // What is in each section.
 
 /// How the globe is drawn, one subsection for each `Group`.
-fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, groups: *[group_count]ui.Subsection) void {
+fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists, groups: *[group_count]ui.Subsection) void {
     const names = &settings.names;
     const render = &settings.render;
     for (groups, 0..) |*state, i| {
@@ -254,7 +306,7 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
             .map => mapGroup(column, render, names),
             .regions => regionsGroup(column, &settings.regions),
             .cities => citiesGroup(column, &settings.cities),
-            .calligraphy => calligraphyGroup(column, names, fonts),
+            .calligraphy => calligraphyGroup(column, names, lists),
             .terrain => terrainGroup(column, render),
             .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0),
             .graphics => graphicsGroup(column, render),
@@ -277,7 +329,7 @@ fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
     column.toggle("Name the region in the tooltip", &regions.in_name_tag);
 }
 
-/// PROTOTYPE (branch cities-test): city markers and names; see cities.zig.
+/// City markers and names; see cities.zig.
 fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.toggle("Cities", &cities.show);
     var mark: usize = @intFromEnum(cities.capital_mark);
@@ -304,7 +356,13 @@ fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
 }
 
 /// How the names are set and fitted to their countries; see labels.zig.
-fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, fonts: []const Font) void {
+fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists) void {
+    var font: usize = indexOfFont(lists.fonts, names.font);
+    column.dropdownOfList(@intFromPtr(&names.font), "Font", lists.font_options, &font);
+    if (font < lists.fonts.len) names.font = lists.fonts[font].name;
+    countryFonts(column, names, lists) catch {};
+    column.divider();
+
     column.toggle("ALLCAPS", &names.capitals);
     column.number("Opacity", &names.strength, .{});
     column.number("Halo", &names.halo, .{});
@@ -329,18 +387,40 @@ fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, fonts: []const F
     column.number("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
-    column.divider();
+}
 
-    var font: usize = fonts.len;
+/// Where a font of that name is in a list; its length if nowhere.
+fn indexOfFont(fonts: []const Font, name: []const u8) usize {
     for (fonts, 0..) |candidate, i| {
-        if (std.mem.eql(u8, candidate.name, names.font)) font = i;
+        if (std.mem.eql(u8, candidate.name, name)) return i;
     }
-    var font_names: [64][]const u8 = undefined;
-    const count = @min(fonts.len, font_names.len);
-    for (font_names[0..count], fonts[0..count]) |*name, candidate| name.* = candidate.name;
-    column.choice("Font", font_names[0..count], &font);
-    if (font < count) names.font = fonts[font].name;
-    column.note("To add a font, put its .ttf file in the assets/fonts folder.");
+    return fonts.len;
+}
+
+/// The countries that have a font of their own: a dropdown each, with a
+/// button that takes the country off the list, and a button to add one.
+fn countryFonts(column: *ui.Column, names: *Settings.Names, lists: Lists) !void {
+    const CountryFont = Settings.Names.CountryFont;
+    column.heading("Font by country");
+    for (names.country_fonts, 0..) |own, i| {
+        const name = for (lists.countries) |country| {
+            if (std.mem.eql(u8, country.code, own.country)) break country.name;
+        } else own.country;
+        const shown = indexOfFont(lists.country_fonts, own.font);
+        var chosen = shown;
+        const removed = column.removableDropdown(@intFromPtr(own.country.ptr), name, lists.country_font_options, &chosen);
+        if (!removed and chosen == shown) continue;
+        const changed = try lists.arena.dupe(CountryFont, names.country_fonts);
+        if (chosen < lists.country_fonts.len) changed[i].font = lists.country_fonts[chosen].name;
+        names.country_fonts = if (removed) try std.mem.concat(lists.arena, CountryFont, &.{ changed[0..i], changed[i + 1 ..] }) else changed;
+        return;
+    }
+    const added = column.addFromList(@intFromPtr(lists.country_options.ptr), lists.country_options) orelse return;
+    const code = lists.countries[added].code;
+    for (names.country_fonts) |own| {
+        if (std.mem.eql(u8, own.country, code)) return;
+    }
+    names.country_fonts = try std.mem.concat(lists.arena, CountryFont, &.{ names.country_fonts, &.{.{ .country = code, .font = names.font }} });
 }
 
 /// The relief: how far the height map displaces the land and the sea floor.

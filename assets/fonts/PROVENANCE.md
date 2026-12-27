@@ -27,19 +27,16 @@ glyphs to names that the chosen font cannot write (`src/fonts.zig`).
   parts of a syllable. The fonts hold the rules for it, and the app follows
   them with HarfBuzz, the standard text shaper (`src/shaping.zig`; its
   source and where it came from are in `third_party/harfbuzz`).
-- **Chinese characters, and why Noto Sans JP waits.** China, Taiwan,
-  Hong Kong and Japan draw some of the same characters a little
-  differently, and each has its font. The app takes each code point from the
-  first font that has it, whatever the country, so every Chinese character
-  comes from Noto Sans TC, or from Noto Sans SC where TC lacks it. For
-  臺灣 and 中华人民共和国 that gives the right forms (all seven characters
-  of the latter have the same outlines in both fonts). Of 日本, the 日 is the same in every one of these fonts and the 本
-  is not: Japan's has slightly different strokes, and the map shows
-  Taiwan's. (Checked by comparing the outlines in the font files.) 香港 and
-  澳門 are in Taiwan's forms as well; Hong Kong has a standard of its own
+- **Chinese characters, and a font by country.** China, Taiwan, Hong Kong
+  and Japan draw some of the same characters a little differently (Unicode
+  gives them one code point: Han unification), and each has its font. So
+  the app sets a country's names, and its regions', in a font chosen for
+  that country: Noto Sans JP for Japan, SC for China, and TC for Taiwan,
+  Hong Kong and Macau, unless the menu's "Font by country" says otherwise.
+  Any other country's Chinese characters come from Noto Sans TC, or from
+  Noto Sans SC where TC lacks them. Hong Kong has a standard of its own
   and a font for it (Noto Sans HK, in the same repository), which was not
-  fetched or compared. Using a font for one country alone needs the app to
-  choose fonts by country.
+  fetched or compared.
 - **Not chosen.** Noto Sans Thai and Noto Sans Lao are the modern "loopless"
   styles; there are also Noto Sans Thai Looped and Noto Sans Lao Looped, in
   the traditional style. Urdu is traditionally set in the sloping Nastaliq
@@ -286,7 +283,7 @@ glyphs to names that the chosen font cannot write (`src/fonts.zig`).
 ### `scripts/NotoSansJP-Medium.otf`
 
 - Font: Noto Sans JP Medium, Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603
-- Used for: Japan. Not in use yet; see the note on Chinese characters.
+- Used for: Japan; see the note on Chinese characters.
 - Copyright: © 2014-2021 Adobe (http://www.adobe.com/).
 - Licence: SIL Open Font License, Version 1.1 (http://scripts.sil.org/OFL)
 - Source: <https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/SubsetOTF/JP/NotoSansJP-Medium.otf>
