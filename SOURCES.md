@@ -1,7 +1,7 @@
 # Sources and licences
 
 This application was created with Anthropic's AI models, but many highly
-valuable sources of information were used. This section catelogues and
+valuable sources of information were used. This section catalogues and
 celebrates the accomplishments made by humans which made this vibe-coded
 garbage possible.
 
@@ -9,7 +9,7 @@ Source code is maintained at: TODO
 
 ## Map data
 
-### Natural Earth 
+### Natural Earth
 
 All public domain map data came from Natural Earth
 (<https://www.naturalearthdata.com>), and their repo at
@@ -19,17 +19,17 @@ about borders, the locations of cities, and data about each location.
 ### Wikidata
 
 Endonyms (country names in their native tongues) are based on each country's
-native language and name in that language in accordance with Wikidata.
+native language and name in that language in accordance with Wikidata
 (<https://www.wikidata.org>).
 
-Some changes from the wikidata set were made, such as to use 
+Some changes from the Wikidata set were made:
 
 - Comoros: Wikidata lists Comorian, Arabic and French as official
   languages. We chose Comorian because it is the most widely spoken of the
   three. Wikidata has no label in Comorian, so `Komori` comes from "Udzima wa
   Komori" (Union of the Comoros), which Wikidata records only as an alias.
-- Palestine: We went with the Arabic label, but Wikimedia didn't list an
-  official langauge.
+- Palestine: We went with the Arabic label, but Wikidata didn't list an
+  official language.
 
 ## Flags
 
@@ -132,6 +132,22 @@ Compiled into the app:
   and rasterisation, PNG decoding. stb_truetype has one local addition,
   marked in the file: cubic Bézier outlines are converted to quadratics so
   that its distance-field generator accepts OpenType/CFF fonts.
+- CDT 1.4.4 by Artem Amirkhanov and contributors
+  (<https://github.com/artem-ogre/CDT>), MPL 2.0, unmodified: the Delaunay
+  triangulation from which a country's medial axis is found, and the
+  constrained Delaunay triangulation of the map (see "Map triangulation").
+  Its geometric predicates are by William C. Lenthe, BSD 3-Clause licence,
+  after Shewchuk's robust predicates
+  (<https://www.cs.cmu.edu/~quake/robust.html>). It also contains a
+  selection routine copied from LLVM's libc++.
+- utf8proc 2.12.0 (<https://github.com/JuliaStrings/utf8proc>), by Jan
+  Behrens and the Public Software Group, now maintained by the Julia
+  language's developers, MIT licence: Unicode character properties. Its tables are derived from the Unicode Character Database
+  18.0.0 by Unicode, Inc. (<https://www.unicode.org/ucd/>), under the
+  Unicode data licence. They give the capitals of names set in uppercase,
+  the case folding and decomposition by which a search ignores capitals
+  and diacritics, and the grapheme cluster boundaries the search box's
+  caret moves by.
 - The mingw-w64 runtime (<https://www.mingw-w64.org>), Zope Public License
   2.1, and LLVM's libc++, libc++abi and libunwind
   (<https://libcxx.llvm.org>), Apache 2.0 with LLVM exceptions: the C and
@@ -141,12 +157,12 @@ Additional resources:
 
 - sokol-shdc by Andre Weissflog (<https://github.com/floooh/sokol-tools>),
   MIT licence: shader cross-compilation.
-- CDT 1.4.4 by Artem Amirkhanov and contributors
-  (<https://github.com/artem-ogre/CDT>), MPL 2.0: constrained Delaunay
-  triangulation in the map baker.
 - Python with NumPy and Pillow: builds the height map.
 
 ### Map triangulation
+
+The map's polygons are triangulated ahead of time by CDT, whose
+documentation cites these:
 
 - Anglada, M.V. (1997). *An improved incremental algorithm for constructing
   restricted Delaunay triangulations*. Computers & Graphics, 21(2).
@@ -169,18 +185,13 @@ wiki (<https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames>).
 
 A name follows the country's medial axis, approximated by the Voronoi
 vertices of points sampled along its border. The border is simplified by
-Ramer–Douglas–Peucker and triangulated by Bowyer–Watson.
+Ramer–Douglas–Peucker and triangulated by CDT.
 
 - Blum, H. (1967). *A transformation for extracting new descriptors of
   shape*. In Models for the Perception of Speech and Visual Form, MIT
   Press.
 - Delaunay, B. (1934). *Sur la sphère vide*. Bulletin de l'Académie des
   Sciences de l'URSS, 6.
-- Bowyer, A. (1981). *Computing Dirichlet tessellations*. The Computer
-  Journal, 24(2). <https://doi.org/10.1093/comjnl/24.2.162>
-- Watson, D.F. (1981). *Computing the n-dimensional Delaunay tessellation
-  with application to Voronoi polytopes*. The Computer Journal, 24(2).
-  <https://doi.org/10.1093/comjnl/24.2.167>
 - Ramer, U. (1972). *An iterative procedure for the polygonal approximation
   of plane curves*. Computer Graphics and Image Processing, 1(3).
 - Douglas, D., and Peucker, T. (1973). *Algorithms for the reduction of the
@@ -218,15 +229,6 @@ and others.
 - Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.
   <https://doi.org/10.1145/800059.801126>
 
-### Sea floor
-
-When the sea floor is not drawn as a mesh, it is found per pixel by relief
-mapping.
-
-- Policarpo, F., Oliveira, M.M., and Comba, J.L.D. (2005). *Real-time
-  relief mapping on arbitrary polygonal surfaces*. Symposium on Interactive
-  3D Graphics and Games. <https://doi.org/10.1145/1053427.1053453>
-
 ### Picking
 
 The place under the cursor is found by a point-in-polygon test with the
@@ -251,6 +253,12 @@ This text is a CommonMark subset (<https://spec.commonmark.org/>). Typing
 with an input method editor goes through the
 Win32 Input Method Manager
 (<https://learn.microsoft.com/en-us/windows/win32/intl/input-method-manager>).
+
+The search box moves its caret by extended grapheme clusters, which
+utf8proc finds by the rules of the annex.
+
+- Hadley, J. (ed.) (2026). *Unicode Standard Annex 29: Unicode Text
+  Segmentation*, revision 49. <https://www.unicode.org/reports/tr29/>
 
 ## Additional sources
 
@@ -278,7 +286,7 @@ below, from these files:
 - mingw-w64 runtime: `licences/mingw-w64.txt`
 - sokol and sokol-zig: `licences/sokol.txt`, `licences/sokol-zig.txt`
 - stb: `licences/stb.txt`
+- utf8proc and its Unicode data: `licences/utf8proc.md`
+- CDT: `third_party/CDT/LICENSE`, and for its geometric predicates
+  `licences/cdt-predicates.txt`
 - Noto fonts: `assets/fonts/OFL.txt`
-
-CDT's licence (MPL 2.0) covers its source and stays with it in
-`third_party/CDT/LICENSE`.

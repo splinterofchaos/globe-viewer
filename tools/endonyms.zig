@@ -1,29 +1,40 @@
-//! Endonyms: what each country is called in its own language, for the
-//! "Endonyms" switch in the Names menu. The baker stores them in the map
-//! files beside the English names.
+//! Endonyms: each country's name in an official language of its own,
+//! keyed by Natural Earth's ADM0_A3. `zig build bake` stores them in the
+//! world files beside the English names; the "Endonyms" switch in the Names
+//! menu shows them.
 //!
-//! These are a map-maker's choices, so they are a table to edit:
+//! Wikidata is the authority: the app does not arbitrate what a country is
+//! called in its own language. An entry is Wikidata's name for the country
+//! in the language chosen below.
 //!
-//! - The everyday short name is used, not the formal one: "Türkiye", not
-//!   "Türkiye Cumhuriyeti".
-//! - A country with several languages gets the name in the one most of its
-//!   people speak ("Schweiz", "België").
-//! - A country is left out when its own name is the English one already
-//!   (France, Chile, Kenya, and the countries where English is the language
-//!   of government), and then the English name is shown.
-//! - Names are typed in the order they are read, whichever way the script
-//!   runs, and an editor may show a right-to-left name's line of the table
-//!   in a confusing order. The app's shaper (src/shaping.zig) turns them
-//!   round, joins Arabic letters and stacks the syllables of the Indian
-//!   scripts.
-//! - Arabic is written without its vowel marks, as on signs and maps, but
-//!   for Oman's, which tells it from Amman.
+//! Rules for an entry:
 //!
-//! `capitals` is only for a name whose capitals the usual rules get wrong
-//! (Turkish has a dotted capital İ).
+//! - Form: Wikidata's label in that language, verbatim. That is the common
+//!   name for most countries ("Türkiye") and the full one for some
+//!   ("中华人民共和国"); the table neither shortens nor vocalises it.
+//! - Language: an official language of the country, not the most widely
+//!   spoken one ("Sénégal", not Wolof "Senegaal"). Among several official
+//!   languages, the one with the most speakers there ("Schweiz", "België").
+//! - No entry where that name equals the English one (France, Chile, Kenya,
+//!   and the countries governed in English). The English name is shown.
+//! - Encoding: UTF-8 in logical order. An editor's bidi layout may display
+//!   the line of a right-to-left entry reordered; the bytes are not. Joining
+//!   forms, reordering and conjuncts are the shaper's work (src/shaping.zig).
+//!   A ZERO WIDTH JOINER that a conjunct needs (Sinhala rakaransaya) is
+//!   written as an escape, to be visible.
+//!
+//! Verification: `python tools/check_endonyms.py` compares every entry with
+//! the Wikidata item that Natural Earth's WIKIDATAID gives for the country.
+//! An entry is attested if, after NFC normalisation, it equals the item's
+//! native label (P1705) or its label in an official language (P37). A match
+//! only on an alias, short name (P1813) or official name (P1448), or no
+//! match, is a finding to fix.
+//!
+//! `capitals` overrides the default uppercase mapping where that is wrong
+//! for the language (Turkish i maps to İ, not I).
 
 pub const Endonym = struct {
-    /// Natural Earth's code for the country (ADM0_A3), always three letters.
+    /// Natural Earth's code for the country (ADM0_A3), always three ASCII bytes.
     country: *const [3]u8,
     name: []const u8,
     capitals: []const u8 = "",
@@ -54,11 +65,11 @@ pub const table = [_]Endonym{
     .{ .country = "IRL", .name = "Éire" },
     .{ .country = "ISL", .name = "Ísland" },
     .{ .country = "ITA", .name = "Italia" },
-    .{ .country = "KOS", .name = "Kosova" },
+    .{ .country = "KOS", .name = "Kosovë" },
     .{ .country = "LTU", .name = "Lietuva" },
     .{ .country = "LUX", .name = "Lëtzebuerg" },
     .{ .country = "LVA", .name = "Latvija" },
-    .{ .country = "MKD", .name = "Северна Македонија" },
+    .{ .country = "MKD", .name = "Македонија" },
     .{ .country = "MNE", .name = "Crna Gora" },
     .{ .country = "NLD", .name = "Nederland" },
     .{ .country = "NOR", .name = "Norge" },
@@ -75,13 +86,13 @@ pub const table = [_]Endonym{
 
     // Asia
     .{ .country = "AFG", .name = "افغانستان" },
-    .{ .country = "ARE", .name = "الإمارات" },
+    .{ .country = "ARE", .name = "الإمارات العربية المتحدة" },
     .{ .country = "ARM", .name = "Հայաստան" },
     .{ .country = "AZE", .name = "Azərbaycan" },
     .{ .country = "BGD", .name = "বাংলাদেশ" },
     .{ .country = "BHR", .name = "البحرين" },
-    .{ .country = "BTN", .name = "འབྲུག་ཡུལ" },
-    .{ .country = "CHN", .name = "中国" },
+    .{ .country = "BTN", .name = "འབྲུག་ཡུལ་" },
+    .{ .country = "CHN", .name = "中华人民共和国" },
     .{ .country = "GEO", .name = "საქართველო" },
     .{ .country = "HKG", .name = "香港" },
     .{ .country = "IND", .name = "भारत" },
@@ -95,23 +106,23 @@ pub const table = [_]Endonym{
     .{ .country = "KHM", .name = "កម្ពុជា" },
     .{ .country = "KOR", .name = "대한민국" },
     .{ .country = "KWT", .name = "الكويت" },
-    .{ .country = "LAO", .name = "ລາວ" },
+    .{ .country = "LAO", .name = "ປະເທດລາວ" },
     .{ .country = "LBN", .name = "لبنان" },
-    .{ .country = "LKA", .name = "ශ්\u{200D}රී ලංකා" },
+    .{ .country = "LKA", .name = "ශ්\u{200D}රී ලංකාව" },
     .{ .country = "MAC", .name = "澳門" },
     .{ .country = "MDV", .name = "ދިވެހިރާއްޖެ" },
     .{ .country = "MMR", .name = "မြန်မာ" },
     .{ .country = "MNG", .name = "Монгол Улс" },
     .{ .country = "NPL", .name = "नेपाल" },
-    .{ .country = "OMN", .name = "عُمان" },
+    .{ .country = "OMN", .name = "سلطنة عمان" },
     .{ .country = "PAK", .name = "پاکستان" },
     .{ .country = "PHL", .name = "Pilipinas" },
-    .{ .country = "PRK", .name = "조선" },
+    .{ .country = "PRK", .name = "조선민주주의인민공화국" },
     .{ .country = "PSX", .name = "فلسطين" },
     .{ .country = "QAT", .name = "قطر" },
     .{ .country = "SAU", .name = "السعودية" },
     .{ .country = "SYR", .name = "سوريا" },
-    .{ .country = "THA", .name = "ไทย" },
+    .{ .country = "THA", .name = "ประเทศไทย" },
     .{ .country = "TJK", .name = "Тоҷикистон" },
     .{ .country = "TKM", .name = "Türkmenistan" },
     .{ .country = "TLS", .name = "Timor-Leste" },
@@ -122,7 +133,7 @@ pub const table = [_]Endonym{
 
     // Africa
     .{ .country = "BEN", .name = "Bénin" },
-    .{ .country = "CAF", .name = "Centrafrique" },
+    .{ .country = "CAF", .name = "Ködörösêse tî Bêafrîka" },
     .{ .country = "CIV", .name = "Côte d'Ivoire" },
     .{ .country = "CMR", .name = "Cameroun" },
     .{ .country = "COD", .name = "République démocratique du Congo" },
@@ -144,10 +155,9 @@ pub const table = [_]Endonym{
     .{ .country = "SAH", .name = "الصحراء الغربية" },
     .{ .country = "SDN", .name = "السودان" },
     .{ .country = "SEN", .name = "Sénégal" },
-    .{ .country = "SOL", .name = "Soomaaliland" },
     .{ .country = "SOM", .name = "Soomaaliya" },
     .{ .country = "STP", .name = "São Tomé e Príncipe" },
-    .{ .country = "SWZ", .name = "eSwatini" },
+    .{ .country = "SWZ", .name = "Umbuso weSwatini" },
     .{ .country = "TCD", .name = "Tchad" },
     .{ .country = "TUN", .name = "تونس" },
 

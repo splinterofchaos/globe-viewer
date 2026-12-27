@@ -4,7 +4,9 @@ A political-map globe you turn with the mouse, in the style of a classroom
 wall map: every country a different colour, blue seas, and mountains shaded
 from a height map.
 
-- **Drag** to turn the globe; let go while moving and it keeps spinning a little.
+- **Drag** to turn the globe; let go while moving and it keeps spinning a
+  little, at the speed of the three frames before the last one of the drag
+  (the hand usually stops as it lets go, so the last frame reads slow).
 - **Scroll** to zoom toward the cursor.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
@@ -13,7 +15,9 @@ from a height map.
   at, a paper boat on water, a crab on the sea floor.
 - The **gear** in the top-left corner opens the settings.
 - Type a name in the **search box** beside the gear and the globe turns to
-  that country, continent, sea, ocean or lake. A country's name can be
+  that country, continent, sea, ocean or lake. Empty, the box is shut to a
+  magnifying glass: a click on it, `/` or `Ctrl`+`F` opens it, and the cross
+  at its end empties and shuts it. A country's name can be
   typed in its own language, with an input method editor (IME) where that
   is how the language is typed: 日本 finds Japan.
 
@@ -24,37 +28,68 @@ from a height map.
 | `B` | borders and coastlines on/off |
 | `R` or `Home` | back to the starting view |
 | `/` or `Ctrl`+`F` | type in the search box |
+| `+` | paste the clipboard into the search box (vim's `"+` register) |
 | `F11` | full screen |
 | `Esc` | close the sources dialogue, else the settings, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
-to the first match in its list, the up and down arrows choose another,
-`Delete` empties the box, and `Esc` or a click on the globe gives the keys
-back.
+to the first match in its list, the up and down arrows choose another, and
+`Esc` or a click on the globe gives the keys back. The text itself is a
+single-line edit control:
+
+| | |
+|---|---|
+| `Left`, `Right`, `Home`, `End` | move the caret; with `Ctrl`, `Left` and `Right` go by words; with `Shift`, any of them selects |
+| `Backspace`, `Delete` | erase the selection, or else the grapheme cluster before or after the caret; with `Ctrl`, the word |
+| `Ctrl`+`A` | select all |
+| `Ctrl`+`C` or `Ctrl`+`Insert` | copy the selection |
+| `Ctrl`+`X` or `Shift`+`Delete` | cut the selection |
+| `Ctrl`+`V`, `Shift`+`Insert` or `+` | paste in place of the selection |
+| `Ctrl`+`Z` | undo |
+| `Ctrl`+`Y` or `Ctrl`+`Shift`+`Z` | redo |
+| click, `Shift`+click, drag | put the caret, extend the selection, select |
+| double click, triple click | select the word, select all; a drag that follows a double click selects by words |
+
+After the globe has gone to a place, its name stays in the box, selected, so
+that typing replaces it; `/` and `Ctrl`+`F` likewise select what was left in
+the box. A grapheme cluster is the extended grapheme cluster of UAX #29,
+as utf8proc finds it.
 
 ## Settings
 
 The gear drops down five sections; click one to open it.
 
-- **Render**: brightness, colour strength, borders, how far mountains stand
-  up, whether the sea shows its floor (and how far that sinks) or is plain
-  water, terrain lighting (one switch; with it, how intense the lighting
-  is, and a ball with a lamp on it for placing the light), grid lines, glow.
-- **Names**: the country names written on the map: in English or as
-  endonyms (each country's name in its own language), their font, opacity,
-  halo and smallest size, and how each is fitted to its country (see
-  "Country names" below).
-- **Filter**: which kinds of thing the cursor names.
+- **Display**: how the globe is drawn, in five subsections that open and
+  shut on their own.
+  - **Names**: whether countries have their names on them, and the display
+    name: English, or endonyms (each country's name in its own language).
+  - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
+    names, how each is fitted to its country (see "Country names" below),
+    and their font.
+  - **Terrain**: how far mountains stand up, and whether the sea shows its
+    floor (and how far that sinks) or is plain water.
+  - **Political Map**: country colours, borders and coastlines, and the map
+    picture if one was dropped on the window.
+  - **Graphics**: brightness, colour strength, terrain lighting (one
+    switch; with it, how intense the lighting is, and a ball with a lamp on
+    it for placing the light), line width, grid lines, glow.
+- **Cursor**: whether the app draws the cursor itself over the globe (a
+  flag, a paper boat or a crab) and at what size; whether the cursor casts
+  a shadow, how far the shadow is exaggerated, and the cursor's tilt off
+  the map.
+- **Tooltip**: the name tag at the cursor: on or off, and its second line.
 - **Search**: how the camera flies to a place that was searched for (how
   long it takes, how high it climbs on the way, what becomes of the zoom),
   and which kinds of place are found (see "Searching for a place" below).
-- **Config**: zoom speed, spinning, starting where you left off, a
+- **Config**: zoom speed, hiding the gear and the search button until the
+  cursor nears their corner ("Hide UI"), spinning, starting where you left off, a
   frames-per-second readout, reset, and the "Sources and licences"
   dialogue (credits, provenance and licence texts; see "Credits" below).
 
-The three relief sliders have their limits written under each end of the
-track, with a pair of arrows that move that limit down or up, for when the
-range is too narrow (or too wide to set finely).
+Every number is a drag field: drag left or right anywhere on its row to
+lower or raise it (faster the larger the number is), or click its box and
+type one. Enter, Tab or a click elsewhere takes what was typed, within the
+setting's limits; Escape discards it.
 
 Changes are saved as you make them, in `settings.json` next to the program
 (`zig-out/bin/settings.json`), and loaded at the next start. The file is
@@ -87,8 +122,17 @@ The first build downloads the one dependency (sokol) and takes a minute or
 so. The finished program is `zig-out/bin/globe.exe`, with its `assets` folder
 beside it; those two together are the whole app and can be copied anywhere.
 
-Other steps: `zig build test` runs the unit tests, and `zig build bake`
-regenerates the map files (see below).
+Assets that are made from other data are not kept in version control, only
+what makes them. In a fresh copy of the project:
+
+- The map files (`assets/world_*.bin`) are baked from the Natural Earth
+  data in `data/ne` by the first build; `zig build bake` does it again.
+- The height map (`assets/heights.png`) has to be asked for once, with
+  `zig build heights`. It downloads the Terrain Tiles it is made from
+  (about 210 MB, into `data/terrain-tiles`) and needs Python with numpy and
+  Pillow. Until it is there, the build stops and says so.
+
+Other steps: `zig build test` runs the unit tests.
 
 ## Using a different map picture
 
@@ -102,7 +146,7 @@ zig build run -- --map path/to/map.jpg
 ```
 
 or drop the image file onto the window. The picture replaces the country
-colours and is remembered in the settings; the Render section has a button
+colours and is remembered in the settings; Political Map (under Display) has a button
 to go back to the built-in map, and switches to put the built-in colours
 and borders on top of the picture.
 
@@ -120,34 +164,39 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/shaders.glsl` | the GPU side of the drawing |
 | `src/settings.zig` | everything the menu can change, and its file |
 | `src/menu.zig` | the gear menu and what is in each section |
-| `src/ui.zig` | the menu's switches, sliders and buttons |
+| `src/ui.zig` | the menu's controls: switches, number fields, dropdowns, buttons, collapsible subsections, hover hints |
 | `src/sources.zig` | the "Sources and licences" dialogue: table of contents, scrolling page, links |
 | `src/documents.zig` | SOURCES.md and the licence texts, embedded at build time |
 | `src/markdown.zig` | parser for the CommonMark subset SOURCES.md is written in |
 | `src/word_wrap.zig` | greedy line breaking, for the dialogue and the menu's notes |
 | `src/search_box.zig` | the search box and its list of matches |
+| `src/text_field.zig` | the search box's text as a single-line edit control: caret, selection, word boundaries, undo |
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
-| `src/labels.zig` | country names: where each goes, and its letters as triangles |
-| `src/skeleton.zig` | a country's medial axis (Delaunay triangulation, longest path) |
+| `src/spin.zig` | the angular velocity the globe keeps when a drag is released |
+| `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
+| `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
+| `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/cursor_shape.zig` | the mouse cursor's silhouette, read from Windows, for the shadow it casts |
 | `src/cursor_picture.zig` | the cursors the app draws itself: a flag on a pole, a paper boat, a crab |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
-| `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, with capitals for Latin, Greek, Cyrillic and Armenian |
-| `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joined and stacked letters, right-to-left (HarfBuzz) |
+| `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
+| `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, in capitals if asked |
+| `src/unicode.zig` | Unicode character properties from utf8proc: case mapping, general category, case folding with NFKD, grapheme cluster boundaries |
+| `src/shaping.zig` | a name's code points as a font's glyphs and where each sits: font fallback, kerning, joining forms, conjuncts, right-to-left (HarfBuzz) |
 | `src/sdf_font.zig`, `src/fonts.zig` | the names' font at any size, the list of fonts on offer, and the fonts that fill in for other scripts |
 | `src/canvas.zig`, `src/text.zig` | text and flat shapes drawn over the globe, and their font |
-| `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it letters, for both of the above |
+| `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it glyphs, for both of the above |
 | `src/style.zig` | every colour and line width, in one place |
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
-| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol and stb (HarfBuzz's and the fonts' stay beside their files) |
+| `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
 sphere, which gives the ocean, the sky glow and the grid lines. Countries and
@@ -167,11 +216,8 @@ for two things, the shape and the light.
 the "Mountain height" setting), so mountain ranges stand up at the globe's
 edge and hide what is behind them; the land mesh has a point every quarter
 of a degree for this. The sea floor is sunk by "Sea floor depth" times the
-real depth, in one of two ways, chosen by the "Sea floor as a mesh" switch:
-as a mesh (a grid over the whole globe, built at startup, with a point
-every quarter of a degree), or per pixel, where the sphere shader walks
-along each view ray until it goes below the floor. The mesh is smoother and
-cleaner at steep faces; per pixel is as detailed as the height map.
+real depth, as a mesh of its own: a grid over the whole globe, built at
+startup, with a point every quarter of a degree.
 
 **The light.** One light shines on that surface, and "Terrain lighting"
 switches it on and off. Everything that gives the map its relief follows
@@ -211,16 +257,21 @@ lamp the map is in exactly its own colours; further round the globe the
 light falls more aslant, which is dimmer and throws longer shadows; and
 where the lamp has set below the horizon there is only the ambient light.
 
-The mouse cursor stands in the same light ("Cursor shadow"). It is taken
+The mouse cursor stands in the same light ("Cast a shadow"). It is taken
 for a flat cut-out whose tip touches the map and whose body rises off it
-at the "Cursor tilt off the map" angle, and which from the eye looks
-exactly like the cursor Windows draws. Its shadow is planar shadow casting
+at the "Tilt off the map" angle, and which from the eye looks exactly
+like the cursor that is drawn. Its shadow is planar shadow casting
 (`cursor_light` in `shaders.glsl`): the line from each pixel's ground
 toward the lamp is met with the cut-out's plane, and the crossing point is
 looked up in the cursor's bitmap by projective texture mapping from the
 eye. The bitmap is whatever cursor is showing, read from Windows
 (`cursor_shape.zig`). A lamp that lies in the cut-out's plane sees it
 edge-on, and the shadow thins to a line, as a sheet of paper's would.
+"Shadow exaggeration" scales the cut-out about its hot spot, the cursor
+as drawn staying the size it is: at 3 the shadow is that of a cursor
+three times as large. The lookup then magnifies the bitmap, so a cursor
+that the app draws is rasterised a second time at the cut-out's size (up
+to eight times its design size) for the shadow to be cast from.
 
 Over the globe the system's cursor is hidden and the app draws its own
 ("Picture cursor"), chosen by a point-in-polygon test under the pointer:
@@ -278,37 +329,51 @@ country's medial axis: the line down the middle of every limb of its shape.
    little past it, so they need not be centred on the baseline. Where the
    baseline bends, the bounds are also kept from being too tall for the
    bend. The stretch chosen is the one where the name is both tall and
-   long: its score is the letter height times the length the name spans,
+   long: its score is the cap height times the length the name spans,
    each weighted as the menu sets.
-6. The name is set out flat, as a rectangle of text, with its letters
-   spread apart to span the bounds (up to a limit). The rectangle is then
-   bent along the baseline, so the letters lean and widen with the bend.
+6. The name is set out flat, as a rectangle of text, tracked out (its
+   grapheme clusters spaced apart) to span the bounds, up to a limit. The
+   rectangle is then bent along the baseline, so the glyphs lean and widen
+   with the bend.
+7. A name may be broken into lines (`src/line_breaks.zig`): at spaces,
+   after hyphens, and between any two ideographs, kana or hangul syllables.
+   For a given number of lines the breaks are those that leave the widest
+   line narrowest. The lines are fitted as one block by steps 5 and 6,
+   along the spine or along a level line through the widest place, and are
+   kept nearer level than a single line has to be. Every number of lines is
+   tried and the best-scoring kept, each line after the first costing a
+   penalty, so "République démocratique du Congo" is stacked and "Tchad"
+   is not. Thai and Lao get no break opportunities: finding them takes a
+   dictionary.
 
 Each country is fitted on a flat map of its own, centred on the middle of
 its area (not the average of its border points, which crowd along intricate
 coasts and would drag the centre toward them).
 
-The Names section of the menu sets how this is done:
+The Calligraphy subsection of the menu sets how this is done:
 
 - Baseline smoothing, and how far its ends are cut back.
 - How far a baseline may turn along one name, altogether and for each
-  letter (a short name is pulled apart by a bend that a long one follows
+  grapheme cluster (a short name is pulled apart by a bend that a long one follows
   easily), and how steeply a name may be tilted away from level.
 - How tall the bounds may be on a bend, how far they may cross the border,
   and the margin inside them.
-- The largest letter size, how much a long span counts against tall
-  letters, and how far apart letters may be spread.
+- The greatest cap height, how much a long span counts against cap
+  height, and the most tracking.
+- The most lines a name may be broken into, the penalty for each line
+  added, the gap between lines, and the steepest a name of several lines
+  may be tilted.
 
 "Show medial axes and
 bounds" draws the medial axis (grey), baseline (blue) and text bounds (red)
 of every country.
 
 Names normally lie on a smoothed version of the raised land and are drawn
-over everything, which keeps the letters even. "Drape over the terrain"
+over everything, which keeps the glyphs even. "Drape over the terrain"
 lays them on the land itself instead: they follow every rise, and
 mountains in front of them hide them.
 
-The letters are drawn from a distance-field atlas, so one texture stays
+The glyphs are drawn from a signed-distance-field atlas, so one texture stays
 sharp from a few pixels tall to hundreds. Any `.ttf` or `.otf` put in
 `assets/fonts` appears in the menu's font list, after which come the common
 Windows fonts found on the computer.
@@ -319,29 +384,30 @@ a table in `tools/endonyms.zig` (the everyday short form, in the language
 most of the country speaks), baked into the map files beside the English
 ones.
 
-The chosen font rarely has every script, so a letter it lacks is taken
-from the first of a list of fonts that has it (`fonts.zig`). First in the
+The chosen font rarely has every script, so a code point it lacks is taken
+from the first of a list of fonts that has a glyph for it (`fonts.zig`). First in the
 list are the app's own, in `assets/fonts/scripts`: Noto fonts for Armenian,
 Georgian, Hebrew, Ethiopic, Thai, Lao, Chinese, Korean, Arabic, Devanagari,
 Bengali, Sinhala, Thaana, Tibetan, Khmer and Burmese, in the weight of the
 app's Noto Sans. After them come some that Windows has. This is font
 fallback, the way a browser shows mixed scripts. A font for one script has
-no Latin capitals to measure, so its letters are sized as they would be
+no Latin capitals to measure, so its glyphs are sized as they would be
 beside the chosen font's in a line of text.
 
-Every name, English ones too, is shaped: turned from letters into the
-font's glyphs and the place of each (`shaping.zig`). This is what kerns
-"AV", joins Arabic letters and runs them from the right, and stacks the
-parts of a syllable in the scripts of India and its neighbours. The rules
+Every name, English ones too, is shaped: turned from code points into the
+font's glyphs and the position of each (`shaping.zig`). This is what kerns
+"AV", picks Arabic's joining forms and runs them from the right, and
+reorders and stacks the parts of a syllable in the scripts of India and its
+neighbours. The rules
 are in the fonts; [HarfBuzz](https://github.com/harfbuzz/harfbuzz), the
 shaper that browsers use, follows them. The shaped line is then bent along
-the country's baseline as one piece, so joined letters stay joined round a
-curve. Scripts whose letters stand apart are spread out to fill a long
-country; Arabic, Devanagari and Bengali are only spread between words,
-since their letters are joined by a line that spreading would break.
+the country's baseline as one piece, so joined glyphs stay joined round a
+curve. Scripts whose glyphs do not join are tracked out to fill a long
+country; Arabic, Devanagari and Bengali are only spaced between words,
+since tracking would break the strokes that join their glyphs.
 
-A country keeps its English name when no font has all the letters of its
-endonym.
+A country keeps its English name when the fonts lack a glyph for any code point of
+its endonym.
 
 Where every font came from (the exact file, its version, licence and
 SHA-256) is recorded in `assets/fonts/PROVENANCE.md`.
@@ -351,8 +417,8 @@ any that are missing, and writes the record again.
 Chinese, Japanese and Korean names
 follow the baseline like any other, as a row of characters, or as a column
 read from the top where the baseline is steeper than 45 degrees, so that
-no character lies on its side. Their letter height is the height of the
-characters themselves, since they have no capitals. The name tag at the cursor stays in English, so
+no character lies on its side. What stands for their cap height is the height of the
+glyphs themselves, since they have no capitals. The name tag at the cursor stays in English, so
 pointing at a country translates its label.
 
 ### Searching for a place
@@ -360,8 +426,8 @@ pointing at a country translates its label.
 What can be found is every country, sea and lake in the detailed map file,
 and its continents and oceans (`places.zig`).
 
-1. **Matching.** Names are compared in a plain form: small letters with
-   their accents taken off and punctuation dropped, so `cote divoire`
+1. **Matching.** Names are compared folded: in lowercase with
+   diacritics removed and punctuation dropped, so `cote divoire`
    finds Côte d'Ivoire. A name that *is* what was typed comes first, then
    names that start with it, then names with a later word that starts with
    it, then names that merely contain it; countries come before seas, and
@@ -401,12 +467,12 @@ The Search section of the menu sets:
 - What is found: countries, continents, seas, oceans, lakes, and countries
   by their endonyms; and how many matches are listed.
 
-The box takes any script. The menu's font has Latin, Greek and Cyrillic
-letters; the pictures of any others are drawn the first time they are
+The box takes any script. The menu's font has Latin, Greek and Cyrillic;
+the glyphs of any other code points are rasterised the first time they are
 wanted, from the same fallback fonts the names on the map use (`text.zig`,
 `faces.zig`). Names in other scripts are compared without regard to
 capitals, like Latin ones (`росс` finds Россия), and what an IME types at
-full width (`Ｎｅｗ`) counts as the plain letters.
+full width (`Ｎｅｗ`) counts as its ASCII equivalent.
 
 Typing with an IME (`ime.zig`, Windows only): sokol's window does not
 handle one, so the app puts its own window procedure in front of sokol's.
@@ -438,8 +504,10 @@ ocean.
 
 The endonyms are a table too, in `tools/endonyms.zig`: change a name or add
 a country there and bake again.
+`python tools/check_endonyms.py` grades every entry against Wikidata.
 
-`tools/bake_heights.py` rebuilds the height map; the steps are at its top.
+`zig build heights` rebuilds the height map with `tools/bake_heights.py`;
+how it is made is described at the top of that file.
 
 ## Credits
 

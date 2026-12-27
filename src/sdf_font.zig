@@ -7,7 +7,7 @@
 //! spot is from the glyph's outline (above half inside it, below half
 //! outside). The label shader draws the glyph by asking "is this pixel
 //! inside the outline?", which gives a crisp edge at any size, and a soft
-//! halo round the letters for free.
+//! halo round the glyphs for free.
 //!
 //! Which glyphs a name is drawn with is the shaper's business
 //! (shaping.zig). A glyph's picture is made the first time a name needs
@@ -32,7 +32,7 @@ const atlas_size = 2048;
 /// The size the glyphs are drawn at in the atlas.
 const em_pixels = 64;
 /// How many pixels beyond a glyph's outline its picture extends, which is
-/// as far as the halo can reach: a quarter of the letters' size.
+/// as far as the halo can reach: a quarter of the em.
 const padding = 16;
 /// The value stored exactly on the outline.
 pub const on_edge = 128;
@@ -41,7 +41,7 @@ const solid_block = 32;
 
 pub const SdfFont = struct {
     gpa: Allocator,
-    /// The font and the fallback fonts that lend it letters.
+    /// The font and the fallback fonts that lend it glyphs.
     faces: Faces,
 
     /// The atlas: one byte a pixel, `atlas_size` pixels each way. Glyphs
@@ -64,7 +64,7 @@ pub const SdfFont = struct {
     const Key = struct { face: u8, glyph: u32 };
 
     /// `font_path` is the font, and `fallback_paths` the fonts that lend it
-    /// the letters it lacks; they are read when first needed.
+    /// the glyphs it lacks; they are read when first needed.
     pub fn init(gpa: Allocator, io: std.Io, font_path: []const u8, fallback_paths: []const []const u8) !SdfFont {
         var faces: Faces = try .open(gpa, io, font_path, fallback_paths, .{ .em_pixels = em_pixels });
         errdefer faces.deinit();
@@ -131,7 +131,7 @@ pub const SdfFont = struct {
         var shaped: shaping.Line = .{};
         if (!shaping.shape(&font.faces, text, &shaped)) return false;
 
-        line.* = .{ .length = shaped.length, .letters = shaped.letters, .gaps = shaped.gaps };
+        line.* = .{ .length = shaped.length, .clusters = shaped.clusters, .gaps = shaped.gaps };
         for (shaped.slice()) |glyph| {
             line.glyphs[line.count] = .{
                 .picture = font.picture(glyph.face, glyph.index) catch return false,
@@ -177,11 +177,11 @@ pub const SdfFont = struct {
             font.out_of_date = true;
 
             // stb gives the picture's top-left corner relative to the pen, y downward.
-            glyph.x0 = @as(f32, @floatFromInt(x_offset)) / face.capital_pixels;
-            glyph.x1 = @as(f32, @floatFromInt(x_offset + w)) / face.capital_pixels;
-            glyph.y1 = -@as(f32, @floatFromInt(y_offset)) / face.capital_pixels;
-            glyph.y0 = -@as(f32, @floatFromInt(y_offset + h)) / face.capital_pixels;
-            glyph.margin = padding / face.capital_pixels;
+            glyph.x0 = @as(f32, @floatFromInt(x_offset)) / face.cap_height_pixels;
+            glyph.x1 = @as(f32, @floatFromInt(x_offset + w)) / face.cap_height_pixels;
+            glyph.y1 = -@as(f32, @floatFromInt(y_offset)) / face.cap_height_pixels;
+            glyph.y0 = -@as(f32, @floatFromInt(y_offset + h)) / face.cap_height_pixels;
+            glyph.margin = padding / face.cap_height_pixels;
             glyph.u0 = @as(f32, @floatFromInt(font.pen_x)) / atlas_size;
             glyph.u1 = @as(f32, @floatFromInt(font.pen_x + width)) / atlas_size;
             glyph.v0 = @as(f32, @floatFromInt(font.pen_y)) / atlas_size;

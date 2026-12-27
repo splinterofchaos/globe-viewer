@@ -13,16 +13,11 @@ const Allocator = std.mem.Allocator;
 
 pub const file_name = "settings.json";
 
-/// The two ends of a slider whose ends can be moved.
-pub const Range = struct {
-    min: f64,
-    max: f64,
-};
-
 pub const Settings = struct {
     render: Render = .{},
     names: Names = .{},
-    filter: Filter = .{},
+    cursor: Cursor = .{},
+    tooltip: Tooltip = .{},
     search: Search = .{},
     config: Config = .{},
     /// Where the camera was when the app last closed.
@@ -52,18 +47,6 @@ pub const Settings = struct {
         /// rest of the light is ambient light, which comes from everywhere
         /// and so reaches into the shadows.)
         lighting_intensity: f64 = 0.5,
-        /// The mouse cursor casts a shadow in the lamp's light, as a
-        /// cut-out whose tip touches the map and whose body rises off it
-        /// at `cursor_tilt` degrees (0 would lay it flat on the map, with
-        /// its shadow under it).
-        cursor_shadow: bool = true,
-        cursor_tilt: f64 = 35,
-        /// Over the globe the app draws the cursor itself, in place of the
-        /// system's: the flag of the country pointed at, a paper boat on
-        /// water, a crab on the sea floor when that is shown.
-        picture_cursor: bool = true,
-        /// The size of that cursor; at 1 a flag is 18 logical pixels high.
-        picture_cursor_size: f64 = 1,
         /// How many times taller than life the land stands out from the
         /// globe, and how many times deeper the sea floor is sunk into it;
         /// 0 leaves that part of the globe perfectly smooth.
@@ -72,13 +55,6 @@ pub const Settings = struct {
         /// the sea is plain flat water.
         sea_floor: bool = true,
         sea_depth: f64 = 25,
-        /// Draw the sunken sea floor as a mesh, like the land. When off, it
-        /// is found per pixel instead (finer, but rougher at steep faces).
-        sea_mesh: bool = true,
-        /// The ends of the sliders for the two exaggerations above, which
-        /// the menu lets you move.
-        land_height_range: Range = .{ .min = 0, .max = 50 },
-        sea_depth_range: Range = .{ .min = 0, .max = 50 },
         /// How visible the latitude/longitude grid is; 0 hides it.
         grid: f64 = 0.5,
         /// The haze at the globe's edge and the glow around it.
@@ -94,15 +70,16 @@ pub const Settings = struct {
         /// One of the fonts that fonts.zig finds, by name.
         font: []const u8 = "NotoSans-Medium",
         capitals: bool = true,
-        /// Write each country's endonym (its name in its own language:
-        /// "日本" for Japan) wherever the fonts have the letters for it.
-        endonyms: bool = false,
-        /// How solid the letters are, and how solid the halo under them
+        /// Which of a country's names is written. An endonym (its name in
+        /// its own language: "日本" for Japan) is used wherever the fonts
+        /// have the glyphs for it, and the English name elsewhere.
+        display_name: DisplayName = .english,
+        /// How opaque the glyphs are, and how opaque the halo under them
         /// (a soft patch of the country's own colour, which covers the
         /// shading of the mountains there).
         strength: f64 = 0.8,
         halo: f64 = 0.7,
-        /// Names whose capital letters would be shorter than this many
+        /// Names whose cap height would be less than this many
         /// pixels are left out until you zoom in.
         smallest: f64 = 9,
         /// Lay the names on the terrain itself, so that they follow every
@@ -122,15 +99,15 @@ pub const Settings = struct {
         end_trim: f64 = 1.5,
         /// The most a baseline may change direction from one end of a name
         /// to the other, in degrees: altogether, and for each gap between
-        /// the name's letters (so "MALI", with three gaps, may turn three
+        /// the name's grapheme clusters (so "MALI", with three gaps, may turn three
         /// times the second figure).
         max_turn: f64 = 45,
-        max_turn_per_letter: f64 = 10,
+        max_turn_per_cluster: f64 = 10,
         /// The steepest a name may be tilted away from level (along the
         /// parallel of latitude), in degrees. 90 allows any direction.
         max_tilt: f64 = 90,
         /// Where the baseline bends, a name's bounds may be no taller than
-        /// this many times the radius of the bend. Less keeps tall letters
+        /// this many times the radius of the bend. Less keeps tall glyphs
         /// off tight bends, where they would be squeezed on the inside and
         /// stretched on the outside.
         bend_limit: f64 = 0.5,
@@ -139,21 +116,38 @@ pub const Settings = struct {
         overlap: f64 = 0.1,
         /// The share of the text bounds' height that is left empty.
         margin: f64 = 0.35,
-        /// The tallest the letters may be, as a share of the diameter of
+        /// The greatest cap height, as a share of the diameter of
         /// the largest circle that fits inside the country.
         tallest: f64 = 0.3,
         /// How much a long name counts for against a tall one when the
-        /// text bounds are chosen: at 0 the letters are as tall as they
+        /// text bounds are chosen: at 0 the cap height is as great as it
         /// can be, wherever that is; at 1 the name spans as much of the
         /// baseline as it can, however small that makes it.
         span_weight: f64 = 0.5,
-        /// The widest gap that may be opened between two letters to make
-        /// a name span its text bounds, in capital letter heights. 0
-        /// keeps normal spacing.
-        max_spacing: f64 = 1.5,
+        /// The most tracking (space added between two grapheme clusters)
+        /// to make a name span its text bounds, in cap heights. 0 adds
+        /// none.
+        max_tracking: f64 = 1.5,
+        /// The most lines a name may be broken into (line_breaks.zig). 1
+        /// keeps every name on one line.
+        max_lines: f64 = 3,
+        /// A name is set in the number of lines that scores best
+        /// (`span_weight`), each line after the first dividing its score
+        /// by 1 plus this. At an even span weight the score goes with the
+        /// cap height, so 0.2 adds a line only where that makes the
+        /// glyphs a fifth taller. 0 breaks a name wherever that scores at
+        /// all better.
+        line_break_penalty: f64 = 0.2,
+        /// The clear space between two lines of a name, in cap heights.
+        line_gap: f64 = 0.35,
+        /// The steepest a name of several lines may be tilted away from
+        /// level, in degrees (and never steeper than `max_tilt`).
+        max_block_tilt: f64 = 30,
         /// Draw the medial axes, baselines and text bounds themselves, to
         /// see what the settings above are doing.
         show_fit: bool = false,
+
+        pub const DisplayName = enum { english, endonym };
 
         pub fn sameAs(a: Names, b: Names) bool {
             inline for (@typeInfo(Names).@"struct".fields) |field| {
@@ -166,14 +160,31 @@ pub const Settings = struct {
         }
     };
 
-    /// What the cursor names.
-    pub const Filter = struct {
-        name_tag: bool = true,
-        countries: bool = true,
-        seas: bool = true,
-        oceans: bool = true,
-        lakes: bool = true,
-        /// The name tag's second line: a country's continent, a sea's ocean.
+    /// The mouse cursor over the globe: its sprite and the shadow it casts.
+    pub const Cursor = struct {
+        /// The app draws the cursor itself, in place of the system's: the
+        /// flag of the country pointed at, a paper boat on water, a crab
+        /// on the sea floor when that is shown.
+        picture: bool = true,
+        /// The scale of that sprite; at 1 a flag is 18 logical pixels high.
+        size: f64 = 1,
+        /// The cursor casts a shadow in the lamp's light ("Terrain
+        /// lighting"), as a cut-out whose hot spot touches the map.
+        shadow: bool = true,
+        /// The occluder that casts the shadow is the cursor scaled by this
+        /// about its hot spot: at 3 the shadow is that of a cursor three
+        /// times the size of the one drawn.
+        shadow_scale: f64 = 1,
+        /// The cut-out rises off the map at this many degrees. (0 would
+        /// lay it flat on the map, with its shadow under it.)
+        tilt: f64 = 35,
+    };
+
+    /// The tooltip at the cursor, which names the country, sea or lake
+    /// under it.
+    pub const Tooltip = struct {
+        enabled: bool = true,
+        /// Its second line: a country's continent, a sea's ocean.
         second_line: bool = true,
     };
 
@@ -224,6 +235,10 @@ pub const Settings = struct {
 
     pub const Config = struct {
         zoom_speed: f64 = 1.0,
+        /// Keep the gear and the search button out of the window until
+        /// they are wanted: the cursor nears their corner, the menu is
+        /// open, or the search box holds text or has the keyboard.
+        hide_ui: bool = false,
         /// Whether the globe keeps turning when let go mid-drag.
         spin: bool = true,
         /// Whether to start at `last_view` rather than the standard view.
@@ -245,13 +260,53 @@ pub const Settings = struct {
 /// `arena` and lives as long as it does.
 pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch return .{};
-    return std.json.parseFromSliceLeaky(Settings, arena, bytes, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    }) catch |err| {
+    return parse(arena, bytes) catch |err| {
         std.log.warn("ignoring {s}: {s}", .{ path, @errorName(err) });
         return .{};
     };
+}
+
+/// Settings that used to be saved under another name or in another group,
+/// as group and name, the old place first, so that a file from before still
+/// gives them.
+const moved = [_][2][2][]const u8{
+    .{ .{ "names", "max_turn_per_letter" }, .{ "names", "max_turn_per_cluster" } },
+    .{ .{ "names", "max_spacing" }, .{ "names", "max_tracking" } },
+    .{ .{ "filter", "name_tag" }, .{ "tooltip", "enabled" } },
+    .{ .{ "filter", "second_line" }, .{ "tooltip", "second_line" } },
+    .{ .{ "render", "picture_cursor" }, .{ "cursor", "picture" } },
+    .{ .{ "render", "picture_cursor_size" }, .{ "cursor", "size" } },
+    .{ .{ "render", "cursor_shadow" }, .{ "cursor", "shadow" } },
+    .{ .{ "render", "cursor_tilt" }, .{ "cursor", "tilt" } },
+};
+
+fn parse(arena: Allocator, json: []const u8) !Settings {
+    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .allocate = .alloc_always });
+    if (root == .object) try bringUpToDate(arena, &root.object);
+    return std.json.parseFromValueLeaky(Settings, arena, root, .{ .ignore_unknown_fields = true });
+}
+
+/// Rewrites a settings file of an earlier version as this one saves it.
+fn bringUpToDate(arena: Allocator, root: *std.json.ObjectMap) !void {
+    for (moved) |move| {
+        const from = move[0];
+        const to = move[1];
+        const old_group = root.getPtr(from[0]) orelse continue;
+        if (old_group.* != .object) continue;
+        const entry = old_group.object.fetchOrderedRemove(from[1]) orelse continue;
+        const group = try root.getOrPut(arena, to[0]);
+        if (!group.found_existing) group.value_ptr.* = .{ .object = .empty };
+        if (group.value_ptr.* != .object) continue;
+        const setting = try group.value_ptr.object.getOrPut(arena, to[1]);
+        if (!setting.found_existing) setting.value_ptr.* = entry.value;
+    }
+    // "endonyms" was a switch before "display_name" had its two values.
+    const names = root.getPtr("names") orelse return;
+    if (names.* != .object) return;
+    const endonyms = names.object.get("endonyms") orelse return;
+    if (endonyms != .bool) return;
+    const display_name = try names.object.getOrPut(arena, "display_name");
+    if (!display_name.found_existing) display_name.value_ptr.* = .{ .string = if (endonyms.bool) "endonym" else "english" };
 }
 
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
@@ -267,20 +322,32 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
 
     var settings: Settings = .{};
     settings.render.brightness = 0.6;
-    settings.filter.lakes = false;
+    settings.tooltip.second_line = false;
+    settings.names.display_name = .endonym;
     settings.names.smoothing = 0.2;
     settings.render.map_image = "C:\\maps\\world.jpg";
     const json = try std.json.Stringify.valueAlloc(arena, settings, .{});
     const back = try std.json.parseFromSliceLeaky(Settings, arena, json, .{});
     try std.testing.expectEqual(@as(f64, 0.6), back.render.brightness);
-    try std.testing.expect(!back.filter.lakes);
+    try std.testing.expect(!back.tooltip.second_line);
+    try std.testing.expectEqual(Settings.Names.DisplayName.endonym, back.names.display_name);
     try std.testing.expectEqual(@as(f64, 0.2), back.names.smoothing);
     try std.testing.expect(back.names.sameAs(settings.names));
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
-    const partial = try std.json.parseFromSliceLeaky(Settings, arena, "{\"render\":{\"grid\":0},\"gone\":1}", .{ .ignore_unknown_fields = true });
+    const partial = try parse(arena,
+        \\{"render":{"grid":0,"cursor_tilt":50},"gone":1,
+        \\ "names":{"max_turn_per_letter":15,"max_spacing":2,"endonyms":true},
+        \\ "filter":{"name_tag":false,"lakes":false}}
+    );
+    // Settings saved under their old names and in their old groups are still read.
+    try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
+    try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
+    try std.testing.expectEqual(Settings.Names.DisplayName.endonym, partial.names.display_name);
+    try std.testing.expect(!partial.tooltip.enabled);
+    try std.testing.expect(partial.tooltip.second_line);
+    try std.testing.expectEqual(@as(f64, 50), partial.cursor.tilt);
     try std.testing.expectEqual(@as(f64, 0), partial.render.grid);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
-    try std.testing.expect(partial.filter.countries);
 }

@@ -3,7 +3,8 @@
 //! A gear button sits in the window's top-left corner. Clicking it drops
 //! down a panel of section titles; clicking a title opens that section,
 //! which grows to fill the height of the window. A section taller than the
-//! space it gets can be scrolled with the wheel or its scrollbar.
+//! space it gets can be scrolled with the wheel or its scrollbar. Display,
+//! the largest, is divided into subsections that open and shut on their own.
 //!
 //! What is *in* each section is at the bottom of this file, one function
 //! per section. The controls themselves are in ui.zig.
@@ -20,9 +21,14 @@ const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 const Point = canvas_zig.Point;
 
-pub const Section = enum { render, names, filter, search, config };
+pub const Section = enum { display, cursor, tooltip, search, config };
 const section_count = @typeInfo(Section).@"enum".fields.len;
-const titles = [section_count][]const u8{ "Render", "Names", "Filter", "Search", "Config" };
+const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
+
+/// The subsections of Display, each of which opens and shuts on its own.
+const Group = enum { names, calligraphy, terrain, political_map, graphics };
+const group_count = @typeInfo(Group).@"enum".fields.len;
+const group_titles = [group_count][]const u8{ "Names", "Calligraphy", "Terrain", "Political Map", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
@@ -32,10 +38,29 @@ pub const panel_width = 330;
 const header_height = 46;
 const padding = 16;
 /// Higher is snappier; see `ui.ease`.
-const animation_speed = 14;
+pub const animation_speed = 14;
+/// With "Hide UI" on, the gear and the search button show while the cursor
+/// is within this distance of them.
+const reveal_distance = 90;
+
+/// The top edge of the gear and of the search box, which slide up out of
+/// the window as `reveal` goes from 1 to 0.
+pub fn topEdge(reveal: f32, scale: f32) f32 {
+    return (margin - (1 - reveal) * (margin + gear_size)) * scale;
+}
+
+/// Whether the cursor is near the gear and the search button.
+pub fn nearControls(mouse: ?Point, scale: f32) bool {
+    const at = mouse orelse return false;
+    const reach = (margin + gear_size + reveal_distance) * scale;
+    return at[0] >= 0 and at[1] >= 0 and at[0] < reach + (gear_size + 8) * scale and at[1] < reach;
+}
 
 pub const Menu = struct {
     open: bool = false,
+    /// How far the gear is slid into the window, 0 to 1; set by the app
+    /// ("Hide UI"). At 0 the menu is neither drawn nor reacts.
+    reveal: f32 = 1,
     expanded: ?Section = null,
 
     /// Animation. Each of these glides toward 1 when its thing is open and
@@ -44,6 +69,12 @@ pub const Menu = struct {
     section_openness: [section_count]f32 = @splat(0),
 
     scroll: [section_count]ui.Scroll = @splat(.{}),
+    groups: [group_count]ui.Subsection = @splat(.{}),
+    /// The open dropdown's list and the hover hint, drawn over the panel.
+    overlay: ui.Overlay = .{},
+    /// The number field being typed into or scrubbed. The app sends the
+    /// keyboard here while `number_entry.editing` is set.
+    number_entry: ui.NumberEntry = .{},
     /// The control the mouse button is holding, if any.
     held: ui.Held = null,
     /// Where the mouse was last frame while it rolls the lamp's ball.
@@ -58,20 +89,32 @@ pub const Menu = struct {
     panel_area: Rect = .{},
 
     pub fn covers(menu: *const Menu, point: Point) bool {
-        return menu.gear_area.contains(point) or menu.panel_area.contains(point);
+        return menu.gear_area.contains(point) or menu.panel_area.contains(point) or menu.overlay.covers(point);
     }
 
     /// Draws the menu and lets it react to the mouse. Returns true when a
     /// setting was changed. `fonts` are the fonts on offer for the names.
     pub fn frame(menu: *Menu, canvas: *Canvas, input: ui.Input, dt: f32, scale: f32, window: Point, settings: *Settings, fonts: []const Font) bool {
         const s = scale;
-        var changed = false;
+        // A number typed in and committed by the app (Enter, or a click
+        // outside the menu) counts as changed this frame.
+        var changed = menu.number_entry.committed;
+        menu.number_entry.committed = false;
         defer if (!input.down) {
             menu.held = null;
         };
+        menu.number_entry.begin();
+        defer menu.number_entry.end(input, dt);
+
+        if (menu.reveal == 0) {
+            menu.gear_area = .{};
+            menu.panel_area = .{};
+            menu.overlay = .{};
+            return false;
+        }
 
         // The gear button.
-        const gear: Rect = .{ .x = margin * s, .y = margin * s, .w = gear_size * s, .h = gear_size * s };
+        const gear: Rect = .{ .x = margin * s, .y = topEdge(menu.reveal, s), .w = gear_size * s, .h = gear_size * s };
         menu.gear_area = gear;
         const over_gear = menu.held == null and input.mouse != null and gear.contains(input.mouse.?);
         if (over_gear and input.pressed) menu.open = !menu.open;
@@ -91,7 +134,10 @@ pub const Menu = struct {
         }
 
         menu.panel_area = .{};
-        if (menu.openness == 0) return false;
+        if (menu.openness == 0) {
+            menu.overlay = .{};
+            return false;
+        }
 
         // The panel is as tall as its titles, plus whatever share of the
         // remaining window height the open section has grown to claim.
@@ -104,6 +150,8 @@ pub const Menu = struct {
         const panel: Rect = .{ .x = margin * s, .y = top, .w = panel_width * s, .h = height * menu.openness };
         menu.panel_area = panel;
 
+        menu.overlay.begin();
+        defer menu.overlay.frame(canvas, input, s, window, dt);
         canvas.setClip(panel);
         defer canvas.setClip(null);
         canvas.roundedRect(panel, 10 * s, style.menu_background);
@@ -116,7 +164,7 @@ pub const Menu = struct {
             // The title, which opens and closes the section.
             const header: Rect = .{ .x = panel.x, .y = y, .w = panel.w, .h = header_height * s };
             y += header.h;
-            const over_header = menu.held == null and input.mouse != null and header.contains(input.mouse.?) and panel.contains(input.mouse.?);
+            const over_header = menu.held == null and input.mouse != null and header.contains(input.mouse.?) and panel.contains(input.mouse.?) and !menu.overlay.covers(input.mouse.?);
             if (over_header and input.pressed) menu.expanded = if (menu.expanded == section) null else section;
             if (over_header) {
                 canvas.roundedRect(.{ .x = header.x + 5 * s, .y = header.y + 4 * s, .w = header.w - 10 * s, .h = header.h - 8 * s }, 6 * s, style.menu_header_hover);
@@ -127,7 +175,7 @@ pub const Menu = struct {
                 if (over_header or openness > 0.5) style.menu_text_bright else style.menu_text,
             );
             // An arrow that points right when closed and turns down as the section opens.
-            drawArrow(canvas, .{ header.right() - (padding + 6) * s, header.y + header.h / 2 }, 5 * s, openness * std.math.pi / 2, style.menu_text_dim);
+            ui.drawArrow(canvas, .{ header.right() - (padding + 6) * s, header.y + header.h / 2 }, 5 * s, openness * std.math.pi / 2, style.menu_text_dim);
 
             // The section's contents.
             const body: Rect = .{ .x = panel.x, .y = y, .w = panel.w, .h = openness * body_space };
@@ -142,6 +190,7 @@ pub const Menu = struct {
             var column: ui.Column = .{
                 .canvas = canvas,
                 .input = input,
+                .dt = dt,
                 .scale = s,
                 .x = body.x + padding * s,
                 .y = body.y + padding / 2 * s - scroll.offset,
@@ -149,11 +198,13 @@ pub const Menu = struct {
                 .visible = visible,
                 .held = &menu.held,
                 .dragged_from = &menu.dragged_from,
+                .overlay = &menu.overlay,
+                .number_entry = &menu.number_entry,
             };
             switch (section) {
-                .render => renderSection(&column, &settings.render),
-                .names => namesSection(&column, &settings.names, fonts),
-                .filter => filterSection(&column, &settings.filter),
+                .display => displaySection(&column, settings, fonts, &menu.groups),
+                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting),
+                .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
                 .config => configSection(&column, settings, &menu.sources_requested),
             }
@@ -189,95 +240,62 @@ fn drawGear(canvas: *Canvas, center: Point, radius: f32, rotation: f32, color: c
     }
 }
 
-/// A small arrowhead pointing right, turned clockwise by `rotation`.
-fn drawArrow(canvas: *Canvas, center: Point, size: f32, rotation: f32, color: canvas_zig.Color) void {
-    const shape = [3]Point{ .{ -0.6, -1 }, .{ 0.8, 0 }, .{ -0.6, 1 } };
-    var corners: [3]Point = undefined;
-    for (shape, &corners) |from, *to| {
-        to.* = .{
-            center[0] + (from[0] * @cos(rotation) - from[1] * @sin(rotation)) * size,
-            center[1] + (from[0] * @sin(rotation) + from[1] * @cos(rotation)) * size,
-        };
-    }
-    canvas.triangle(corners[0], corners[1], corners[2], color);
-}
-
 // ---------------------------------------------------------------------------
 // What is in each section.
 
-fn renderSection(column: *ui.Column, render: *Settings.Render) void {
-    column.slider("Brightness", &render.brightness, .{ .min = 0.3, .max = 1.2 });
-    column.slider("Colour strength", &render.color_strength, .{ .max = 1.5 });
-    column.divider();
-    column.toggle("Country colours", &render.country_colors);
-    column.toggle("Borders and coastlines", &render.borders);
-    column.slider("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
-    column.divider();
-    // The arrows under these sliders move the ends of their ranges.
-    column.slider("Mountain height", &render.land_height, .{ .max = 500, .unit = .times, .range = &render.land_height_range });
-    // Without its floor the sea is plain flat water, and the floor's own
-    // settings have nothing to act on.
-    column.toggle("Sea floor", &render.sea_floor);
-    if (render.sea_floor) {
-        column.slider("Sea floor depth", &render.sea_depth, .{ .max = 500, .unit = .times, .range = &render.sea_depth_range });
-        column.toggle("Sea floor as a mesh", &render.sea_mesh);
-    }
-    column.divider();
-    // One switch for everything that comes of lighting the height map:
-    // the detail of the slopes, the light and the shadows.
-    column.toggle("Terrain lighting", &render.terrain_lighting);
-    if (render.terrain_lighting) {
-        column.slider("Lighting intensity", &render.lighting_intensity, .{});
-        // The ball is the globe as the camera sees it, with the lamp
-        // standing on it: roll it to move the lamp.
-        column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);
-        column.toggle("Cursor shadow", &render.cursor_shadow);
-        if (render.cursor_shadow) column.slider("Cursor tilt off the map", &render.cursor_tilt, .{ .max = 80, .unit = .degrees });
-    }
-    column.divider();
-    column.toggle("Picture cursor: flag, boat or crab", &render.picture_cursor);
-    if (render.picture_cursor) column.slider("Picture cursor size", &render.picture_cursor_size, .{ .min = 0.5, .max = 3 });
-    column.divider();
-    column.slider("Grid lines", &render.grid, .{});
-    column.slider("Glow around the globe", &render.glow, .{});
-    column.divider();
-    if (render.map_image.len == 0) {
-        column.note("To wrap a map picture around the globe, drop its file on the window.");
-    } else {
-        var line: [300]u8 = undefined;
-        column.note(std.fmt.bufPrint(&line, "Map picture: {s}", .{std.fs.path.basename(render.map_image)}) catch "Map picture");
-        if (column.button("Back to the built-in map")) {
-            render.map_image = "";
-            render.country_colors = true;
-            render.borders = true;
-            column.changed = true;
+/// How the globe is drawn, in five subsections.
+fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, groups: *[group_count]ui.Subsection) void {
+    const names = &settings.names;
+    const render = &settings.render;
+    for (groups, 0..) |*state, i| {
+        if (!column.beginSubsection(group_titles[i], state)) continue;
+        switch (@as(Group, @enumFromInt(i))) {
+            .names => namesGroup(column, names),
+            .calligraphy => calligraphyGroup(column, names, fonts),
+            .terrain => terrainGroup(column, render),
+            .political_map => politicalMapGroup(column, render),
+            .graphics => graphicsGroup(column, render),
         }
+        column.endSubsection(state);
     }
 }
 
-fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font) void {
+/// Which names are on the map.
+fn namesGroup(column: *ui.Column, names: *Settings.Names) void {
     column.toggle("Country names", &names.show);
-    column.toggle("Endonyms (names in own language)", &names.endonyms);
-    if (names.endonyms) column.note("English is kept where no font here has the letters.");
-    column.toggle("In capitals", &names.capitals);
-    column.slider("Opacity", &names.strength, .{});
-    column.slider("Halo", &names.halo, .{});
-    column.slider("Minimum size on screen", &names.smallest, .{ .min = 4, .max = 30, .unit = .pixels });
+    var display_name: usize = @intFromEnum(names.display_name);
+    column.dropdown("Display name", &.{
+        .{ .label = "English" },
+        .{ .label = "Endonyms", .hint = "Names in own language" },
+    }, &display_name);
+    names.display_name = @enumFromInt(display_name);
+    if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
+}
+
+/// How the names are set and fitted to their countries; see labels.zig.
+fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, fonts: []const Font) void {
+    column.toggle("ALLCAPS", &names.capitals);
+    column.number("Opacity", &names.strength, .{});
+    column.number("Halo", &names.halo, .{});
+    column.number("Minimum size on screen", &names.smallest, .{ .min = 4, .max = 30, .unit = .pixels });
     column.toggle("Drape over the terrain", &names.drape);
     column.divider();
 
-    // How each name is fitted to its country; see labels.zig.
-    column.slider("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
-    column.slider("Baseline end trim (of the width there)", &names.end_trim, .{ .max = 4 });
-    column.slider("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
-    column.slider("Maximum turn per letter", &names.max_turn_per_letter, .{ .max = 45, .unit = .degrees });
-    column.slider("Maximum tilt from level", &names.max_tilt, .{ .max = 90, .unit = .degrees });
-    column.slider("Height limit on a bend (of its radius)", &names.bend_limit, .{ .min = 0.1, .max = 1.5 });
-    column.slider("Bounds overlap past the border", &names.overlap, .{ .max = 0.5 });
-    column.slider("Margin", &names.margin, .{ .max = 0.8 });
-    column.slider("Maximum letter height", &names.tallest, .{ .min = 0.05, .max = 1 });
-    column.slider("Weight of span against letter height", &names.span_weight, .{});
-    column.slider("Maximum letter spacing (of letter height)", &names.max_spacing, .{ .max = 4 });
+    column.number("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
+    column.number("Baseline end trim (of the width there)", &names.end_trim, .{ .max = 4 });
+    column.number("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
+    column.number("Maximum turn per grapheme cluster", &names.max_turn_per_cluster, .{ .max = 45, .unit = .degrees });
+    column.number("Maximum tilt from level", &names.max_tilt, .{ .max = 90, .unit = .degrees });
+    column.number("Height limit on a bend (of its radius)", &names.bend_limit, .{ .min = 0.1, .max = 1.5 });
+    column.number("Bounds overlap past the border", &names.overlap, .{ .max = 0.5 });
+    column.number("Margin", &names.margin, .{ .max = 0.8 });
+    column.number("Maximum cap height", &names.tallest, .{ .min = 0.05, .max = 1 });
+    column.number("Weight of span against cap height", &names.span_weight, .{});
+    column.number("Maximum tracking (of cap height)", &names.max_tracking, .{ .max = 4 });
+    column.number("Maximum lines", &names.max_lines, .{ .min = 1, .max = 4, .unit = .count });
+    column.number("Line break penalty", &names.line_break_penalty, .{});
+    column.number("Line gap (of cap height)", &names.line_gap, .{ .max = 1.5 });
+    column.number("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
     column.divider();
@@ -294,30 +312,90 @@ fn namesSection(column: *ui.Column, names: *Settings.Names, fonts: []const Font)
     column.note("To add a font, put its .ttf file in the assets/fonts folder.");
 }
 
-fn filterSection(column: *ui.Column, filter: *Settings.Filter) void {
-    column.toggle("Enable tooltip", &filter.name_tag);
+/// The relief: how far the height map displaces the land and the sea floor.
+fn terrainGroup(column: *ui.Column, render: *Settings.Render) void {
+    column.number("Mountain height", &render.land_height, .{ .max = 500, .unit = .times });
+    // Without its floor the sea is plain flat water, and the floor's own
+    // settings have nothing to act on.
+    column.toggle("Sea floor", &render.sea_floor);
+    if (render.sea_floor) {
+        column.number("Sea floor depth", &render.sea_depth, .{ .max = 500, .unit = .times });
+    }
+}
+
+/// What the countries are painted with.
+fn politicalMapGroup(column: *ui.Column, render: *Settings.Render) void {
+    column.toggle("Country colours", &render.country_colors);
+    column.toggle("Borders and coastlines", &render.borders);
+    if (render.map_image.len == 0) {
+        column.note("To wrap a map picture around the globe, drop its file on the window.");
+    } else {
+        var line: [300]u8 = undefined;
+        column.note(std.fmt.bufPrint(&line, "Map picture: {s}", .{std.fs.path.basename(render.map_image)}) catch "Map picture");
+        if (column.button("Back to the built-in map")) {
+            render.map_image = "";
+            render.country_colors = true;
+            render.borders = true;
+            column.changed = true;
+        }
+    }
+}
+
+/// Light, colour and line widths.
+fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
+    column.number("Brightness", &render.brightness, .{ .min = 0.3, .max = 1.2 });
+    column.number("Colour strength", &render.color_strength, .{ .max = 1.5 });
     column.divider();
-    column.toggle("Countries", &filter.countries);
-    column.toggle("Seas, gulfs and bays", &filter.seas);
-    column.toggle("Oceans", &filter.oceans);
-    column.toggle("Lakes", &filter.lakes);
+    // One switch for everything that comes of lighting the height map:
+    // the detail of the slopes, the light and the shadows.
+    column.toggle("Terrain lighting", &render.terrain_lighting);
+    if (render.terrain_lighting) {
+        column.number("Lighting intensity", &render.lighting_intensity, .{});
+        // The ball is the globe as the camera sees it, with the lamp
+        // standing on it: roll it to move the lamp.
+        column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);
+    }
     column.divider();
-    column.toggle("Second line", &filter.second_line);
+    column.number("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
+    column.number("Grid lines", &render.grid, .{});
+    column.number("Glow around the globe", &render.glow, .{});
+}
+
+/// The cursor over the globe: its sprite, and the shadow that the terrain's
+/// lamp makes it cast.
+fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool) void {
+    column.toggle("Picture cursor", &cursor.picture);
+    column.note("Over the globe the cursor is a sprite: a country's flag, a paper boat on water, a crab on the sea floor.");
+    if (cursor.picture) column.number("Size", &cursor.size, .{ .min = 0.5, .max = 4, .unit = .times });
+    column.divider();
+    column.toggle("Cast a shadow", &cursor.shadow);
+    if (!terrain_lighting) {
+        column.note("The shadow is cast by the lamp of Display, Graphics, Terrain lighting, which is off.");
+    } else if (cursor.shadow) {
+        // The occluder is the cursor scaled about its hot spot.
+        column.number("Shadow exaggeration", &cursor.shadow_scale, .{ .min = 1, .max = 10, .unit = .times });
+        column.number("Tilt off the map", &cursor.tilt, .{ .max = 80, .unit = .degrees });
+    }
+}
+
+fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
+    column.toggle("Enable tooltip", &tooltip.enabled);
+    column.toggle("Second line", &tooltip.second_line);
     column.note("The second line gives a country's continent or a sea's ocean.");
 }
 
 fn searchSection(column: *ui.Column, search: *Settings.Search) void {
-    column.slider("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
-    column.slider("Mid-flight climb (of the distance)", &search.climb, .{ .max = 1.5 });
+    column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
+    column.number("Mid-flight climb (of the distance)", &search.climb, .{ .max = 1.5 });
     column.divider();
     var zoom: usize = @intFromEnum(search.zoom);
     column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);
     search.zoom = @enumFromInt(zoom);
     if (search.zoom != .keep) {
-        column.slider("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
-        column.slider("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
-        column.slider("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
-        column.slider("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
+        column.number("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
+        column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
+        column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
+        column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
     }
     column.divider();
     column.toggle("Find countries", &search.countries);
@@ -326,12 +404,14 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.toggle("Find oceans", &search.oceans);
     column.toggle("Find lakes", &search.lakes);
     column.toggle("Find countries by their endonyms", &search.endonyms);
-    column.slider("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
-    column.note("Click the box beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another.");
+    column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
+    column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys; + also pastes the clipboard, from anywhere.");
 }
 
 fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bool) void {
-    column.slider("Zoom speed", &settings.config.zoom_speed, .{ .min = 0.25, .max = 3 });
+    column.number("Zoom speed", &settings.config.zoom_speed, .{ .min = 0.25, .max = 3 });
+    column.toggle("Hide UI", &settings.config.hide_ui);
+    if (settings.config.hide_ui) column.note("The gear and the magnifying glass show while the cursor is near the top-left corner.");
     column.toggle("Keep spinning after a drag", &settings.config.spin);
     column.toggle("Start where I left off", &settings.config.remember_view);
     column.toggle("Show frames per second", &settings.config.show_fps);

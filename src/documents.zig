@@ -29,6 +29,9 @@ pub const licence_texts = [_]LicenceText{
     .{ .of = "sokol", .file = "licences/sokol.txt", .text = @embedFile("licence_sokol") },
     .{ .of = "sokol-zig", .file = "licences/sokol-zig.txt", .text = @embedFile("licence_sokol_zig") },
     .{ .of = "stb_truetype and stb_image", .file = "licences/stb.txt", .text = @embedFile("licence_stb") },
+    .{ .of = "utf8proc and its Unicode data", .file = "licences/utf8proc.md", .text = @embedFile("licence_utf8proc") },
+    .{ .of = "CDT", .file = "third_party/CDT/LICENSE", .text = @embedFile("licence_cdt") },
+    .{ .of = "CDT's geometric predicates", .file = "licences/cdt-predicates.txt", .text = @embedFile("licence_cdt_predicates") },
     .{ .of = "Noto fonts", .file = "assets/fonts/OFL.txt", .text = @embedFile("licence_fonts") },
 };
 

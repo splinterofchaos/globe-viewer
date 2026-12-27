@@ -1,5 +1,5 @@
-//! Font files, read and ready to take letters from: a chosen font and the
-//! fallback fonts that lend it the letters it lacks, such as Japan's own
+//! Font files, read and ready to take glyphs from: a chosen font and the
+//! fallback fonts that lend it the glyphs it lacks, such as Japan's own
 //! name in a font with no Japanese. This is "font fallback", the way
 //! browsers and operating systems show text in mixed scripts.
 //!
@@ -22,34 +22,35 @@ extern fn stbtt_ScaleForPixelHeight(info: *const FontInfo, pixels: f32) f32;
 extern fn stbtt_FindGlyphIndex(info: *const FontInfo, codepoint: c_int) c_int;
 extern fn stbtt_GetCodepointBox(info: *const FontInfo, codepoint: c_int, x0: *c_int, y0: *c_int, x1: *c_int, y1: *c_int) c_int;
 pub extern fn stbtt_GetCodepointHMetrics(info: *const FontInfo, codepoint: c_int, advance: *c_int, left_side_bearing: *c_int) void;
-/// A glyph is one of the font's pictures, known by its number in the font.
-/// Most letters have one each, which is what the functions above look up;
+/// A glyph is one of the font's outlines, known by its index in the font.
+/// Most code points map to one each, which is what the functions above look up;
 /// shaping.zig says which glyphs a whole name is drawn with.
 pub extern fn stbtt_GetGlyphSDF(info: *const FontInfo, scale: f32, glyph: c_int, padding: c_int, on_edge_value: u8, pixel_dist_scale: f32, width: *c_int, height: *c_int, x_offset: *c_int, y_offset: *c_int) ?[*]u8;
 pub extern fn stbtt_FreeSDF(bitmap: [*]u8, userdata: ?*anyopaque) void;
 pub extern fn stbtt_GetCodepointBitmapBox(info: *const FontInfo, codepoint: c_int, scale_x: f32, scale_y: f32, x0: *c_int, y0: *c_int, x1: *c_int, y1: *c_int) void;
 pub extern fn stbtt_MakeCodepointBitmap(info: *const FontInfo, output: [*]u8, width: c_int, height: c_int, stride: c_int, scale_x: f32, scale_y: f32, codepoint: c_int) void;
 
-/// How large a font's letters are to be: by its em (the square its
-/// letters are designed in), or by the height of a line of its text.
+/// How large a font's glyphs are to be: by its em (the square its
+/// glyphs are designed in), or by the height of a line of its text.
 pub const Size = union(enum) { em_pixels: f32, line_pixels: f32 };
 
-/// One font file, read and ready to take letters from.
+/// One font file, read and ready to take glyphs from.
 pub const Face = struct {
     bytes: []u8,
     info: FontInfo,
     /// From the font's own units to pixels.
     scale: f32,
-    /// The height of the font's capital H in pixels. Measuring letters in
-    /// these brings letters from different fonts to the same size.
-    capital_pixels: f32,
+    /// The font's cap height (the height of its capital H) in pixels.
+    /// Measuring glyphs in these brings glyphs from different fonts to the
+    /// same size.
+    cap_height_pixels: f32,
     /// The same font as the text shaper holds it (shaping.zig).
     shaper: *Shaper,
 
     /// A font for one script (Armenian, Thai...) often has no Latin
-    /// letters, and so no capital H to measure. Its letters are then sized
+    /// glyphs, and so no capital H to measure. Its glyphs are then sized
     /// as they would be in a line of text set in both fonts at one size:
-    /// `beside` is the chosen font, and its capital height is used.
+    /// `beside` is the chosen font, and its cap height is used.
     pub fn open(gpa: Allocator, io: std.Io, path: []const u8, size: Size, beside: ?*const Face) !Face {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
         errdefer gpa.free(bytes);
@@ -66,13 +67,13 @@ pub const Face = struct {
         var x1: c_int = 0;
         var y1: c_int = 0;
         const has_capital = stbtt_FindGlyphIndex(&info, 'H') != 0 and stbtt_GetCodepointBox(&info, 'H', &x0, &y0, &x1, &y1) != 0 and y1 > 0;
-        const capital_pixels = if (has_capital)
+        const cap_height_pixels = if (has_capital)
             @as(f32, @floatFromInt(y1)) * scale
         else if (beside) |other|
-            other.capital_pixels
+            other.cap_height_pixels
         else
             return error.NotAFont;
-        return .{ .bytes = bytes, .info = info, .scale = scale, .capital_pixels = capital_pixels, .shaper = try .create(bytes) };
+        return .{ .bytes = bytes, .info = info, .scale = scale, .cap_height_pixels = cap_height_pixels, .shaper = try .create(bytes) };
     }
 
     pub fn close(face: Face, gpa: Allocator) void {
@@ -91,7 +92,7 @@ pub const Face = struct {
 };
 
 /// The chosen font and its fallbacks. A fallback is only read from disk
-/// once a letter is wanted that none of the fonts before it has, since
+/// once a code point is wanted that none of the fonts before it has, since
 /// some of them are large.
 pub const Faces = struct {
     gpa: Allocator,

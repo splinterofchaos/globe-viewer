@@ -9,8 +9,8 @@
 //!   1. Put points all along the border, evenly spaced (`simplify`, `resample`).
 //!   2. Join them into triangles so that no point lies inside the circle
 //!      through another triangle's corners: the Delaunay triangulation
-//!      (`triangulate`). The centres of those circles are the corners of
-//!      the points' Voronoi diagram.
+//!      (`triangulate`, which is the CDT library's). The centres of those
+//!      circles are the corners of the points' Voronoi diagram.
 //!   3. Each such centre that is inside the shape is a point of the medial
 //!      axis, and its circle's radius is the distance from there to the
 //!      border. Centres of triangles that share a side are joined (`build`).
@@ -23,11 +23,8 @@
 //!   Visual Form, MIT Press.
 //!   The triangulation: Delaunay, B. (1934). Sur la sphère vide. Bulletin de
 //!   l'Académie des Sciences de l'URSS, 6.
-//!   `triangulate`: Bowyer, A. (1981). Computing Dirichlet tessellations.
-//!   The Computer Journal, 24(2). https://doi.org/10.1093/comjnl/24.2.162
-//!   Watson, D.F. (1981). Computing the n-dimensional Delaunay tessellation
-//!   with application to Voronoi polytopes. The Computer Journal, 24(2).
-//!   https://doi.org/10.1093/comjnl/24.2.167
+//!   `triangulate`: CDT by Artem Amirkhanov and contributors.
+//!   https://github.com/artem-ogre/CDT
 //!   `simplify`: Ramer, U. (1972). An iterative procedure for the polygonal
 //!   approximation of plane curves. Computer Graphics and Image
 //!   Processing, 1(3). Douglas, D., and Peucker, T. (1973). Algorithms for
@@ -79,7 +76,11 @@ pub fn build(arena: Allocator, gpa: Allocator, border: []const []const Vec2) !Sk
     var random: std.Random.DefaultPrng = .init(1);
     for (points.items) |*p| p.* = .{ p[0] + hair * (random.random().float(f64) - 0.5), p[1] + hair * (random.random().float(f64) - 0.5) };
 
-    const triangles = try triangulate(gpa, points.items);
+    const triangles = triangulate(gpa, points.items) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        // No skeleton; the name is set on a straight baseline (labels.zig).
+        error.TriangulationFailed => return .{},
+    };
     defer gpa.free(triangles);
 
     // A triangle inside the shape gives a node at its circle's centre.
@@ -230,79 +231,26 @@ fn circleThrough(a: Vec2, b: Vec2, c: Vec2) Circle {
     return .{ .centre = .{ a[0] + x, a[1] + y }, .radius_squared = x * x + y * y };
 }
 
-/// Joins points into triangles such that no point lies inside the circle
-/// through the corners of any triangle. Returns the triangles as indices
-/// into `points`; the caller frees them.
+/// The Delaunay triangulation of the points: triangles such that no point
+/// lies inside the circle through the corners of any triangle. Returns the
+/// triangles as indices into `points`; the caller frees them.
 ///
-/// This is the Bowyer-Watson method: start with one huge triangle round
-/// everything, and add the points one at a time. Each new point spoils the
-/// triangles whose circles it falls inside; they are removed, which leaves
-/// a hole, and the hole is filled with triangles fanning out from the new
-/// point to the hole's rim.
+/// The work is CDT's (src/delaunay.cpp): incremental insertion, a k-d
+/// tree to find the triangle a new point falls in, and orientation and
+/// in-circle tests in floating point that fall back to exact arithmetic
+/// when the result is in doubt (CDT's predicates.h, by William C. Lenthe,
+/// after Shewchuk: https://www.cs.cmu.edu/~quake/robust.html). It fails
+/// on two equal points.
 pub fn triangulate(gpa: Allocator, points: []const Vec2) ![][3]u32 {
-    const Triangle = struct { corners: [3]u32, circle: Circle };
-
-    var low: Vec2 = .{ std.math.inf(f64), std.math.inf(f64) };
-    var high: Vec2 = .{ -std.math.inf(f64), -std.math.inf(f64) };
-    for (points) |p| {
-        low = .{ @min(low[0], p[0]), @min(low[1], p[1]) };
-        high = .{ @max(high[0], p[0]), @max(high[1], p[1]) };
-    }
-    const size = @max(@max(high[0] - low[0], high[1] - low[1]), 1e-12);
-    const middle: Vec2 = .{ (low[0] + high[0]) / 2, (low[1] + high[1]) / 2 };
-
-    // The points, followed by the corners of the huge triangle.
-    const count: u32 = @intCast(points.len);
-    const all = try gpa.alloc(Vec2, points.len + 3);
-    defer gpa.free(all);
-    @memcpy(all[0..points.len], points);
-    all[count] = .{ middle[0] - 30 * size, middle[1] - 15 * size };
-    all[count + 1] = .{ middle[0] + 30 * size, middle[1] - 15 * size };
-    all[count + 2] = .{ middle[0], middle[1] + 30 * size };
-
-    var triangles: std.ArrayList(Triangle) = .empty;
-    defer triangles.deinit(gpa);
-    try triangles.append(gpa, .{ .corners = .{ count, count + 1, count + 2 }, .circle = circleThrough(all[count], all[count + 1], all[count + 2]) });
-
-    // The sides of the triangles removed for the point being added.
-    var sides: std.ArrayList([2]u32) = .empty;
-    defer sides.deinit(gpa);
-
-    for (points, 0..) |p, index| {
-        sides.clearRetainingCapacity();
-        var t: usize = 0;
-        while (t < triangles.items.len) {
-            const triangle = triangles.items[t];
-            const d: Vec2 = .{ p[0] - triangle.circle.centre[0], p[1] - triangle.circle.centre[1] };
-            if (d[0] * d[0] + d[1] * d[1] < triangle.circle.radius_squared) {
-                const c = triangle.corners;
-                try sides.appendSlice(gpa, &.{ .{ c[0], c[1] }, .{ c[1], c[2] }, .{ c[2], c[0] } });
-                _ = triangles.swapRemove(t);
-            } else {
-                t += 1;
-            }
-        }
-        // A side that two removed triangles shared was inside the hole;
-        // every other side is part of its rim.
-        for (sides.items, 0..) |side, k| {
-            const shared = for (sides.items, 0..) |other, m| {
-                if (m != k and ((side[0] == other[0] and side[1] == other[1]) or (side[0] == other[1] and side[1] == other[0]))) break true;
-            } else false;
-            if (shared) continue;
-            const corners: [3]u32 = .{ side[0], side[1], @intCast(index) };
-            try triangles.append(gpa, .{ .corners = corners, .circle = circleThrough(all[corners[0]], all[corners[1]], all[corners[2]]) });
-        }
-    }
-
-    // Triangles that still use a corner of the huge triangle are scaffolding.
-    var result: std.ArrayList([3]u32) = .empty;
-    errdefer result.deinit(gpa);
-    for (triangles.items) |triangle| {
-        const c = triangle.corners;
-        if (c[0] < count and c[1] < count and c[2] < count) try result.append(gpa, c);
-    }
-    return result.toOwnedSlice(gpa);
+    if (points.len < 3) return gpa.alloc([3]u32, 0);
+    const triangles = try gpa.alloc([3]u32, 2 * points.len);
+    errdefer gpa.free(triangles);
+    var count: u32 = 0;
+    if (delaunay_triangulate(@ptrCast(points.ptr), @intCast(points.len), @ptrCast(triangles.ptr), &count) != 0) return error.TriangulationFailed;
+    return gpa.realloc(triangles, count);
 }
+
+extern fn delaunay_triangulate(xy: [*]const f64, num_points: u32, triangles: [*]u32, out_num_triangles: *u32) i32;
 
 // ---------------------------------------------------------------------------
 // Borders
@@ -437,10 +385,25 @@ test "triangles of a grid of points" {
     }
     const triangles = try triangulate(testing.allocator, &points);
     defer testing.allocator.free(triangles);
-    // A triangulation of n points, h of them on the outside, has
-    // 2n - 2 - h triangles: 50 - 2 - 16. (The nudging can add a sliver or
-    // two along the outside.)
-    try testing.expect(triangles.len >= 32 and triangles.len <= 36);
+    // A triangulation of n points, h of them on the convex hull, has
+    // 2n - 2 - h triangles. The hull's sides are those that belong to one
+    // triangle only; the nudging leaves between 4 and 16 points on it.
+    var hull_sides: usize = 0;
+    for (triangles, 0..) |t, index| {
+        for (0..3) |k| {
+            const a = t[k];
+            const b = t[(k + 1) % 3];
+            const shared = for (triangles, 0..) |other, other_index| {
+                if (other_index == index) continue;
+                const has_a = other[0] == a or other[1] == a or other[2] == a;
+                const has_b = other[0] == b or other[1] == b or other[2] == b;
+                if (has_a and has_b) break true;
+            } else false;
+            if (!shared) hull_sides += 1;
+        }
+    }
+    try testing.expect(hull_sides >= 4 and hull_sides <= 16);
+    try testing.expectEqual(2 * points.len - 2 - hull_sides, triangles.len);
     // No point is inside any triangle's circle.
     for (triangles) |t| {
         const circle = circleThrough(points[t[0]], points[t[1]], points[t[2]]);

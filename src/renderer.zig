@@ -2,9 +2,9 @@
 //!
 //! A frame is drawn in this order:
 //!   1. country fills, then lake fills
-//!   2. the sea: its sunken floor (when that is a mesh), then the sphere
-//!      program for whatever of the screen is left: the sea's surface (or
-//!      the floor found per pixel), an optional base map image, and the sky
+//!   2. the sea: its sunken floor, a mesh, or its level surface when the
+//!      floor is switched off; and the sky. An optional base map image is
+//!      painted on either
 //!   3. borders and coastlines
 //!   4. country names
 //!   5. the canvas: name tag and settings menu
@@ -216,7 +216,16 @@ pub const Renderer = struct {
     terrain: ?texture.HeightTextures = null,
     /// The mouse cursor: its silhouette, for its shadow, and its picture
     /// if the app is to draw it. See `setCursorShape`.
-    cursor: ?struct { coverage: texture.Texture, hot_spot: [2]f32, body: [2]f32, picture: ?texture.Texture } = null,
+    cursor: ?struct {
+        coverage: texture.Texture,
+        /// The hot spot in the coverage bitmap, and how many of that
+        /// bitmap's pixels go to one pixel of the cursor as it is drawn.
+        coverage_hot_spot: [2]f32,
+        coverage_scale: f32,
+        hot_spot: [2]f32,
+        body: [2]f32,
+        picture: ?texture.Texture,
+    } = null,
     cursor_sampler: sg.Sampler,
     sprite_sampler: sg.Sampler,
 
@@ -337,7 +346,10 @@ pub const Renderer = struct {
 
     /// Replaces the cursor: the silhouette that its shadow is cast from
     /// and, for a cursor with a picture, what is drawn at the pointer.
-    pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape) !void {
+    /// `occluder` is the same cursor rasterised `scale` times the size, for
+    /// a shadow enlarged at least that much ("Shadow exaggeration") to be
+    /// cast from; without one the shadow is cast from `shape` itself.
+    pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape, occluder: ?struct { shape: cursor_shape.Shape, scale: f32 }) !void {
         if (r.cursor) |old| {
             old.coverage.deinit();
             if (old.picture) |picture| picture.deinit();
@@ -346,9 +358,12 @@ pub const Renderer = struct {
         const new = shape orelse return;
         const picture = if (new.picture) |rgba| try texture.fromPixels(gpa, rgba, .{ new.side, new.side }, .rgba) else null;
         errdefer if (picture) |uploaded| uploaded.deinit();
+        const cast_from = if (occluder) |larger| larger.shape else new;
         r.cursor = .{
             .picture = picture,
-            .coverage = try texture.fromPixels(gpa, new.coverage, .{ new.side, new.side }, .gray),
+            .coverage = try texture.fromPixels(gpa, cast_from.coverage, .{ cast_from.side, cast_from.side }, .gray),
+            .coverage_hot_spot = cast_from.hot_spot,
+            .coverage_scale = if (occluder) |larger| larger.scale else 1,
             .hot_spot = new.hot_spot,
             .body = new.body,
         };
@@ -357,10 +372,10 @@ pub const Renderer = struct {
     /// Where the cursor stands in the world, for its shadow. `sink_scale`
     /// is how far the sea floor is sunk (the sphere program's terrain.y).
     fn cursorShadow(r: *const Renderer, frame: Frame, view_projection: math.Mat4, sink_scale: f32) CursorShadow {
-        const render = frame.settings.render;
         const cursor = r.cursor orelse return .{};
         const pointer = frame.pointer orelse return .{};
-        if (!render.cursor_shadow) return .{};
+        const settings = frame.settings.cursor;
+        if (!settings.shadow) return .{};
         const camera = frame.camera;
         const aspect = frame.width / frame.height;
         const half_height = @tan(Camera.fov_y / 2);
@@ -384,25 +399,29 @@ pub const Renderer = struct {
         // angle would be seen edge-on somewhere toward the globe's limb,
         // where its shadow would stretch without end; this one is edge-on
         // only at the limb itself.)
-        const tilt = std.math.degreesToRadians(std.math.clamp(render.cursor_tilt, 0, 85));
+        const tilt = std.math.degreesToRadians(std.math.clamp(settings.tilt, 0, 85));
         const normal = math.normalize(up - math.scale(body, @tan(tilt)));
 
         // A point of the world is at clip-space position VP * point, and so
         // in the framebuffer at pixel ((x / w + 1) * width / 2, (1 - y / w) *
         // height / 2). The cursor's bitmap has its hot spot on the pointer's
         // pixel, which makes the point's place in the bitmap (as a share of
-        // its side) a sum of rows of VP over its last row.
-        const side: f32 = @floatFromInt(cursor.coverage.width);
+        // its side) a sum of rows of VP over its last row. The occluder is
+        // the cursor scaled about its hot spot ("Shadow exaggeration"), so
+        // a pixel of the bitmap takes up `enlarged` pixels of the screen:
+        // that scale, less what the bitmap was rasterised larger by.
+        const enlarged = narrow(std.math.clamp(settings.shadow_scale, 0.1, 100)) / cursor.coverage_scale;
+        const side: f32 = @as(f32, @floatFromInt(cursor.coverage.width)) * enlarged;
         var rows: [4][4]f32 = undefined;
         for (&rows, 0..) |*row, i| row.* = .{ view_projection[i], view_projection[4 + i], view_projection[8 + i], view_projection[12 + i] };
         const scale = [2]f32{ 0.5 * frame.width / side, -0.5 * frame.height / side };
         const shift = [2]f32{
-            (0.5 * frame.width - pointer[0] + cursor.hot_spot[0]) / side,
-            (0.5 * frame.height - pointer[1] + cursor.hot_spot[1]) / side,
+            (0.5 * frame.width - pointer[0] + cursor.coverage_hot_spot[0] * enlarged) / side,
+            (0.5 * frame.height - pointer[1] + cursor.coverage_hot_spot[1] * enlarged) / side,
         };
         const axes = camera.axes();
         var shadow: CursorShadow = .{
-            .ray = math.toFloat4(axes.toWorld(-toward_eye), narrow(2 * half_height / frame.height)),
+            .ray = math.toFloat4(axes.toWorld(-toward_eye), narrow(2 * half_height / frame.height) * enlarged),
             .plane = math.toFloat4(axes.toWorld(normal), sink_scale),
             .w = rows[3],
         };
@@ -462,8 +481,9 @@ pub const Renderer = struct {
         const radii_per_unit = 65535.0 / style.earth_radius_m;
         const raise_scale = @min(narrow(render.land_height), most) * radii_per_unit;
         const sink_scale = if (render.sea_floor) @min(narrow(render.sea_depth), most) * radii_per_unit else 0;
-        // The sunken floor is either a mesh or found per pixel.
-        const sea_mesh = render.sea_mesh and sink_scale > 0;
+        // A sunken floor is a mesh (the seabed program); a level sea is
+        // left to the sphere program.
+        const sea_mesh = sink_scale > 0;
         const cursor = r.cursorShadow(frame, view_projection, sink_scale);
         const cursor_coverage = if (r.cursor) |shape| shape.coverage.view else r.blank_map.view;
         // The mesh's vertices read the level of the heights whose pixels
@@ -538,7 +558,7 @@ pub const Renderer = struct {
                 .ocean_color = style.ocean,
                 .sky_color = style.sky,
                 .graticule_color = graticule,
-                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, if (sea_mesh) 1 else 0, 0 },
+                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, 0, 0 },
                 .look = look,
                 .light = light,
                 // The sea floor is part of the one surface that is lit: it
@@ -611,7 +631,7 @@ pub const Renderer = struct {
 
         // 4. Country names. Normally they lie on a smoothed version of the
         // terrain and are drawn over everything, so that no hill cuts into
-        // a letter. Draped, they lie on the terrain itself (their triangles
+        // a glyph. Draped, they lie on the terrain itself (their triangles
         // are then as small as the land's) and it can hide them.
         if (frame.name_atlas) |atlas| if (r.label_vertices) |label_vertices| {
             const names = frame.settings.names;
@@ -643,7 +663,7 @@ pub const Renderer = struct {
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_label_vs_params, sg.asRange(&vs_params));
-            // All the halos, then all the letters over them.
+            // All the halos, then all the glyphs over them.
             if (names.halo > 0) {
                 sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
                 sg.draw(0, r.num_label_vertices, 1);

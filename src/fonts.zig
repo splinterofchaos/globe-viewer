@@ -46,7 +46,7 @@ const windows_fonts = [_][2][]const u8{
     .{ "Verdana", "verdana.ttf" },
 };
 
-/// Fonts that lend their letters to names the chosen font cannot write,
+/// Fonts that lend their glyphs to names the chosen font cannot write,
 /// such as Japan's own name in a font with no Japanese. This is "font
 /// fallback", the way browsers and operating systems show text in mixed
 /// scripts. They are not offered in the menu.
@@ -68,7 +68,7 @@ const app_fallbacks = [_][]const u8{
     "NotoSansSC-Medium.otf",
     "NotoSansKR-Medium.otf", // Korean
 
-    // Scripts whose letters join or stack, which the shaper sees to
+    // Scripts whose glyphs join or stack, which the shaper sees to
     // (shaping.zig).
     "NotoSansArabic-Medium.ttf",
     "NotoSansDevanagari-Medium.ttf",
@@ -80,10 +80,10 @@ const app_fallbacks = [_][]const u8{
     "NotoSansMyanmar-Medium.ttf",
 };
 
-/// After the app's own, fonts that come with Windows, for rarer letters
+/// After the app's own, fonts that come with Windows, for rarer code points
 /// and for a copy of the app that has lost its scripts folder.
 const windows_fallbacks = [_][]const u8{
-    "segoeui.ttf", // Segoe UI: Armenian, Georgian, Hebrew, and rarer Latin and Cyrillic letters
+    "segoeui.ttf", // Segoe UI: Armenian, Georgian, Hebrew, and rarer Latin and Cyrillic
     "msyh.ttc", // Microsoft YaHei: Chinese
     "msjh.ttc", // Microsoft JhengHei: Chinese as written in Taiwan and Hong Kong
     "YuGothM.ttc", // Yu Gothic: Japanese
