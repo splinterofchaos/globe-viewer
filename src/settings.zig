@@ -171,10 +171,11 @@ pub const Settings = struct {
         /// The cursor casts a shadow in the lamp's light ("Terrain
         /// lighting"), as a cut-out whose hot spot touches the map.
         shadow: bool = true,
-        /// The occluder that casts the shadow is the cursor scaled by this
-        /// about its hot spot: at 3 the shadow is that of a cursor three
-        /// times the size of the one drawn.
-        shadow_scale: f64 = 1,
+        /// The occluder that casts the shadow is the cursor made this
+        /// many times as tall: stretched from its hot spot along its body
+        /// and no wider. At 3 the shadow is that of a flag on a pole three
+        /// times the height of the one drawn.
+        shadow_height: f64 = 1,
         /// The cut-out rises off the map at this many degrees. (0 would
         /// lay it flat on the map, with its shadow under it.)
         tilt: f64 = 35,

@@ -861,36 +861,38 @@ fn syncCursorShape() void {
     const wanted = wantedCursor();
     const settings = app.settings.cursor;
     const scale = sapp.dpiScale() * @as(f32, @floatCast(std.math.clamp(settings.size, 0.5, 4)));
-    // An enlarged shadow ("Shadow exaggeration") is cast from the sprite
-    // rasterised at the occluder's size, up to `most_occluder_scale`; the
-    // renderer magnifies the bitmap the rest of the way.
+    // An exaggerated shadow ("Shadow exaggeration") is cast from the
+    // sprite rasterised as tall as the occluder, up to
+    // `most_occluder_scale`; the renderer stretches the bitmap the rest of
+    // the way.
     const casts = settings.shadow and app.settings.render.terrain_lighting;
-    const enlarged: f32 = if (casts) @floatCast(std.math.clamp(settings.shadow_scale, 1, 100)) else 1;
-    const occluder_scale = @max(@min(scale * enlarged, most_occluder_scale), scale);
+    const taller: f32 = if (casts) @floatCast(std.math.clamp(settings.shadow_height, 1, 100)) else 1;
+    const occluder_scale = @max(@min(scale * taller, most_occluder_scale), scale);
     const same = std.meta.eql(wanted, app.cursor_look) and (wanted == .system or (scale == app.cursor_scale and occluder_scale == app.cursor_occluder_scale));
     if (!same) {
         app.cursor_look = wanted;
         app.cursor_scale = scale;
         app.cursor_occluder_scale = occluder_scale;
-        const shape = cursorShape(wanted, scale);
+        const shape = cursorShape(wanted, .{ scale, scale });
         defer if (shape) |made| made.deinit(app.gpa);
         app.cursor_drawn = if (shape) |made| made.picture != null else false;
-        const occluder = if (app.cursor_drawn and occluder_scale != scale) cursorShape(wanted, occluder_scale) else null;
+        const occluder = if (app.cursor_drawn and occluder_scale != scale) cursorShape(wanted, .{ scale, occluder_scale }) else null;
         defer if (occluder) |made| made.deinit(app.gpa);
-        app.renderer.setCursorShape(app.gpa, shape, if (occluder) |made| .{ .shape = made, .scale = occluder_scale / scale } else null) catch {
+        app.renderer.setCursorShape(app.gpa, shape, if (occluder) |made| .{ .shape = made, .height = occluder_scale / scale } else null) catch {
             app.cursor_drawn = false;
         };
     }
     sapp.showMouse(!app.cursor_drawn);
 }
 
-/// The largest a sprite is rasterised for its shadow to be cast from, in
+/// The tallest a sprite is rasterised for its shadow to be cast from, in
 /// framebuffer pixels per logical pixel of its design: a flag's bitmap is
 /// then 1024 pixels across.
 const most_occluder_scale = 8;
 
-/// The bitmaps of a cursor at `scale` framebuffer pixels per logical pixel.
-fn cursorShape(look: CursorLook, scale: f32) ?cursor_shape.Shape {
+/// The bitmaps of a cursor at `scale` framebuffer pixels per logical
+/// pixel, across and down.
+fn cursorShape(look: CursorLook, scale: [2]f32) ?cursor_shape.Shape {
     return switch (look) {
         .system => |showing| cursor_shape.read(app.gpa, showing) catch null,
         // A country whose flag is not in the assets keeps the system's cursor.
@@ -901,7 +903,7 @@ fn cursorShape(look: CursorLook, scale: f32) ?cursor_shape.Shape {
 }
 
 /// A country's flag on its pole, from the flag's file in the assets.
-fn flagCursor(code: [4]u8, scale: f32) !cursor_shape.Shape {
+fn flagCursor(code: [4]u8, scale: [2]f32) !cursor_shape.Shape {
     var name: [24]u8 = undefined;
     const bytes = try readAsset(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
     defer app.gpa.free(bytes);

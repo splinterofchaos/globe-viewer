@@ -26,8 +26,10 @@ const supersampling = 4;
 
 /// A country's flag flying from a pole whose foot is the hot spot.
 /// `flag_rgba` is the flag at any size, with straight alpha (Nepal's is
-/// not a rectangle); `scale` is framebuffer pixels per logical pixel.
-pub fn flag(gpa: Allocator, flag_rgba: []const u8, flag_size: [2]u32, scale: f32) !cursor_shape.Shape {
+/// not a rectangle); `scale` is framebuffer pixels per logical pixel,
+/// across and down. (The two differ for the occluder of an exaggerated
+/// shadow, which is the cursor made taller.)
+pub fn flag(gpa: Allocator, flag_rgba: []const u8, flag_size: [2]u32, scale: [2]f32) !cursor_shape.Shape {
     const pole_height: f32 = 36;
     const pole_width: f32 = 2.2;
     const pole_x: f32 = 3.1; // its centre line
@@ -57,10 +59,10 @@ pub fn flag(gpa: Allocator, flag_rgba: []const u8, flag_size: [2]u32, scale: f32
     painter.fill(.{ 0.93, 0.76, 0.30, 1 }, Disc{ .centre = .{ pole_x, finial_radius + 0.2 }, .radii = .{ finial_radius - 0.7, finial_radius - 0.7 } });
 
     // The flag fills whole pixels, so that its edges stay sharp.
-    const left: u32 = @intFromFloat(@round(flag_left * scale));
-    const top: u32 = @intFromFloat(@round(flag_top * scale));
-    const width: u32 = @max(1, @as(u32, @intFromFloat(@round(fly * scale))));
-    const height: u32 = @max(1, @as(u32, @intFromFloat(@round(hoist * scale))));
+    const left: u32 = @intFromFloat(@round(flag_left * scale[0]));
+    const top: u32 = @intFromFloat(@round(flag_top * scale[1]));
+    const width: u32 = @max(1, @as(u32, @intFromFloat(@round(fly * scale[0]))));
+    const height: u32 = @max(1, @as(u32, @intFromFloat(@round(hoist * scale[1]))));
     painter.blit(flag_rgba, flag_size, .{ left, top }, .{ width, height });
     // A thin dark edge keeps a white flag from being lost on a pale map.
     // Only a rectangular flag gets one.
@@ -73,7 +75,7 @@ pub fn flag(gpa: Allocator, flag_rgba: []const u8, flag_size: [2]u32, scale: f32
 }
 
 /// A boat folded from paper, afloat: the hot spot is the middle of its keel.
-pub fn paperBoat(gpa: Allocator, scale: f32) !cursor_shape.Shape {
+pub fn paperBoat(gpa: Allocator, scale: [2]f32) !cursor_shape.Shape {
     var painter = try Painter.init(gpa, .{ 36, 24.5 }, scale);
     defer painter.deinit(gpa);
 
@@ -101,7 +103,7 @@ pub fn paperBoat(gpa: Allocator, scale: f32) !cursor_shape.Shape {
 }
 
 /// A crab on the sea floor, claws up: the hot spot is under its body.
-pub fn crab(gpa: Allocator, scale: f32) !cursor_shape.Shape {
+pub fn crab(gpa: Allocator, scale: [2]f32) !cursor_shape.Shape {
     const width: f32 = 34;
     var painter = try Painter.init(gpa, .{ width, 26 }, scale);
     defer painter.deinit(gpa);
@@ -253,11 +255,11 @@ const Claw = struct {
 const Painter = struct {
     pixels: [][4]f32,
     size: [2]u32,
-    /// Framebuffer pixels per logical pixel.
-    scale: f32,
+    /// Framebuffer pixels per logical pixel, across and down.
+    scale: [2]f32,
 
-    fn init(gpa: Allocator, logical_size: Point, scale: f32) !Painter {
-        const size = [2]u32{ @intFromFloat(@ceil(logical_size[0] * scale)), @intFromFloat(@ceil(logical_size[1] * scale)) };
+    fn init(gpa: Allocator, logical_size: Point, scale: [2]f32) !Painter {
+        const size = [2]u32{ @intFromFloat(@ceil(logical_size[0] * scale[0])), @intFromFloat(@ceil(logical_size[1] * scale[1])) };
         const pixels = try gpa.alloc([4]f32, @as(usize, size[0]) * size[1]);
         @memset(pixels, .{ 0, 0, 0, 0 });
         return .{ .pixels = pixels, .size = size, .scale = scale };
@@ -279,12 +281,12 @@ const Painter = struct {
     fn fill(painter: *Painter, color: Color, shape: anytype) void {
         const bounds: Box = shape.box();
         const first = [2]usize{
-            @intFromFloat(@max(@floor(bounds.min[0] * painter.scale), 0)),
-            @intFromFloat(@max(@floor(bounds.min[1] * painter.scale), 0)),
+            @intFromFloat(@max(@floor(bounds.min[0] * painter.scale[0]), 0)),
+            @intFromFloat(@max(@floor(bounds.min[1] * painter.scale[1]), 0)),
         };
         const end = [2]usize{
-            @min(painter.size[0], @as(usize, @intFromFloat(@max(@ceil(bounds.max[0] * painter.scale), 0)))),
-            @min(painter.size[1], @as(usize, @intFromFloat(@max(@ceil(bounds.max[1] * painter.scale), 0)))),
+            @min(painter.size[0], @as(usize, @intFromFloat(@max(@ceil(bounds.max[0] * painter.scale[0]), 0)))),
+            @min(painter.size[1], @as(usize, @intFromFloat(@max(@ceil(bounds.max[1] * painter.scale[1]), 0)))),
         };
         for (first[1]..end[1]) |y| {
             for (first[0]..end[0]) |x| {
@@ -292,8 +294,8 @@ const Painter = struct {
                 for (0..supersampling) |j| {
                     for (0..supersampling) |i| {
                         const at: Point = .{
-                            (@as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(i)) + 0.5) / supersampling) / painter.scale,
-                            (@as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(j)) + 0.5) / supersampling) / painter.scale,
+                            (@as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(i)) + 0.5) / supersampling) / painter.scale[0],
+                            (@as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(j)) + 0.5) / supersampling) / painter.scale[1],
                         };
                         if (shape.covers(at)) covered += 1;
                     }
@@ -366,8 +368,8 @@ const Painter = struct {
         }
         // The hot spot is a pixel of the bitmap, the lowest row included.
         const spot: Point = .{
-            @min(@floor(hot_spot[0] * painter.scale), @as(f32, @floatFromInt(painter.size[0] - 1))),
-            @min(@floor(hot_spot[1] * painter.scale), @as(f32, @floatFromInt(painter.size[1] - 1))),
+            @min(@floor(hot_spot[0] * painter.scale[0]), @as(f32, @floatFromInt(painter.size[0] - 1))),
+            @min(@floor(hot_spot[1] * painter.scale[1]), @as(f32, @floatFromInt(painter.size[1] - 1))),
         };
         return cursor_shape.fromPicture(gpa, rgba, painter.size, spot);
     }
@@ -388,7 +390,7 @@ fn pixelFrom(shape: cursor_shape.Shape, dx: i32, dy: i32) [4]u8 {
 test "a flag flies to the right of a pole that stands on the hot spot" {
     // Red at the hoist, blue at the fly.
     const two_colours = [_]u8{ 255, 0, 0, 255, 0, 0, 255, 255 };
-    const shape = try flag(testing.allocator, &two_colours, .{ 2, 1 }, 1);
+    const shape = try flag(testing.allocator, &two_colours, .{ 2, 1 }, .{ 1, 1 });
     defer shape.deinit(testing.allocator);
 
     // The pole: opaque and dark just above the hot spot, and nothing beside it.
@@ -399,21 +401,27 @@ test "a flag flies to the right of a pole that stands on the hot spot" {
     // The flag, near the top of the pole.
     try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixelFrom(shape, 8, -28));
     try testing.expectEqual([4]u8{ 0, 0, 255, 255 }, pixelFrom(shape, 25, -28));
-    // Its body lies up and to the right of the hot spot.
-    try testing.expect(shape.body[0] > 0 and shape.body[1] < 0);
+    // It stands upright.
+    try testing.expectEqual([2]f32{ 0, -1 }, shape.body);
+
+    // Twice as tall and no wider: the pole is the same width, the flag
+    // twice as far up it.
+    const tall = try flag(testing.allocator, &two_colours, .{ 2, 1 }, .{ 1, 2 });
+    defer tall.deinit(testing.allocator);
+    try testing.expectEqual(@as(u8, 0), pixelFrom(tall, 10, -6)[3]);
+    try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pixelFrom(tall, 8, -56));
 }
 
 test "the boat and the crab stand on their hot spots, and scale with the display" {
     inline for (.{ paperBoat, crab }) |draw| {
-        const small = try draw(testing.allocator, 1);
+        const small = try draw(testing.allocator, .{ 1, 1 });
         defer small.deinit(testing.allocator);
-        const large = try draw(testing.allocator, 2);
+        const large = try draw(testing.allocator, .{ 2, 2 });
         defer large.deinit(testing.allocator);
 
         // Covered above the hot spot, clear below it.
         try testing.expectEqual(@as(u8, 255), pixelFrom(small, 0, -5)[3]);
         try testing.expectEqual(@as(u8, 0), pixelFrom(small, 0, 3)[3]);
-        try testing.expect(small.body[1] < -0.9);
         try testing.expectEqual(small.side * 2, large.side);
         try testing.expectEqual(@as(u8, 255), pixelFrom(large, 0, -10)[3]);
     }

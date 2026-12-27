@@ -30,7 +30,9 @@ pub const Shape = struct {
     /// The hot spot (the pixel that does the pointing), in the square.
     hot_spot: [2]f32,
     /// The direction across the screen, y down, from the hot spot along
-    /// the cursor's body: toward the centroid of its coverage.
+    /// the cursor's body: toward the centroid of the system cursor's
+    /// coverage, and straight up for a cursor the app draws, which stands
+    /// upright on its hot spot. The cursor's height is measured this way.
     body: [2]f32,
     /// The colours of a cursor the app draws in place of the system's:
     /// RGBA with straight alpha over the same square. Null for the
@@ -133,6 +135,7 @@ pub fn fromPicture(gpa: Allocator, rgba: []const u8, size: [2]u32, hot_spot: [2]
         @memcpy(picture[((y + margin[1]) * shape.side + margin[0]) * 4 ..][0..row.len], row);
     }
     shape.picture = picture;
+    shape.body = .{ 0, -1 };
     return shape;
 }
 

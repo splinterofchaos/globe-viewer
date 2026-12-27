@@ -372,8 +372,8 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     if (!terrain_lighting) {
         column.note("The shadow is cast by the lamp of Display, Graphics, Terrain lighting, which is off.");
     } else if (cursor.shadow) {
-        // The occluder is the cursor scaled about its hot spot.
-        column.number("Shadow exaggeration", &cursor.shadow_scale, .{ .min = 1, .max = 10, .unit = .times });
+        // The occluder is the cursor made taller, from its hot spot.
+        column.number("Shadow exaggeration (height)", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
         column.number("Tilt off the map", &cursor.tilt, .{ .max = 80, .unit = .degrees });
     }
 }

@@ -75,8 +75,8 @@ The gear drops down five sections; click one to open it.
     it for placing the light), line width, grid lines, glow.
 - **Cursor**: whether the app draws the cursor itself over the globe (a
   flag, a paper boat or a crab) and at what size; whether the cursor casts
-  a shadow, how far the shadow is exaggerated, and the cursor's tilt off
-  the map.
+  a shadow, how many times taller the shadow makes it out to be, and the
+  cursor's tilt off the map.
 - **Tooltip**: the name tag at the cursor: on or off, and its second line.
 - **Search**: how the camera flies to a place that was searched for (how
   long it takes, how high it climbs on the way, what becomes of the zoom),
@@ -272,11 +272,13 @@ looked up in the cursor's bitmap by projective texture mapping from the
 eye. The bitmap is whatever cursor is showing, read from Windows
 (`cursor_shape.zig`). A lamp that lies in the cut-out's plane sees it
 edge-on, and the shadow thins to a line, as a sheet of paper's would.
-"Shadow exaggeration" scales the cut-out about its hot spot, the cursor
-as drawn staying the size it is: at 3 the shadow is that of a cursor
-three times as large. The lookup then magnifies the bitmap, so a cursor
-that the app draws is rasterised a second time at the cut-out's size (up
-to eight times its design size) for the shadow to be cast from.
+"Shadow exaggeration" makes the cut-out taller, the cursor as drawn
+staying the size it is: the cut-out is stretched from its hot spot along
+its body and is no wider, so at 3 the shadow is that of a flag on a pole
+three times as high, and it still starts at the foot of the pole that is
+drawn. The lookup then stretches the bitmap, so a cursor that the app
+draws is rasterised a second time as tall as the cut-out (up to eight
+times its design height) for the shadow to be cast from.
 
 Over the globe the system's cursor is hidden and the app draws its own
 ("Picture cursor"), chosen by a point-in-polygon test under the pointer:

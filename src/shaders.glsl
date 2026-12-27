@@ -328,8 +328,8 @@ float height_over_pole(vec2 uv, float level, float pixel) {
 // The cursor is taken for a flat cut-out standing on the map: its hot spot
 // (the tip of the arrow) touches the ground it points at, and the rest of
 // it rises off the map, the higher the further from the tip. Seen from the
-// eye it is exactly the cursor that is drawn, or that cursor scaled about
-// its hot spot (the "Shadow exaggeration" setting). The cut-out lies in
+// eye it is exactly the cursor that is drawn, or that cursor made taller
+// from its hot spot (the "Shadow exaggeration" setting). The cut-out lies in
 // a plane (the renderer's cursorShadow() chooses it), so this is
 // planar shadow casting: the line from the ground toward the lamp is met
 // with that plane, and the cursor's bitmap says whether the cut-out is
@@ -338,10 +338,11 @@ float height_over_pole(vec2 uv, float level, float pixel) {
 // J., and Haeberli, P. (1992). Fast shadows and lighting effects using
 // texture mapping. SIGGRAPH '92. https://doi.org/10.1145/133994.134071
 //
-// cursor_ray:   xyz = the view ray through the hot spot; w = the size of a
-//               pixel of the cursor's bitmap, as the cut-out shows it, at
-//               unit distance from the eye, or 0 while the cursor casts no
-//               shadow
+// cursor_ray:   xyz = the view ray through the hot spot; w = the distance
+//               from the cut-out, per unit distance from the eye, at which
+//               the penumbra is a pixel of the cursor's bitmap wide for
+//               each unit of softness (the renderer's cursorShadow() has
+//               what goes into it), or 0 while the cursor casts no shadow
 // cursor_plane: xyz = the normal of the cut-out's plane; w = how far the
 //               sea floor is sunk where the cursor is (terrain.y of the
 //               sphere program), so that every program finds the same tip

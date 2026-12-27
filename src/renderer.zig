@@ -218,10 +218,10 @@ pub const Renderer = struct {
     /// if the app is to draw it. See `setCursorShape`.
     cursor: ?struct {
         coverage: texture.Texture,
-        /// The hot spot in the coverage bitmap, and how many of that
-        /// bitmap's pixels go to one pixel of the cursor as it is drawn.
+        /// The hot spot in the coverage bitmap, and how many times as
+        /// tall as the cursor that is drawn the bitmap shows it.
         coverage_hot_spot: [2]f32,
-        coverage_scale: f32,
+        coverage_height: f32,
         hot_spot: [2]f32,
         body: [2]f32,
         picture: ?texture.Texture,
@@ -346,10 +346,11 @@ pub const Renderer = struct {
 
     /// Replaces the cursor: the silhouette that its shadow is cast from
     /// and, for a cursor with a picture, what is drawn at the pointer.
-    /// `occluder` is the same cursor rasterised `scale` times the size, for
-    /// a shadow enlarged at least that much ("Shadow exaggeration") to be
-    /// cast from; without one the shadow is cast from `shape` itself.
-    pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape, occluder: ?struct { shape: cursor_shape.Shape, scale: f32 }) !void {
+    /// `occluder` is the same cursor rasterised `height` times as tall,
+    /// for a shadow exaggerated at least that much ("Shadow exaggeration")
+    /// to be cast from; its body must be straight up or down. Without one
+    /// the shadow is cast from `shape` itself.
+    pub fn setCursorShape(r: *Renderer, gpa: Allocator, shape: ?cursor_shape.Shape, occluder: ?struct { shape: cursor_shape.Shape, height: f32 }) !void {
         if (r.cursor) |old| {
             old.coverage.deinit();
             if (old.picture) |picture| picture.deinit();
@@ -358,12 +359,12 @@ pub const Renderer = struct {
         const new = shape orelse return;
         const picture = if (new.picture) |rgba| try texture.fromPixels(gpa, rgba, .{ new.side, new.side }, .rgba) else null;
         errdefer if (picture) |uploaded| uploaded.deinit();
-        const cast_from = if (occluder) |larger| larger.shape else new;
+        const cast_from = if (occluder) |taller| taller.shape else new;
         r.cursor = .{
             .picture = picture,
             .coverage = try texture.fromPixels(gpa, cast_from.coverage, .{ cast_from.side, cast_from.side }, .gray),
             .coverage_hot_spot = cast_from.hot_spot,
-            .coverage_scale = if (occluder) |larger| larger.scale else 1,
+            .coverage_height = if (occluder) |taller| taller.height else 1,
             .hot_spot = new.hot_spot,
             .body = new.body,
         };
@@ -406,28 +407,37 @@ pub const Renderer = struct {
         // in the framebuffer at pixel ((x / w + 1) * width / 2, (1 - y / w) *
         // height / 2). The cursor's bitmap has its hot spot on the pointer's
         // pixel, which makes the point's place in the bitmap (as a share of
-        // its side) a sum of rows of VP over its last row. The occluder is
-        // the cursor scaled about its hot spot ("Shadow exaggeration"), so
-        // a pixel of the bitmap takes up `enlarged` pixels of the screen:
-        // that scale, less what the bitmap was rasterised larger by.
-        const enlarged = narrow(std.math.clamp(settings.shadow_scale, 0.1, 100)) / cursor.coverage_scale;
-        const side: f32 = @as(f32, @floatFromInt(cursor.coverage.width)) * enlarged;
+        // its side) a sum of rows of VP over its last row.
+        //
+        // The occluder is the cursor made taller ("Shadow exaggeration"):
+        // stretched from the hot spot along its body, and no wider. A
+        // point that far along the body from the pointer is therefore
+        // looked up 1 / `stretch` as far along it in the bitmap, where
+        // `stretch` is what the bitmap has not been made taller by already.
+        const taller = narrow(std.math.clamp(settings.shadow_height, 1, 100));
+        const stretch = taller / cursor.coverage_height;
+        const side: f32 = @floatFromInt(cursor.coverage.width);
         var rows: [4][4]f32 = undefined;
         for (&rows, 0..) |*row, i| row.* = .{ view_projection[i], view_projection[4 + i], view_projection[8 + i], view_projection[12 + i] };
-        const scale = [2]f32{ 0.5 * frame.width / side, -0.5 * frame.height / side };
-        const shift = [2]f32{
-            (0.5 * frame.width - pointer[0] + cursor.coverage_hot_spot[0] * enlarged) / side,
-            (0.5 * frame.height - pointer[1] + cursor.coverage_hot_spot[1] * enlarged) / side,
-        };
         const axes = camera.axes();
         var shadow: CursorShadow = .{
-            .ray = math.toFloat4(axes.toWorld(-toward_eye), narrow(2 * half_height / frame.height) * enlarged),
+            // A pixel of the bitmap is one pixel of the screen across the
+            // body and `stretch` along it; the penumbra goes by their
+            // geometric mean. It is kept as narrow as the shadow of the
+            // cursor that is drawn has it at the same point of the body,
+            // not widened by the extra height: a pole's shadow would
+            // otherwise fade out long before it reached its flag's.
+            .ray = math.toFloat4(axes.toWorld(-toward_eye), narrow(2 * half_height / frame.height) * @sqrt(stretch) * taller),
             .plane = math.toFloat4(axes.toWorld(normal), sink_scale),
             .w = rows[3],
         };
         for (0..4) |i| {
-            shadow.u[i] = scale[0] * rows[0][i] + shift[0] * rows[3][i];
-            shadow.v[i] = scale[1] * rows[1][i] + shift[1] * rows[3][i];
+            // The point's offset from the pointer in pixels, right and down.
+            const right = 0.5 * frame.width * rows[0][i] + (0.5 * frame.width - pointer[0]) * rows[3][i];
+            const down = -0.5 * frame.height * rows[1][i] + (0.5 * frame.height - pointer[1]) * rows[3][i];
+            const drawn_back = (1 - 1 / stretch) * (cursor.body[0] * right + cursor.body[1] * down);
+            shadow.u[i] = (right - drawn_back * cursor.body[0] + cursor.coverage_hot_spot[0] * rows[3][i]) / side;
+            shadow.v[i] = (down - drawn_back * cursor.body[1] + cursor.coverage_hot_spot[1] * rows[3][i]) / side;
         }
         return shadow;
     }
