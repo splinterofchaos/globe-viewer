@@ -209,8 +209,11 @@ buffer keeps the sea from being worked out where land already covers it:
 lighting a pixel is the costly part of the frame.
 
 The terrain is one surface, described by `assets/heights.png`: the height
-of the land and the depth of the sea floor, one metre per step. It is used
-for two things, the shape and the light.
+of the land and the depth of the sea floor, one metre per step. The tiles
+it is made from stop at 85.05° of latitude; `tools/bake_heights.py` fills
+each polar cap beyond with a smooth surface that meets the measured ground
+at the cap's edge in height and slope. It is used for two things, the shape
+and the light.
 
 **The shape.** The land's vertices are moved outward by their height (times
 the "Mountain height" setting), so mountain ranges stand up at the globe's
@@ -228,7 +231,9 @@ from it, worked out per pixel by one function (`terrain_light` in
   The slope is that of the surface as drawn, exaggeration included, but
   read from the height map at the screen's own detail, so it shows what is
   too fine for the mesh. That detail runs out at about 2.4 km, so very
-  close views are smooth rather than sharp.
+  close views are smooth rather than sharp. It is measured over the same
+  distance on the ground east to west as north to south, although the
+  height map's pixels narrow toward the poles, and straight across a pole.
 - Ground that has a mountain between it and the light is in shadow. This is
   found by ray tracing through the height map: the shader walks from the
   pixel's point toward the light and checks whether the ground anywhere
