@@ -446,9 +446,23 @@ pub const Column = struct {
     /// box with the chosen option that opens a list of them all. The list
     /// is drawn by the `Overlay`, so `options` has to outlive the frame.
     pub fn dropdown(c: *Column, label: []const u8, options: []const Option, chosen: *usize) void {
+        c.dropdownOf(@intFromPtr(chosen), label, options, chosen);
+    }
+
+    /// A dropdown for a setting that is an enum, whose values are in the
+    /// order of `options`. The open list knows its dropdown by the
+    /// setting's address, so `chosen` has to point at the setting itself:
+    /// the address of a local copy can be that of another dropdown's copy,
+    /// and then the first of the two takes what was picked in either.
+    pub fn dropdownEnum(c: *Column, label: []const u8, options: []const Option, chosen: anytype) void {
+        var index: usize = @intFromEnum(chosen.*);
+        c.dropdownOf(@intFromPtr(chosen), label, options, &index);
+        chosen.* = @enumFromInt(index);
+    }
+
+    fn dropdownOf(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize) void {
         const s = c.scale;
         const row = c.take(row_height);
-        const id = @intFromPtr(chosen);
         const overlay = c.overlay;
         const box: Rect = .{ .x = row.x + row.w * 0.48, .y = row.y + 5 * s, .w = row.w * 0.52, .h = row.h - 10 * s };
         const hovered = c.hovers(row);

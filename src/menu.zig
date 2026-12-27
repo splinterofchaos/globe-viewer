@@ -265,12 +265,10 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
 /// Which names are on the map.
 fn namesGroup(column: *ui.Column, names: *Settings.Names) void {
     column.toggle("Country names", &names.show);
-    var display_name: usize = @intFromEnum(names.display_name);
-    column.dropdown("Display name", &.{
+    column.dropdownEnum("Display name", &.{
         .{ .label = "English" },
         .{ .label = "Endonyms", .hint = "Names in own language" },
-    }, &display_name);
-    names.display_name = @enumFromInt(display_name);
+    }, &names.display_name);
     if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
 }
 
@@ -293,32 +291,26 @@ fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
 fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.toggle("Cities", &cities.show);
     column.toggle("Only in the country entered", &cities.only_in_entered_country);
-    var country_names: usize = @intFromEnum(cities.country_names);
-    column.dropdown("Over country names", &.{
+    column.dropdownEnum("Over country names", &.{
         .{ .label = "Draw over them" },
         .{ .label = "Avoid their glyphs", .hint = "A city name moves off the glyphs; one that cannot is left out, unless it is a capital" },
         .{ .label = "Avoid, markers too", .hint = "Also leaves out a city whose marker lies on a glyph, unless it is a capital" },
-    }, &country_names);
-    cities.country_names = @enumFromInt(country_names);
+    }, &cities.country_names);
     column.number("Show sooner (zoom levels)", &cities.sooner, .{ .min = -3, .max = 3, .unit = .count });
-    var least: usize = @intFromEnum(cities.least_population);
-    column.dropdown("Least population", &.{
+    column.dropdownEnum("Least population", &.{
         .{ .label = "Any" },
         .{ .label = "100,000" },
         .{ .label = "500,000" },
         .{ .label = "1 million" },
         .{ .label = "5 million" },
-    }, &least);
-    cities.least_population = @enumFromInt(least);
+    }, &cities.least_population);
     column.divider();
 
-    var mark: usize = @intFromEnum(cities.capital_mark);
-    column.dropdown("Capital marker", &.{
+    column.dropdownEnum("Capital marker", &.{
         .{ .label = "Square" },
         .{ .label = "Star" },
         .{ .label = "Ring", .hint = "A ring round a dot" },
-    }, &mark);
-    cities.capital_mark = @enumFromInt(mark);
+    }, &cities.capital_mark);
     column.number("Marker size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
     column.toggle("Marker size by population", &cities.size_by_population);
     column.number("Halo", &cities.halo, .{});
