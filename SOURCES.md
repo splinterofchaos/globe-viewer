@@ -1,7 +1,7 @@
 # Sources and licences
 
 This application was created with Anthropic's AI models, but many highly
-valuable sources of information were used. This section catelogues and
+valuable sources of information were used. This section catalogues and
 celebrates the accomplishments made by humans which made this vibe-coded
 garbage possible.
 
@@ -9,7 +9,7 @@ Source code is maintained at: TODO
 
 ## Map data
 
-### Natural Earth 
+### Natural Earth
 
 All public domain map data came from Natural Earth
 (<https://www.naturalearthdata.com>), and their repo at
@@ -19,17 +19,17 @@ about borders, the locations of cities, and data about each location.
 ### Wikidata
 
 Endonyms (country names in their native tongues) are based on each country's
-native language and name in that language in accordance with Wikidata.
+native language and name in that language in accordance with Wikidata
 (<https://www.wikidata.org>).
 
-Some changes from the wikidata set were made:
+Some changes from the Wikidata set were made:
 
 - Comoros: Wikidata lists Comorian, Arabic and French as official
   languages. We chose Comorian because it is the most widely spoken of the
   three. Wikidata has no label in Comorian, so `Komori` comes from "Udzima wa
   Komori" (Union of the Comoros), which Wikidata records only as an alias.
-- Palestine: We went with the Arabic label, but Wikimedia didn't list an
-  official langauge.
+- Palestine: We went with the Arabic label, but Wikidata didn't list an
+  official language.
 
 ## Height data
 
