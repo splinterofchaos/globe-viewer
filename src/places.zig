@@ -49,7 +49,7 @@ pub const Kind = enum {
 pub const Place = struct {
     /// In English.
     name: []const u8,
-    /// A country's name in its own language, or empty.
+    /// A country's or region's name in the country's own language, or empty.
     endonym: []const u8 = "",
     kind: Kind,
     /// What a region or a city is and which country it is in, in English
@@ -130,12 +130,15 @@ pub fn list(arena: Allocator, world: wf.World, regions: ?wf.World, towns: []cons
         const name = file.str(feature.name);
         if (feature.kind != .region or name.len == 0) continue;
         const type_name = file.str(feature.type_name);
+        const endonym = file.str(feature.endonym);
         try all.append(arena, .{
             .name = name,
+            .endonym = endonym,
             .kind = .region,
             .caption = try captionOf(arena, world, if (type_name.len > 0) type_name else "Region", feature.codeText()),
             .source = .{ .region = @intCast(index) },
             .key = try foldAlloc(arena, name),
+            .endonym_key = try foldAlloc(arena, endonym),
         });
     };
     for (towns) |town| {
@@ -172,7 +175,8 @@ pub const Wanted = struct {
     lakes: bool = true,
     regions: bool = true,
     cities: bool = true,
-    /// Whether a country's name in its own language finds it too.
+    /// Whether a country's or region's name in the country's own
+    /// language finds it too.
     endonyms: bool = true,
 
     fn kind(wanted: Wanted, of: Kind) bool {
@@ -689,6 +693,13 @@ test "a region is found, and knows its country" {
     try testing.expectEqual(Kind.region, place.kind);
     try testing.expectEqualStrings("State, Germany", place.label());
     try testing.expectEqualStrings("DEU", regions.features[place.source.region].codeText());
+
+    // By its endonym too, if that is wanted.
+    const bayern = find(places, "bayern", .{}, &buffer);
+    try testing.expectEqual(1, bayern.len);
+    try testing.expect(bayern[0].by_endonym);
+    try testing.expectEqual(bavaria[0].place, bayern[0].place);
+    try testing.expectEqual(0, find(places, "bayern", .{ .endonyms = false }, &buffer).len);
 
     // A country comes before a region of the same fit.
     const georgia = find(places, "georgia", .{}, &buffer);

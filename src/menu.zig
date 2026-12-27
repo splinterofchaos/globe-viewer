@@ -458,7 +458,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.toggle("Find lakes", &search.lakes);
     column.toggle("Find states and provinces", &search.regions);
     column.toggle("Find cities", &search.cities);
-    column.toggle("Find countries by their endonyms", &search.endonyms);
+    column.toggle("Find countries and regions by their endonyms", &search.endonyms);
     column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
     column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys; + also pastes the clipboard, from anywhere.");
 }

@@ -73,7 +73,8 @@ The gear drops down five sections; click one to open it.
 - **Display**: how the globe is drawn, in seven subsections that open and
   shut on their own.
   - **Names**: whether countries have their names on them, and the display
-    name: English, or endonyms (each country's name in its own language).
+    name: English, or endonyms (each country's name in its own language,
+    and each region's in its country's).
   - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
     names, how each is fitted to its country (see "Country names" below),
     and their font.
@@ -147,7 +148,8 @@ what makes them. In a fresh copy of the project:
 
 - The map files (`assets/world_*.bin`) and the states and provinces
   (`assets/regions.bin`) are baked from the Natural Earth data in `data/ne`
-  by the first build; `zig build bake` does it again.
+  and the regions' endonyms in `data/wikidata` by the first build;
+  `zig build bake` does it again.
 - The cities (`assets/cities.tsv`) are made from Natural Earth's populated
   places, also in `data/ne`, by the first build; `zig build cities` does it
   again. It needs Python.
@@ -221,7 +223,8 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/style.zig` | every colour and line width, in one place |
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
-| `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of endonyms |
+| `tools/bake.zig`, `tools/endonyms.zig`, `tools/region_endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of the countries' endonyms; the join of the regions' endonyms |
+| `tools/fetch_region_endonyms.py` | fetches the regions' endonyms from Wikidata into `data/wikidata/region_endonyms.tsv` |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
@@ -467,6 +470,17 @@ a table in `tools/endonyms.zig` (the everyday short form, in the language
 most of the country speaks), baked into the map files beside the English
 ones.
 
+The states and provinces follow the same setting and the same rule: a
+region is labelled with Wikidata's label for it in the language its
+country's endonym is in, verbatim (Bayern, Pyrénées-Atlantiques, 北海道, Псковская
+область, उत्तर प्रदेश). The labels are
+`data/wikidata/region_endonyms.tsv`, joined to Natural Earth's regions by
+the Wikidata item each carries, never by name, and baked into
+`assets/regions.bin` in the fields the countries' endonyms have in the map
+files, so layout, font fallback and search treat both alike. A region
+keeps its English name where Natural Earth gives it no item, where the
+item has no label in that language, and in a country written in English.
+
 The chosen font rarely has every script, so a code point it lacks is taken
 from the first of a list of fonts that has a glyph for it (`fonts.zig`). First in the
 list are the app's own, in `assets/fonts/scripts`: Noto fonts for Armenian,
@@ -489,7 +503,7 @@ curve. Scripts whose glyphs do not join are tracked out to fill a long
 country; Arabic, Devanagari and Bengali are only spaced between words,
 since tracking would break the strokes that join their glyphs.
 
-A country keeps its English name when the fonts lack a glyph for any code point of
+A country or region keeps its English name when the fonts lack a glyph for any code point of
 its endonym.
 
 Where every font came from (the exact file, its version, licence and
@@ -502,7 +516,7 @@ follow the baseline like any other, as a row of characters, or as a column
 read from the top where the baseline is steeper than 45 degrees, so that
 no character lies on its side. What stands for their cap height is the height of the
 glyphs themselves, since they have no capitals. The name tag at the cursor stays in English, so
-pointing at a country translates its label.
+pointing at a country or a region translates its label.
 
 ### Searching for a place
 
@@ -514,8 +528,8 @@ and its continents and oceans (`places.zig`).
    finds Côte d'Ivoire. A name that *is* what was typed comes first, then
    names that start with it, then names with a later word that starts with
    it, then names that merely contain it; countries come before seas, and
-   shorter names before longer. A country is also found by its endonym
-   (`deutsch` finds Germany).
+   shorter names before longer. A country or a region is also found by
+   its endonym (`deutsch` finds Germany, `bayern` Bavaria).
 2. **Where the place is.** Not the box around all of it: France's would
    reach to South America, for French Guiana, and the United States' half
    way round the world. The place's pieces (a country's islands, a
@@ -548,7 +562,7 @@ The Search section of the menu sets:
   Luxembourg would otherwise bring the camera down to 200 km, and the
   Pacific send it as far off as it goes.
 - What is found: countries, continents, seas, oceans, lakes, and countries
-  by their endonyms; and how many matches are listed.
+  and regions by their endonyms; and how many matches are listed.
 
 The box takes any script. The menu's font has Latin, Greek and Cyrillic;
 the glyphs of any other code points are rasterised the first time they are
@@ -591,6 +605,16 @@ ocean.
 The endonyms are a table too, in `tools/endonyms.zig`: change a name or add
 a country there and bake again.
 `python tools/check_endonyms.py` grades every entry against Wikidata.
+
+The regions' endonyms are not a table to edit: Wikidata is the authority,
+so a wrong one is put right there. `python -I tools/fetch_region_endonyms.py
+<cache folder> [report.txt]` then fetches them again (the labels of some
+4,300 items, in batches of 50 a second apart) and rewrites
+`data/wikidata/region_endonyms.tsv`, which is kept in version control as
+the Natural Earth files are; bake again after it. The script's one table,
+`LANGUAGE`, names the language of a country whose name does not settle it
+(Canada, Belarus), and its report lists every region that keeps its
+English name, with the reason.
 
 `zig build heights` rebuilds the height map with `tools/bake_heights.py`;
 how it is made is described at the top of that file.

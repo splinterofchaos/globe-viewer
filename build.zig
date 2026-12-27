@@ -2,6 +2,7 @@
 //! zig build run        build and run it
 //! zig build test       run the unit tests
 //! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
+//!                      and the regions' endonyms in data/wikidata
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
 //! zig build heights    regenerate assets/heights.png from the Terrain Tiles data set (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
@@ -142,8 +143,12 @@ pub fn build(b: *std.Build) !void {
         .link_libcpp = true,
         .imports = &.{
             .{ .name = "worldfile", .module = b.createModule(.{ .root_source_file = b.path("src/worldfile.zig") }) },
+            // The app's uppercase mapping, for the capitals the baker
+            // writes ready made (tools/region_endonyms.zig).
+            .{ .name = "codepoints", .module = b.createModule(.{ .root_source_file = b.path("src/codepoints.zig") }) },
         },
     });
+    addUtf8proc(b, bake_module);
     bake_module.addIncludePath(b.path("third_party"));
     bake_module.addCSourceFile(.{ .file = b.path("tools/triangulate.cpp"), .flags = &.{"-std=c++17"} });
     const bake_exe = b.addExecutable(.{ .name = "bake", .root_module = bake_module });
@@ -159,7 +164,7 @@ pub fn build(b: *std.Build) !void {
     }
     const bake_regions = b.addRunArtifact(bake_exe);
     bake_regions.setCwd(b.path("."));
-    bake_regions.addArgs(&.{ "regions", "data/ne", "assets/regions.bin" });
+    bake_regions.addArgs(&.{ "regions", "data/ne", "assets/regions.bin", "data/wikidata/region_endonyms.tsv" });
     bake_regions.has_side_effects = true;
     bake_step.dependOn(&bake_regions.step);
 }

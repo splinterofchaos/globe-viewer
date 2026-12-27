@@ -32,6 +32,19 @@ Some changes from the Wikidata set were made:
 - Palestine: We went with the Arabic label, but Wikidata didn't list an
   official language.
 
+The list of regions is provided by Natural Earth, which gives a key into the
+Wikidata entry from which we read the region's name, using the language of
+that region's country. A region with no such entry or name keeps its English
+name.
+
+Where it is ambiguous which Wikidata entry a Natural Earth region matches,
+the region's English name is used in lieu of a manual correction.
+
+Where a country's name is the same in several of its official languages, the
+one with the most speakers was taken for its regions (Russian for Belarus,
+Swahili for Kenya and Tanzania, among others). Uruguay, for which Wikidata
+lists no official language, was taken as Spanish.
+
 ## Flags
 
 Over land the cursor is the flag of the country it points at. Each flag is

@@ -72,9 +72,10 @@ pub const Settings = struct {
         /// One of the fonts that fonts.zig finds, by name.
         font: []const u8 = "NotoSans-Medium",
         capitals: bool = true,
-        /// Which of a country's names is written. An endonym (its name in
-        /// its own language: "日本" for Japan) is used wherever the fonts
-        /// have the glyphs for it, and the English name elsewhere.
+        /// Which of a country's names is written, and of a region's. An
+        /// endonym (its name in the country's own language: "日本" for
+        /// Japan, "Bayern" for Bavaria) is used wherever the fonts have the
+        /// glyphs for it, and the English name elsewhere.
         display_name: DisplayName = .english,
         /// How opaque the glyphs are, and how opaque the halo under them
         /// (a soft patch of the country's own colour, which covers the
@@ -300,7 +301,8 @@ pub const Settings = struct {
         /// How high the camera arrives over a city, in globe radii above
         /// the surface; lower if the city is only drawn from lower down.
         city_altitude: f64 = 0.15,
-        /// Whether a country is also found by its name in its own language.
+        /// Whether a country or a region is also found by its name in the
+        /// country's own language.
         endonyms: bool = true,
         /// The most matches listed under the search box.
         most_matches: f64 = 8,

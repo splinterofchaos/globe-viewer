@@ -67,11 +67,12 @@ pub const Group = extern struct {
 pub const Feature = extern struct {
     /// In English.
     name: Str,
-    /// A country's endonym: what it is called in its own language. Empty
-    /// when that is the English name too, or the baker's table has none
-    /// (tools/endonyms.zig).
+    /// A country's or region's endonym: what it is called in the
+    /// country's own language. Empty when that is the English name too,
+    /// or the baker has none for it (tools/endonyms.zig for a country,
+    /// tools/region_endonyms.zig for a region), and for a sea or lake.
     endonym: Str,
-    /// The endonym in capitals, for the few whose capitals the usual rules
+    /// The endonym in capitals, for those whose capitals the usual rules
     /// get wrong ("TÜRKİYE"); otherwise empty.
     endonym_capitals: Str,
     kind: FeatureKind,

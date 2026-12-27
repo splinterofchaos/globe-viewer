@@ -8,16 +8,19 @@
 //!      that no triangle is big enough to visibly sink below the sphere,
 //!   3. files the triangles under the continent or ocean they belong to.
 //!
-//!   bake regions <natural-earth-dir> <output.bin>
+//!   bake regions <natural-earth-dir> <output.bin> <region-endonyms.tsv>
 //!
 //! writes the states and provinces instead, in the same way, each with a
-//! colour that none of its neighbours in the same country has, and with
-//! the borders between regions of one country marked.
+//! colour that none of its neighbours in the same country has, with the
+//! borders between regions of one country marked, and with its endonym
+//! from the last file (tools/region_endonyms.zig).
 //! See src/worldfile.zig for the output format.
 
 const std = @import("std");
 const wf = @import("worldfile");
 const endonyms = @import("endonyms.zig");
+const region_endonyms = @import("region_endonyms.zig");
+const codepoints = @import("codepoints");
 const Allocator = std.mem.Allocator;
 
 // tools/triangulate.cpp
@@ -647,8 +650,9 @@ fn addCountries(b: *Baker, arena: Allocator, features: []const Json) !void {
 
 /// The states and provinces, from Natural Earth's first-level administrative
 /// divisions. They are written in the order of Natural Earth's ranking
-/// (`wf.Feature.min_zoom`), the more prominent first.
-fn addRegions(b: *Baker, arena: Allocator, features: []const Json) !void {
+/// (`wf.Feature.min_zoom`), the more prominent first. `labels` has their
+/// endonyms, by the Wikidata item Natural Earth gives each (`wikidataid`).
+fn addRegions(b: *Baker, arena: Allocator, features: []const Json, labels: region_endonyms.Labels) !void {
 
     // A country that is all one region has nothing to show: no border
     // inside it, and a name that is the country's own.
@@ -674,6 +678,24 @@ fn addRegions(b: *Baker, arena: Allocator, features: []const Json) !void {
     }
     std.mem.sort(Region, regions.items, {}, Region.shownFirst);
 
+    // Natural Earth gives some items to several regions. Where those are
+    // pieces of one region they have one name of Natural Earth's own
+    // (`name`; `name_en` is the item's, so it cannot tell them apart).
+    // Where those names differ (Peru's department of Lima has the item of
+    // the province of Lima; twenty-one Latvian municipalities have
+    // Valmiera's), the item is the wrong one for at least one of them,
+    // and there is no telling which: none of them gets its label.
+    var named_by_item: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var ambiguous: std.StringHashMapUnmanaged(void) = .empty;
+    for (regions.items) |region| {
+        const item = stringProperty(region.json, "wikidataid") orelse continue;
+        const name = stringProperty(region.json, "name") orelse "";
+        const entry = try named_by_item.getOrPutValue(arena, item, name);
+        if (!std.mem.eql(u8, entry.value_ptr.*, name)) try ambiguous.put(arena, item, {});
+    }
+
+    var num_endonyms: usize = 0;
+    var num_ambiguous: usize = 0;
     for (regions.items) |region| {
         const json = region.json;
         // A few have no name; they are kept for their neighbours' borders.
@@ -683,10 +705,18 @@ fn addRegions(b: *Baker, arena: Allocator, features: []const Json) !void {
         b.features.items[feature].code[0..3].* = adm0[0..3].*;
         b.features.items[feature].min_zoom = @floatCast(region.min_zoom);
         b.features.items[feature].type_name = try b.addName(stringProperty(json, "type_en") orelse "");
+        const item = stringProperty(json, "wikidataid") orelse "";
+        if (ambiguous.contains(item)) {
+            num_ambiguous += 1;
+        } else if (region_endonyms.of(labels, item, name)) |label| {
+            b.features.items[feature].endonym = try b.addName(label.name);
+            b.features.items[feature].endonym_capitals = try b.addName(try region_endonyms.capitals(arena, label, codepoints.capital));
+            num_endonyms += 1;
+        }
         for (try polygonsOf(arena, json)) |polygon| try b.addPolygon(arena, feature, wf.no_group, null, polygon);
         b.finishFeature(feature);
     }
-    std.debug.print("  {d} regions of {d} in the data\n", .{ regions.items.len, features.len });
+    std.debug.print("  {d} regions of {d} in the data, {d} of them with an endonym, {d} whose Wikidata item is another region's too\n", .{ regions.items.len, features.len, num_endonyms, num_ambiguous });
     try b.markSharedEdges(.region);
     const clashes = try colorRegions(b, arena);
     std.debug.print("  coloured, {d} regions sharing a colour with a neighbour\n", .{clashes});
@@ -871,7 +901,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4) {
-        std.debug.print("usage: bake <scale: 10m|50m|110m, or regions> <natural-earth-dir> <output.bin> [--verbose]\n", .{});
+        std.debug.print("usage: bake <scale: 10m|50m|110m> <natural-earth-dir> <output.bin> [--verbose]\n       bake regions <natural-earth-dir> <output.bin> <region-endonyms.tsv>\n", .{});
         return error.BadArguments;
     }
     const scale = args[1];
@@ -881,8 +911,10 @@ pub fn main(init: std.process.Init) !void {
 
     var baker: Baker = .{ .gpa = arena };
     if (std.mem.eql(u8, scale, "regions")) {
+        if (args.len < 5) return error.BadArguments;
         std.debug.print("baking the regions\n", .{});
-        try addRegions(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_admin_1_states_provinces.geojson", "10m"));
+        const labels = try region_endonyms.parse(arena, try std.Io.Dir.cwd().readFileAlloc(init.io, args[4], arena, .unlimited));
+        try addRegions(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_admin_1_states_provinces.geojson", "10m"), labels);
         return baker.write(init.io, out_path);
     }
 
@@ -894,6 +926,10 @@ pub fn main(init: std.process.Init) !void {
     try addCountries(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_admin_0_countries.geojson", scale));
     try addLakes(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_lakes.geojson", scale));
     try baker.write(init.io, out_path);
+}
+
+test {
+    _ = region_endonyms;
 }
 
 test "regions of a country that share a border get different colours" {
