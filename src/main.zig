@@ -388,7 +388,7 @@ fn start() !void {
         app.camera.distance = 1 + view[2];
     }
     app.camera.lat = std.math.clamp(app.camera.lat, -Camera.max_lat, Camera.max_lat);
-    app.camera.distance = std.math.clamp(app.camera.distance, Camera.min_distance, Camera.max_distance);
+    app.camera.distance = std.math.clamp(app.camera.distance, 1 + closestAltitude(), Camera.max_distance);
     // The globe comes in to that view from far off, which also gives the
     // names and the height map's fine levels the time they take to arrive.
     // A view asked for on the command line is shown as it is.
@@ -777,7 +777,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         } else {
             app.target_altitude = std.math.clamp(
                 app.target_altitude * std.math.pow(f64, zoom_per_notch, event.scroll_y * app.settings.config.zoom_speed),
-                Camera.min_distance - 1,
+                closestAltitude(),
                 Camera.max_distance - 1,
             );
             // Zoom toward whatever is under the cursor.
@@ -1331,7 +1331,7 @@ fn flyTo(place: places_zig.Place) void {
         .out_if_needed => @max(now, fitted),
         .keep => now,
     };
-    destination.distance = std.math.clamp(1 + altitude, Camera.min_distance, Camera.max_distance);
+    destination.distance = std.math.clamp(1 + altitude, 1 + closestAltitude(), Camera.max_distance);
     app.flight = .begin(app.camera, destination, search.flight_time, search.climb);
     app.grabbed = null;
     app.zoom_anchor = null;
@@ -1345,8 +1345,15 @@ fn callOffFlight() void {
     app.target_altitude = @min(app.target_altitude, Camera.max_distance - 1);
 }
 
+/// The "Closest altitude" setting, within what the camera can do.
+fn closestAltitude() f64 {
+    return std.math.clamp(app.settings.config.closest_altitude, Camera.min_distance - 1, Camera.max_distance - 1);
+}
+
 fn update(dt: f64) void {
     const camera = &app.camera;
+    // The setting may have been raised past where the camera is.
+    app.target_altitude = @max(app.target_altitude, closestAltitude());
     updateEntered(@floatCast(dt));
 
     // A flight has the camera to itself until it lands, or a drag or the

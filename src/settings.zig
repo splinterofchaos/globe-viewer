@@ -380,6 +380,9 @@ pub const Settings = struct {
         /// The seconds the opening flight takes, in which the globe comes
         /// in from far off to the view the app starts at; 0 starts there.
         opening_flight_time: f64 = 1.5,
+        /// The lowest the camera goes, in globe radii above the surface
+        /// (430 km). Camera.min_distance is as low as this can be set.
+        closest_altitude: f64 = 0.0675,
         /// Whether to show frames per second in the top-right corner.
         show_fps: bool = false,
         /// Whether to draw no more than one frame for each refresh of the
