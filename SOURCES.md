@@ -71,12 +71,11 @@ sea floor are models made by the program itself.
 
 The shape of the land and of the sea floor comes from Terrain Tiles
 (<https://registry.opendata.aws/terrain-tiles/>), a global elevation data
-set assembled by Mapzen and hosted as open data on AWS. `zig build heights`
-downloads its zoom-6 tiles and resamples them into the app's height map,
-which the terrain displacement, lighting, shadows and sea floor are all
-computed from. `zig build height-tiles` does the same with its zoom-7
-tiles, for a height map twice as fine that shades the terrain in close
-views.
+set assembled by Mapzen and hosted as open data on AWS. Its zoom-6 tiles
+are resampled into the app's height map, which the terrain displacement,
+lighting, shadows and sea floor are all computed from. Its zoom-7 tiles are
+resampled into a height map twice as fine, which shades the terrain in
+close views.
 
 At zoom 6 the tiles are built from two data sets, both public domain:
 
@@ -140,10 +139,10 @@ Water, and Shaded Topography": a cloud-free, true-colour mosaic of the
 whole Earth at a kilometre a pixel, made from months of observations by
 the MODIS instrument on the Terra satellite. It is in the public domain.
 
-`zig build satellite` downloads Wikimedia Commons' copy
-(<https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.jpg>), scales it
-down to the texture that covers the globe, and cuts it at full size into
-the tiles that are shown close up.
+The copy used is Wikimedia Commons'
+(<https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.jpg>). It is
+scaled down to cover the globe, and cut at full size into the tiles that
+are shown close up.
 
 Credit: NASA Goddard Space Flight Center. Image by Reto Stöckli (land
 surface, shallow water, clouds); enhancements by Robert Simmon (ocean
