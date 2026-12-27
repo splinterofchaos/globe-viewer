@@ -92,10 +92,11 @@ At zoom 6 the tiles are built from two data sets, both public domain:
 At zoom 7 the sea floor is ETOPO1 again, and the land is GMTED2010 only
 north of 60°. South of that it is:
 
-- SRTM, the Shuttle Radar Topography Mission, U.S. National Aeronautics
-  and Space Administration. Farr, T.G., et al. (2007). *The Shuttle Radar
-  Topography Mission*. Reviews of Geophysics 45(2).
-  doi:10.1029/2005RG000183
+- SRTM, the Shuttle Radar Topography Mission, of the U.S. National
+  Aeronautics and Space Administration and National Geospatial-Intelligence
+  Agency, distributed by the U.S. Geological Survey; public domain. Farr,
+  T.G., et al. (2007). *The Shuttle Radar Topography Mission*. Reviews of
+  Geophysics 45(2). doi:10.1029/2005RG000183
 - In Canada, the Canadian Digital Elevation Model (CDEM), Natural Resources
   Canada, under the Open Government Licence – Canada.
 
