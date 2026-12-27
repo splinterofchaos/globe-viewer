@@ -14,7 +14,8 @@ Source code is maintained at: TODO
 All public domain map data came from Natural Earth
 (<https://www.naturalearthdata.com>), and their repo at
 <https://github.com/nvkelso/natural-earth-vector> which contains information
-about borders, the locations of cities, and data about each location.
+about borders, states and provinces, the locations of cities, and data about
+each location.
 
 ### Wikidata
 
@@ -174,6 +175,17 @@ documentation cites these:
   Science, 13(2).
 - Liu, J., Yan, J., and Lo, S. (2013). *A new insertion sequence for
   incremental Delaunay triangulation*. Acta Mechanica Sinica, 29.
+
+### Region colours
+
+Each state or province is given one of the seven country colours so that
+no two that share a border within a country have the same: greedy graph
+colouring, taking the regions with the most neighbours first. The
+countries' own colours are Natural Earth's.
+
+- Welsh, D. J. A. and Powell, M. B. (1967). *An upper bound for the
+  chromatic number of a graph and its application to timetabling problems*.
+  The Computer Journal, 10(1), 85–86.
 
 ### Map projections
 

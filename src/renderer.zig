@@ -36,7 +36,7 @@ const FillVertex = extern struct { position: [3]f32, color: [4]u8 };
 
 /// One border or coastline segment; see the `line` shader.
 const LineInstance = extern struct { start: [3]f32, end: [3]f32, style: f32 };
-const LineStyle = enum(u8) { coast = 0, border = 1, lake_shore = 2 };
+const LineStyle = enum(u8) { coast = 0, border = 1, lake_shore = 2, region_border = 3 };
 
 /// One level of detail of the map, uploaded to the GPU.
 pub const MapMesh = struct {
@@ -59,6 +59,7 @@ pub const MapMesh = struct {
                 .country => style.country_palette[feature.color % style.country_palette.len],
                 .lake => style.lake,
                 .sea => style.ocean, // seas are in the file for naming them; they are never drawn
+                .region => style.ocean, // regions have a file and a mesh of their own (`RegionMesh`)
             };
             out.* = .{ .position = vertex.pos, .color = style.toBytes(color) };
         }
@@ -69,7 +70,7 @@ pub const MapMesh = struct {
             const range = switch (world.features[part.feature].kind) {
                 .country => &country_indices,
                 .lake => &lake_indices,
-                .sea => continue,
+                .sea, .region => continue,
             };
             if (range.count == 0) range.first = part.first_index;
             range.count = part.first_index + part.num_indices - range.first;
@@ -110,9 +111,141 @@ pub const MapMesh = struct {
     }
 };
 
+/// The states and provinces (the regions file), uploaded to the GPU. Only
+/// the regions of the country that has been entered are drawn, so the
+/// triangles and border lines to draw are picked out when it is entered.
+pub const RegionMesh = struct {
+    world: wf.World,
+    /// Every region's vertices, in its own colour.
+    vertices: sg.Buffer,
+    entered: ?OfCountry = null,
+
+    /// What there is to draw of the regions of one country. Null where
+    /// there is nothing: the file has no regions for a country that has
+    /// only one.
+    const OfCountry = struct {
+        code: [4]u8,
+        indices: ?sg.Buffer = null,
+        num_indices: u32 = 0,
+        /// The borders between the regions. The country's own border and
+        /// coast are the map's to draw.
+        lines: ?sg.Buffer = null,
+        num_lines: u32 = 0,
+    };
+
+    /// `world` is the regions file.
+    pub fn init(gpa: Allocator, world: wf.World) !RegionMesh {
+        const fill_vertices = try gpa.alloc(FillVertex, world.vertices.len);
+        defer gpa.free(fill_vertices);
+        for (fill_vertices, world.vertices) |*out, vertex| {
+            const color = style.country_palette[world.features[vertex.feature].color % style.country_palette.len];
+            out.* = .{ .position = vertex.pos, .color = style.toBytes(color) };
+        }
+        return .{
+            .world = world,
+            .vertices = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(fill_vertices) }),
+        };
+    }
+
+    /// Makes the regions of the country `code` the ones that are drawn;
+    /// null for none.
+    pub fn enter(mesh: *RegionMesh, gpa: Allocator, code: ?[4]u8) !void {
+        if (mesh.entered) |old| {
+            if (old.indices) |buffer| sg.destroyBuffer(buffer);
+            if (old.lines) |buffer| sg.destroyBuffer(buffer);
+        }
+        mesh.entered = null;
+        const wanted = code orelse return;
+        const world = mesh.world;
+
+        var indices: std.ArrayList(u32) = .empty;
+        defer indices.deinit(gpa);
+        for (world.parts) |part| {
+            if (!std.mem.eql(u8, &world.features[part.feature].code, &wanted)) continue;
+            try indices.appendSlice(gpa, world.indices[part.first_index..][0..part.num_indices]);
+        }
+
+        var lines: std.ArrayList(LineInstance) = .empty;
+        defer lines.deinit(gpa);
+        for (world.features) |feature| {
+            if (!std.mem.eql(u8, &feature.code, &wanted)) continue;
+            for (world.rings[feature.first_ring..][0..feature.num_rings]) |ring| {
+                const points = world.points[ring.first_point..][0..ring.num_points];
+                const flags = world.edge_flags[ring.first_point..][0..ring.num_points];
+                for (points, flags, 0..) |point, edge, i| {
+                    // The border between two regions is in both; one copy is enough.
+                    if (!edge.real or !edge.shared or !edge.primary) continue;
+                    const next = points[(i + 1) % points.len];
+                    try lines.append(gpa, .{
+                        .start = math.toFloat3(wf.lonLatToUnit(point.lon, point.lat)),
+                        .end = math.toFloat3(wf.lonLatToUnit(next.lon, next.lat)),
+                        .style = @floatFromInt(@intFromEnum(LineStyle.region_border)),
+                    });
+                }
+            }
+        }
+
+        var entered: OfCountry = .{ .code = wanted, .num_indices = @intCast(indices.items.len), .num_lines = @intCast(lines.items.len) };
+        if (indices.items.len > 0) entered.indices = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(indices.items) });
+        if (lines.items.len > 0) entered.lines = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(lines.items) });
+        mesh.entered = entered;
+    }
+};
+
+/// The country that has been entered, as a frame draws it: its regions in
+/// their own colours, with their borders and names, and the rest of the
+/// globe dimmed.
+pub const Entered = struct {
+    /// `enter` has been called for the country.
+    regions: *const RegionMesh,
+    code: [4]u8,
+    /// How far the country has been entered, 0 to 1: everything this
+    /// brings fades in and out by it.
+    amount: f32,
+    /// Which of the countries' names is this country's (see
+    /// `labels.Country.owner`); -1 if it has none.
+    name_owner: f32 = -1,
+    /// The cap height of the largest name among its regions, in radians of
+    /// arc; 0 while it has none.
+    largest_region_name: f32 = 0,
+};
+
+/// Where a country's triangles are in a map's index buffer, and the colour
+/// it is painted in.
+const CountryTriangles = struct {
+    /// One run of indices for each of the country's parts (it has one for
+    /// each continent it is on), in the order of the buffer.
+    runs: [max_runs]Range = undefined,
+    count: usize = 0,
+    color: style.Color,
+
+    const max_runs = 16;
+};
+
+fn countryIn(world: wf.World, code: [4]u8) ?CountryTriangles {
+    for (world.features, 0..) |feature, index| {
+        if (feature.kind != .country or !std.mem.eql(u8, &feature.code, &code)) continue;
+        var found: CountryTriangles = .{ .color = style.country_palette[feature.color % style.country_palette.len] };
+        for (world.parts) |part| {
+            if (part.feature != index or part.num_indices == 0) continue;
+            // More parts than any country has: it is drawn as it was.
+            if (found.count == CountryTriangles.max_runs) return null;
+            // Insertion sort, by where the run begins.
+            var at = found.count;
+            while (at > 0 and found.runs[at - 1].first > part.first_index) : (at -= 1) found.runs[at] = found.runs[at - 1];
+            found.runs[at] = .{ .first = part.first_index, .count = part.num_indices };
+            found.count += 1;
+        }
+        return found;
+    }
+    return null;
+}
+
 pub const Frame = struct {
     camera: Camera,
     mesh: *const MapMesh,
+    /// The country that has been entered, if one has.
+    entered: ?Entered = null,
     settings: *const Settings,
     /// Framebuffer size in pixels.
     width: f32,
@@ -202,6 +335,8 @@ pub const Renderer = struct {
     /// The country names; see `setLabels`.
     label_vertices: ?sg.Buffer = null,
     num_label_vertices: u32 = 0,
+    /// The regions' names; see `addRegionLabels`.
+    region_labels: std.ArrayList(RegionLabels) = .empty,
 
     map_sampler: sg.Sampler,
     font_sampler: sg.Sampler,
@@ -285,6 +420,7 @@ pub const Renderer = struct {
         label.layout.attrs[shd.ATTR_label_size].format = .FLOAT;
         label.layout.attrs[shd.ATTR_label_color0].format = .UBYTE4N;
         label.layout.attrs[shd.ATTR_label_halo0].format = .UBYTE4N;
+        label.layout.attrs[shd.ATTR_label_owner].format = .FLOAT;
         label.colors[0].blend = alpha_blend;
         // The same, but hidden by whatever land is nearer the camera.
         var draped_label = label;
@@ -450,6 +586,24 @@ pub const Renderer = struct {
     }
 
     /// Replaces the country names with new triangles (from labels.zig).
+    /// Some names of the entered country's regions. They come a few at a
+    /// time (regions.zig).
+    const RegionLabels = struct { vertices: sg.Buffer, count: u32 };
+
+    pub fn addRegionLabels(r: *Renderer, gpa: Allocator, vertices: []const labels.Vertex) !void {
+        if (vertices.len == 0) return;
+        try r.region_labels.ensureUnusedCapacity(gpa, 1);
+        r.region_labels.appendAssumeCapacity(.{
+            .vertices = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(vertices) }),
+            .count = @intCast(vertices.len),
+        });
+    }
+
+    pub fn clearRegionLabels(r: *Renderer) void {
+        for (r.region_labels.items) |chunk| sg.destroyBuffer(chunk.vertices);
+        r.region_labels.clearRetainingCapacity();
+    }
+
     pub fn setLabels(r: *Renderer, vertices: []const labels.Vertex) void {
         if (r.label_vertices) |old| sg.destroyBuffer(old);
         r.label_vertices = if (vertices.len > 0) sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(vertices) }) else null;
@@ -465,9 +619,20 @@ pub const Renderer = struct {
         const view_projection = camera.viewProjection(aspect);
         const camera_position = math.toFloat4(camera.position(), 1);
         const viewport = [4]f32{ frame.width, frame.height, 0, 0 };
-        const brightness = narrow(render.brightness);
+        // With a country entered, the land of every other country is
+        // dimmed and greyed (`look`). The entered country, the sea and
+        // the lakes keep the globe's brightness and colour (`full_look`).
+        const regions = frame.settings.regions;
+        const entered: ?Entered = if (frame.entered) |e| (if (regions.show and e.amount > 0) e else null) else null;
+        const entered_amount: f32 = if (entered) |e| e.amount else 0;
+        const full_brightness = narrow(render.brightness);
+        const rest = std.math.lerp(1, narrow(regions.other_land_brightness), entered_amount);
+        const brightness = full_brightness * rest;
         // Brightness, colour strength and edge haze; see shade_surface() in shaders.glsl.
-        const look = [4]f32{ brightness, narrow(render.color_strength), narrow(render.glow), 0 };
+        const full_color_strength = narrow(render.color_strength);
+        const color_strength = full_color_strength * std.math.lerp(1, narrow(regions.other_land_color_strength), entered_amount);
+        const look = [4]f32{ brightness, color_strength, narrow(render.glow), 0 };
+        const full_look = [4]f32{ full_brightness, full_color_strength, look[2], 0 };
 
         // The height map gives the globe its shape and, with "Terrain
         // lighting" on, its light and shade (see the terrain_lighting block
@@ -522,7 +687,7 @@ pub const Renderer = struct {
                 .view_projection = view_projection,
                 .relief_shape = .{ raise_scale, style.raised_relief_mip_level, 0, 0 },
             };
-            const fs_params: shd.FillFsParams = .{
+            var fs_params: shd.FillFsParams = .{
                 .camera_position = camera_position,
                 .look = look,
                 .light = light,
@@ -534,15 +699,59 @@ pub const Renderer = struct {
                 .cursor_u = cursor.u,
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
+                .tint = .{ 0, 0, 0, 0 },
             };
             sg.applyPipeline(r.fill_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
             sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
-            sg.draw(mesh.country_indices.first, mesh.country_indices.count, 1);
+            // The country that has been entered is not dimmed, and is
+            // painted as its regions, each in its own colour (which fades
+            // in from the country's). The regions' triangles take the
+            // place of the country's: two meshes of the same ground would
+            // each show through the other.
+            const country = if (entered) |e| countryIn(mesh.world, e.code) else null;
+            const region_indices: ?sg.Buffer = if (entered) |e| (if (regions.colors and country != null) e.regions.entered.?.indices else null) else null;
+            const all = mesh.country_indices;
+            if (region_indices != null) {
+                // Every country's triangles but its own: what lies between its runs.
+                var next = all.first;
+                for (country.?.runs[0..country.?.count]) |own| {
+                    if (own.first > next) sg.draw(next, own.first - next, 1);
+                    next = own.first + own.count;
+                }
+                if (all.first + all.count > next) sg.draw(next, all.first + all.count - next, 1);
+            } else {
+                sg.draw(all.first, all.count, 1);
+            }
+            if (entered) |e| {
+                fs_params.look = full_look;
+                if (region_indices) |indices| {
+                    var region_bindings = bindings;
+                    region_bindings.vertex_buffers[0] = e.regions.vertices;
+                    region_bindings.index_buffer = indices;
+                    const from = country.?.color;
+                    fs_params.tint = .{ from[0], from[1], from[2], 1 - e.amount };
+                    sg.applyBindings(region_bindings);
+                    sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+                    sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
+                    sg.draw(0, e.regions.entered.?.num_indices, 1);
+                    sg.applyBindings(bindings);
+                } else if (country) |found| {
+                    // The same triangles again, over the dimmed ones.
+                    vs_params.relief_shape[2] = style.depth_nudge;
+                    sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+                    sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
+                    for (found.runs[0..found.count]) |own| sg.draw(own.first, own.count, 1);
+                }
+                fs_params.tint = .{ 0, 0, 0, 0 };
+            }
+
             // Lakes lie on the land beneath them.
-            vs_params.relief_shape[2] = style.depth_nudge;
+            fs_params.look = full_look;
+            vs_params.relief_shape[2] = style.depth_nudge * 2;
             sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+            sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
             sg.draw(mesh.lake_indices.first, mesh.lake_indices.count, 1);
         }
 
@@ -570,7 +779,7 @@ pub const Renderer = struct {
                 .sky_color = style.sky,
                 .graticule_color = graticule,
                 .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, 0, 0 },
-                .look = look,
+                .look = full_look,
                 .light = light,
                 // The sea floor is part of the one surface that is lit: it
                 // is shaded by its own slopes, casts shadows and lies in
@@ -617,27 +826,41 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_line_heights] = terrain.heights.view;
             bindings.samplers[shd.SMP_line_sampler] = r.map_sampler;
             const half_width = narrow(render.border_width) * frame.dpi_scale / 2;
-            const params: shd.LineVsParams = .{
+            var params: shd.LineVsParams = .{
                 .view_projection = view_projection,
                 .camera_position = camera_position,
                 .viewport = viewport,
-                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, style.depth_nudge * 2, 0 },
+                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, style.depth_nudge * 3, 0 },
                 // In the order of `LineStyle`.
                 .colors = .{
-                    dimmed(style.coast, brightness),
+                    dimmed(style.coast, full_brightness),
                     dimmed(style.border, brightness),
-                    dimmed(style.lake_shore, brightness),
+                    dimmed(style.lake_shore, full_brightness),
+                    dimmed(style.region_border, brightness),
                 },
                 .half_widths = .{
                     .{ style.coast_width * half_width, 0, 0, 0 },
                     .{ style.border_width * half_width, 0, 0, 0 },
                     .{ style.lake_shore_width * half_width, 0, 0, 0 },
+                    .{ style.region_border_width * half_width, 0, 0, 0 },
                 },
             };
             sg.applyPipeline(r.line_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_line_vs_params, sg.asRange(&params));
             sg.draw(0, 4, mesh.num_lines);
+
+            // The borders between the regions of the country that has been
+            // entered, undimmed.
+            if (entered) |e| if (regions.borders) if (e.regions.entered.?.lines) |lines| {
+                bindings.vertex_buffers[1] = lines;
+                var color = dimmed(style.region_border, full_brightness);
+                color[3] *= narrow(regions.border_strength) * e.amount;
+                params.colors[@intFromEnum(LineStyle.region_border)] = color;
+                sg.applyBindings(bindings);
+                sg.applyUniforms(shd.UB_line_vs_params, sg.asRange(&params));
+                sg.draw(0, 4, e.regions.entered.?.num_lines);
+            };
         }
 
         // 4. Country names. Normally they lie on a smoothed version of the
@@ -653,14 +876,19 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_label_atlas] = atlas.view;
             bindings.samplers[shd.SMP_label_sampler] = r.label_sampler;
             const pixels_per_radian = frame.height / @as(f32, @floatCast(2 * @tan(Camera.fov_y / 2)));
-            const vs_params: shd.LabelVsParams = .{
+            const smallest = narrow(names.smallest) * frame.dpi_scale;
+            // The entered country's own name gives way only to names.
+            const ghosted: f32 = if (regions.names) narrow(regions.country_name_opacity) else 1;
+            var vs_params: shd.LabelVsParams = .{
                 .view_projection = view_projection,
                 .camera_position = camera_position,
                 .relief_shape = if (names.drape)
                     .{ raise_scale, style.raised_relief_mip_level, style.name_depth_nudge, 0 }
                 else
                     .{ raise_scale, style.name_relief_mip_level, 0, 0 },
-                .sizes = .{ pixels_per_radian, narrow(names.smallest) * frame.dpi_scale, style.name_tallest_on_screen * frame.height, narrow(names.strength) },
+                .sizes = .{ pixels_per_radian, smallest, style.name_tallest_on_screen * frame.height, narrow(names.strength) },
+                .entered = if (entered) |e| .{ e.name_owner, e.largest_region_name, e.amount, 0 } else .{ -1, 0, 0, 0 },
+                .ghost = .{ smallest, smallest * style.name_ghost_range, ghosted, narrow(regions.other_land_brightness) },
             };
             const plain = style.name_halo;
             var fs_params: shd.LabelFsParams = .{
@@ -682,6 +910,25 @@ pub const Renderer = struct {
             fs_params.halo[2] = 0;
             sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
             sg.draw(0, r.num_label_vertices, 1);
+
+            // The names of the entered country's regions, over the
+            // countries' names and undimmed.
+            if (entered) |e| if (regions.names) {
+                vs_params.entered = .{ -1, 0, 0, 0 };
+                vs_params.sizes[3] = narrow(names.strength) * e.amount;
+                fs_params.look = full_look;
+                for ([_]f32{ 1, 0 }) |halo_turn| {
+                    if (halo_turn == 1 and names.halo <= 0) continue;
+                    fs_params.halo[2] = halo_turn;
+                    for (r.region_labels.items) |chunk| {
+                        bindings.vertex_buffers[0] = chunk.vertices;
+                        sg.applyBindings(bindings);
+                        sg.applyUniforms(shd.UB_label_vs_params, sg.asRange(&vs_params));
+                        sg.applyUniforms(shd.UB_label_fs_params, sg.asRange(&fs_params));
+                        sg.draw(0, chunk.count, 1);
+                    }
+                }
+            };
         };
 
         // 5. The cursor, if it is one the app draws: over the globe and

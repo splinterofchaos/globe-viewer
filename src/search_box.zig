@@ -436,7 +436,8 @@ pub const SearchBox = struct {
             // The name on the left and what kind of place it is on the right.
             const place = all[match.place];
             const inside: Rect = .{ .x = row.x + 10 * s, .y = row.y, .w = row.w - 20 * s, .h = row.h };
-            // A city has its country there, unless the name needs the room.
+            // A region or a city has its country there too, unless the name
+            // needs the room.
             var kind = place.label();
             if (font.measure(place.name) + font.measure(kind) + 10 * s > inside.w) kind = place.kind.label();
             canvas.textRightInRow(inside, kind, style.menu_text_dim);

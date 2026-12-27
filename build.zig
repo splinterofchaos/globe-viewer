@@ -1,7 +1,7 @@
 //! zig build            build the app into zig-out/bin (with its assets beside it)
 //! zig build run        build and run it
 //! zig build test       run the unit tests
-//! zig build bake       regenerate assets/world_*.bin from the Natural Earth data in data/ne
+//! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
 //! zig build heights    regenerate assets/heights.png from the Terrain Tiles data set (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) !void {
 
     // --- the assets that are made, not kept ----------------------------------
 
-    const bake_step = b.step("bake", "Rebuild assets/world_*.bin from the Natural Earth data in data/ne");
+    const bake_step = b.step("bake", "Rebuild assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne");
     const cities_step = b.step("cities", "Rebuild assets/cities.tsv from the Natural Earth populated places in data/ne (needs Python)");
     const bake_cities = b.addSystemCommand(&.{ "python", "tools/bake_cities.py" });
     bake_cities.setCwd(b.path("."));
@@ -44,7 +44,7 @@ pub fn build(b: *std.Build) !void {
     flags_step.dependOn(&fetch_flags.step);
 
     // In a fresh copy of the project these files are missing.
-    const maps_missing = for (map_scales) |scale| {
+    const maps_missing = !exists(b, "assets/regions.bin") or for (map_scales) |scale| {
         if (!exists(b, b.fmt("assets/world_{s}.bin", .{scale}))) break true;
     } else false;
     const heights_missing = !exists(b, "assets/heights.png");
@@ -103,7 +103,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cursor_picture.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cursor_picture.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,
@@ -147,6 +147,7 @@ pub fn build(b: *std.Build) !void {
     bake_module.addIncludePath(b.path("third_party"));
     bake_module.addCSourceFile(.{ .file = b.path("tools/triangulate.cpp"), .flags = &.{"-std=c++17"} });
     const bake_exe = b.addExecutable(.{ .name = "bake", .root_module = bake_module });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = bake_module })).step);
 
     for (map_scales) |scale| {
         const bake = b.addRunArtifact(bake_exe);
@@ -156,6 +157,11 @@ pub fn build(b: *std.Build) !void {
         bake.has_side_effects = true;
         bake_step.dependOn(&bake.step);
     }
+    const bake_regions = b.addRunArtifact(bake_exe);
+    bake_regions.setCwd(b.path("."));
+    bake_regions.addArgs(&.{ "regions", "data/ne", "assets/regions.bin" });
+    bake_regions.has_side_effects = true;
+    bake_step.dependOn(&bake_regions.step);
 }
 
 /// Whether a file of the project is there.

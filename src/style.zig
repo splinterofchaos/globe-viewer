@@ -71,6 +71,15 @@ pub const lake_shore = withAlpha(rgb(0x4F86B5), 0.8);
 pub const border_width: f32 = 1.3;
 pub const coast_width: f32 = 0.9;
 pub const lake_shore_width: f32 = 0.8;
+/// The borders between a country's states or provinces.
+pub const region_border = withAlpha(rgb(0x5B4A5E), 0.6);
+pub const region_border_width: f32 = 0.7;
+/// Seconds a country takes to be entered or left: for its regions to fade
+/// in and the other countries to dim.
+pub const enter_time: f32 = 0.25;
+/// A country's name fades back while the largest name among its regions
+/// grows from the smallest size names are shown at to this many times that.
+pub const name_ghost_range: f32 = 1.8;
 
 /// Country names written on the map.
 pub const name_text = rgb(0x1B2030);

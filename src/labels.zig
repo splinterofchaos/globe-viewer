@@ -54,6 +54,10 @@ pub const Vertex = extern struct {
     /// The colour of the country the name lies on, for the halo round its
     /// glyphs. No opacity means no halo (the lines that show the fit).
     halo: [4]u8,
+    /// Of a country's name: which country it is, as `Country.owner` says.
+    /// The shader fades the name back as the names of that country's
+    /// regions become readable. -1 for a name that gives way to none.
+    owner: f32 = -1,
 };
 
 /// The picture of one glyph of a font. Lengths are in units of the font's
@@ -242,10 +246,15 @@ const no_halo = [4]u8{ 0, 0, 0, 0 };
 // ---------------------------------------------------------------------------
 // 1. The countries and their medial axes
 
-/// One country, ready for fitting a name to.
+/// One country, or one region of a country, ready for fitting a name to.
 pub const Country = struct {
     /// In English.
     name: []const u8,
+    /// The country's code, or that of a region's country (`wf.Feature.code`).
+    code: [4]u8 = @splat(0),
+    /// A number for the country, which its name's vertices carry (see
+    /// `Vertex.owner`); -1 for none.
+    owner: f32 = -1,
     /// In the country's own language, and that in capitals where the usual
     /// rules get them wrong; either may be empty (see worldfile.zig).
     endonym: []const u8 = "",
@@ -262,83 +271,92 @@ pub const Country = struct {
     color: u32 = 0,
 };
 
-/// Flattens every country of `world` and finds its medial axis. None of
-/// this depends on any setting, so it is done once. Everything returned is
-/// allocated from `arena`; `gpa` is for working memory.
-pub fn prepareCountries(arena: Allocator, gpa: Allocator, world: wf.World) ![]Country {
+/// Flattens every feature of `world` that is of `kind` (countries, or
+/// regions) and has a name, and finds its medial axis: `prepareFeature` for
+/// each. They are returned in the file's order.
+pub fn prepareCountries(arena: Allocator, gpa: Allocator, world: wf.World, kind: wf.FeatureKind) ![]Country {
     var countries: std.ArrayList(Country) = .empty;
     for (world.features) |feature| {
-        if (feature.kind != .country) continue;
-        const rings = world.rings[feature.first_ring..][0..feature.num_rings];
-
-        // The biggest ring is the outline of the country's biggest piece.
-        var outline: ?wf.Ring = null;
-        var outline_area: f64 = 0;
-        for (rings) |ring| {
-            const area = signedArea(world, ring);
-            if (@abs(area) > @abs(outline_area)) {
-                outline_area = area;
-                outline = ring;
-            }
-        }
-        const outer = outline orelse continue;
-        if (outer.num_points < 3) continue;
-        const plane: Plane = .around(world.points[outer.first_point..][0..outer.num_points]);
-
-        var border: std.ArrayList([]const Vec2) = .empty;
-        var outline_length: f64 = 0;
-        var tolerance: f64 = 0;
-        // The outline is wanted first, so it gets a turn of its own.
-        for ([_]bool{ true, false }) |outline_turn| {
-            for (rings) |ring| {
-                const is_outline = ring.first_point == outer.first_point;
-                // Holes wind the opposite way to the outline round them.
-                const is_hole = signedArea(world, ring) * outline_area < 0 and
-                    ring.bbox[0] >= outer.bbox[0] and ring.bbox[1] >= outer.bbox[1] and
-                    ring.bbox[2] <= outer.bbox[2] and ring.bbox[3] <= outer.bbox[3];
-                if (is_outline != outline_turn or !(is_outline or is_hole)) continue;
-
-                const points = world.points[ring.first_point..][0..ring.num_points];
-                const flat = try gpa.alloc(Vec2, points.len);
-                defer gpa.free(flat);
-                var low: Vec2 = .{ std.math.inf(f64), std.math.inf(f64) };
-                var high: Vec2 = .{ -std.math.inf(f64), -std.math.inf(f64) };
-                for (flat, points) |*to, from| {
-                    to.* = plane.flatten(wf.lonLatToUnit(from.lon, from.lat));
-                    low = .{ @min(low[0], to[0]), @min(low[1], to[1]) };
-                    high = .{ @max(high[0], to[0]), @max(high[1], to[1]) };
-                }
-                if (is_outline) tolerance = border_tolerance * std.math.hypot(high[0] - low[0], high[1] - low[1]);
-
-                const simple = try skeleton_zig.simplify(arena, gpa, flat, tolerance);
-                if (simple.len < 3) continue;
-                var length: f64 = 0;
-                for (simple, 0..) |a, i| {
-                    const b = simple[(i + 1) % simple.len];
-                    length += std.math.hypot(b[0] - a[0], b[1] - a[1]);
-                }
-                if (is_outline) outline_length = length;
-                // Holes get points at the outline's spacing (but a few at least).
-                const share = if (outline_length > 0) length / outline_length else 1;
-                const count: usize = @intFromFloat(std.math.clamp(@round(border_points * share), 8, border_points));
-                try border.append(arena, try skeleton_zig.resample(arena, simple, count));
-            }
-        }
-        if (border.items.len == 0) continue;
-        const skeleton = try skeleton_zig.build(arena, gpa, border.items);
-
-        try countries.append(arena, .{
-            .name = world.str(feature.name),
-            .endonym = world.str(feature.endonym),
-            .endonym_capitals = world.str(feature.endonym_capitals),
-            .plane = plane,
-            .border = border.items,
-            .skeleton = skeleton,
-            .spine = try spineOf(arena, skeleton),
-            .color = feature.color,
-        });
+        if (feature.kind != kind or feature.name.len == 0) continue;
+        if (try prepareFeature(arena, gpa, world, feature)) |country| try countries.append(arena, country);
     }
     return countries.items;
+}
+
+/// Flattens one country or region and finds its medial axis. None of this
+/// depends on any setting, so it is done once. Null if it has no outline to
+/// speak of. Everything returned is allocated from `arena`; `gpa` is for
+/// working memory.
+pub fn prepareFeature(arena: Allocator, gpa: Allocator, world: wf.World, feature: wf.Feature) !?Country {
+    const rings = world.rings[feature.first_ring..][0..feature.num_rings];
+
+    // The biggest ring is the outline of the country's biggest piece.
+    var outline: ?wf.Ring = null;
+    var outline_area: f64 = 0;
+    for (rings) |ring| {
+        const area = signedArea(world, ring);
+        if (@abs(area) > @abs(outline_area)) {
+            outline_area = area;
+            outline = ring;
+        }
+    }
+    const outer = outline orelse return null;
+    if (outer.num_points < 3) return null;
+    const plane: Plane = .around(world.points[outer.first_point..][0..outer.num_points]);
+
+    var border: std.ArrayList([]const Vec2) = .empty;
+    var outline_length: f64 = 0;
+    var tolerance: f64 = 0;
+    // The outline is wanted first, so it gets a turn of its own.
+    for ([_]bool{ true, false }) |outline_turn| {
+        for (rings) |ring| {
+            const is_outline = ring.first_point == outer.first_point;
+            // Holes wind the opposite way to the outline round them.
+            const is_hole = signedArea(world, ring) * outline_area < 0 and
+                ring.bbox[0] >= outer.bbox[0] and ring.bbox[1] >= outer.bbox[1] and
+                ring.bbox[2] <= outer.bbox[2] and ring.bbox[3] <= outer.bbox[3];
+            if (is_outline != outline_turn or !(is_outline or is_hole)) continue;
+
+            const points = world.points[ring.first_point..][0..ring.num_points];
+            const flat = try gpa.alloc(Vec2, points.len);
+            defer gpa.free(flat);
+            var low: Vec2 = .{ std.math.inf(f64), std.math.inf(f64) };
+            var high: Vec2 = .{ -std.math.inf(f64), -std.math.inf(f64) };
+            for (flat, points) |*to, from| {
+                to.* = plane.flatten(wf.lonLatToUnit(from.lon, from.lat));
+                low = .{ @min(low[0], to[0]), @min(low[1], to[1]) };
+                high = .{ @max(high[0], to[0]), @max(high[1], to[1]) };
+            }
+            if (is_outline) tolerance = border_tolerance * std.math.hypot(high[0] - low[0], high[1] - low[1]);
+
+            const simple = try skeleton_zig.simplify(arena, gpa, flat, tolerance);
+            if (simple.len < 3) continue;
+            var length: f64 = 0;
+            for (simple, 0..) |a, i| {
+                const b = simple[(i + 1) % simple.len];
+                length += std.math.hypot(b[0] - a[0], b[1] - a[1]);
+            }
+            if (is_outline) outline_length = length;
+            // Holes get points at the outline's spacing (but a few at least).
+            const share = if (outline_length > 0) length / outline_length else 1;
+            const count: usize = @intFromFloat(std.math.clamp(@round(border_points * share), 8, border_points));
+            try border.append(arena, try skeleton_zig.resample(arena, simple, count));
+        }
+    }
+    if (border.items.len == 0) return null;
+    const skeleton = try skeleton_zig.build(arena, gpa, border.items);
+
+    return .{
+        .name = world.str(feature.name),
+        .code = feature.code,
+        .endonym = world.str(feature.endonym),
+        .endonym_capitals = world.str(feature.endonym_capitals),
+        .plane = plane,
+        .border = border.items,
+        .skeleton = skeleton,
+        .spine = try spineOf(arena, skeleton),
+        .color = feature.color,
+    };
 }
 
 fn spineOf(arena: Allocator, skeleton: Skeleton) ![]Vec2 {
@@ -431,7 +449,16 @@ pub const Plane = struct {
 /// Rebuilds `out` with the names of all `countries`.
 pub fn build(gpa: Allocator, out: *std.ArrayList(Vertex), countries: []const Country, font: Font, names: Names, colors: Colors) !void {
     out.clearRetainingCapacity();
+    try add(gpa, out, countries, font, names, colors);
+}
+
+/// Adds the names of `countries` to `out`.
+pub fn add(gpa: Allocator, out: *std.ArrayList(Vertex), countries: []const Country, font: Font, names: Names, colors: Colors) !void {
     for (countries) |country| {
+        const first = out.items.len;
+        defer for (out.items[first..]) |*vertex| {
+            vertex.owner = country.owner;
+        };
         var block: Block = .{};
         const set = setName(country, names, font, &block) orelse continue;
         if (names.show_fit) try emitFit(gpa, out, country, set.placement, font, colors);

@@ -38,6 +38,7 @@ const builtin = @import("builtin");
 const sokol = @import("sokol");
 const sapp = sokol.app;
 const sg = sokol.gfx;
+const stm = sokol.time;
 const wf = @import("worldfile.zig");
 const math = @import("math.zig");
 const camera_zig = @import("camera.zig");
@@ -53,6 +54,7 @@ const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
 const cities_zig = @import("cities.zig"); // PROTOTYPE
+const regions_zig = @import("regions.zig");
 const fonts_zig = @import("fonts.zig");
 const codepoints_zig = @import("codepoints.zig");
 const SdfFont = @import("sdf_font.zig").SdfFont;
@@ -126,6 +128,23 @@ const App = struct {
     /// Everything that can be searched for, and the box its name is typed in.
     places: []const places_zig.Place = &.{},
     search: SearchBox = .{},
+    /// The regions file (assets/regions.bin): states and provinces.
+    regions: wf.World = undefined,
+    region_mesh: renderer_zig.RegionMesh = undefined,
+    /// The country the user has entered, by its code: a click on a country
+    /// enters it and a click anywhere else leaves it. Its regions are
+    /// shown and the other countries' land is dimmed and greyed.
+    entered: ?[4]u8 = null,
+    /// The country that is drawn as entered, and how far (0 to 1). It
+    /// follows `entered`: one country fades out before the next fades in.
+    entered_shown: ?[4]u8 = null,
+    entered_amount: f32 = 0,
+    /// The cap height of the largest name among that country's regions
+    /// that has been laid out so far, in radians of arc.
+    largest_region_name: f32 = 0,
+    /// Where the left button went down on the globe, in pixels: a release
+    /// at the same place is a click.
+    pressed_at: ?[2]f64 = null,
     /// PROTOTYPE: see cities.zig.
     cities: cities_zig.Layer = .{},
     /// The camera's move to a place that was found, while it lasts.
@@ -136,13 +155,18 @@ const App = struct {
     /// `fallback_fonts` what stands in for code points the chosen one lacks;
     /// `name_font` is the one loaded, and `names_shown` the settings the
     /// names on screen were laid out with (null before the first time).
-    countries: []const labels.Country = &.{},
+    countries: []labels.Country = &.{},
     fonts: []const fonts_zig.Font = &.{},
     fallback_fonts: []const []const u8 = &.{},
     name_font: ?SdfFont = null,
     name_font_name: []const u8 = "",
     names_shown: ?Settings.Names = null,
     name_vertices: std.ArrayList(labels.Vertex) = .empty,
+    /// The names of the entered country's regions, which are laid out a
+    /// few in each frame (regions.zig), and whether they were wanted when
+    /// the names were last laid out.
+    region_names: regions_zig.Names = undefined,
+    region_names_shown: bool = false,
 
     camera: Camera = .{},
     /// Zooming eases toward this altitude.
@@ -162,6 +186,9 @@ const App = struct {
 
     /// What the cursor is on, for the name tag.
     hovered: ?picking.Hit = null,
+    /// The region of the hovered country that the cursor is on, as an
+    /// index into the regions file, if that country has been entered.
+    hovered_region: ?u32 = null,
     /// The cursor that the renderer has, for drawing it and casting its
     /// shadow, and the scale its picture was drawn at.
     cursor_look: CursorLook = .{ .system = 0 },
@@ -244,6 +271,7 @@ fn parseNumbers(comptime count: usize, string: []const u8) ![count]f64 {
 // Start-up
 
 fn onInit() callconv(.c) void {
+    stm.setup();
     sg.setup(.{
         .environment = sokol.glue.environment(),
         .logger = .{ .func = sokol.log.func },
@@ -265,6 +293,8 @@ fn start() !void {
         const bytes = try readAsset(file_name);
         mesh.* = try MapMesh.init(app.gpa, try wf.World.parse(bytes));
     }
+    app.regions = try wf.World.parse(try readAsset("regions.bin"));
+    app.region_mesh = try .init(app.gpa, app.regions);
 
     const fonts_folder = try std.fs.path.join(app.arena, &.{ app.exe_dir, "assets", "fonts" });
     app.fonts = fonts_zig.find(app.io, app.arena, fonts_folder) catch &.{};
@@ -291,10 +321,12 @@ fn start() !void {
     for (towns, app.cities.cities) |*town, city| {
         town.* = .{ .name = city.name, .position = city.position, .min_zoom = city.min_zoom, .country = city.country };
     }
-    app.places = try places_zig.list(app.arena, app.meshes[1].world, towns);
+    app.places = try places_zig.list(app.arena, app.meshes[1].world, app.regions, towns);
 
     // The coarse map's outlines are plenty for placing names.
-    app.countries = try labels.prepareCountries(app.arena, app.gpa, app.meshes[0].world);
+    app.countries = try labels.prepareCountries(app.arena, app.gpa, app.meshes[0].world, .country);
+    for (app.countries, 0..) |*country, index| country.owner = @floatFromInt(index);
+    app.region_names = try .init(app.gpa, app.arena, app.regions);
 
     // The map works without the height map (smooth and unlit), so it
     // doesn't wait for it.
@@ -392,8 +424,10 @@ const country_fills = fills: {
 /// changed (at start-up, or from the menu).
 fn syncNames() void {
     const wanted = app.settings.names;
-    if (app.names_shown) |shown| if (shown.sameAs(wanted)) return;
+    const regions_wanted = app.settings.regions.show and app.settings.regions.names;
+    if (app.names_shown) |shown| if (shown.sameAs(wanted) and regions_wanted == app.region_names_shown) return;
     app.names_shown = wanted;
+    app.region_names_shown = regions_wanted;
     if (!wanted.show) return;
 
     const font_changed = app.name_font == null or !std.mem.eql(u8, app.name_font_name, wanted.font);
@@ -411,6 +445,8 @@ fn syncNames() void {
     // With no font at all (not even the previous one) there are no names.
     const font = if (app.name_font) |*loaded| loaded else return;
 
+    startRegionNames();
+
     layOutNames(font, wanted) catch return;
     if (font.full) {
         // The atlas has filled up with glyphs of names as they were under
@@ -424,14 +460,48 @@ fn syncNames() void {
     if (wanted.display_name == .endonym and font_changed) logMissingEndonyms(font, wanted.capitals);
 }
 
+const name_colors: labels.Colors = .{
+    .text = style.toBytes(style.name_text),
+    .country_fills = &country_fills,
+    .medial_axis = style.toBytes(style.name_medial_axis),
+    .baseline = style.toBytes(style.name_baseline),
+    .bounds = style.toBytes(style.name_bounds),
+};
+
 fn layOutNames(font: *SdfFont, wanted: Settings.Names) !void {
-    try labels.build(app.gpa, &app.name_vertices, app.countries, font.forLabels(), wanted, .{
-        .text = style.toBytes(style.name_text),
-        .country_fills = &country_fills,
-        .medial_axis = style.toBytes(style.name_medial_axis),
-        .baseline = style.toBytes(style.name_baseline),
-        .bounds = style.toBytes(style.name_bounds),
-    });
+    try labels.build(app.gpa, &app.name_vertices, app.countries, font.forLabels(), wanted, name_colors);
+}
+
+/// How long a frame may spend laying out regions' names, in milliseconds.
+const region_names_budget_ms = 4;
+
+/// Has the names of the regions of the country that is drawn as entered
+/// laid out from the first, a few in each frame (`layOutRegionNames`).
+fn startRegionNames() void {
+    app.region_names.startAgain(if (app.region_names_shown and app.settings.names.show) app.entered_shown else null);
+    app.renderer.clearRegionLabels();
+    app.largest_region_name = 0;
+}
+
+/// Lays out a few more of the regions' names, until all have been.
+fn layOutRegionNames() void {
+    const names = &app.region_names;
+    if (names.done()) return;
+    const font = if (app.name_font) |*loaded| loaded else return;
+    if (font.full) return;
+
+    const began = stm.now();
+    while (!names.done() and stm.ms(stm.since(began)) < region_names_budget_ms) {
+        const placed = (names.step(font.forLabels(), app.settings.names, name_colors) catch break) orelse continue;
+        // The country's own name gives way to the largest of its regions' names.
+        app.largest_region_name = @max(app.largest_region_name, placed.cap_height);
+        if (font.full) {
+            std.log.warn("the font atlas is too small for all the regions' names; some are left out", .{});
+            break;
+        }
+    }
+    for (names.finished()) |chunk| app.renderer.addRegionLabels(app.gpa, chunk.vertices) catch {};
+    font.upload();
 }
 
 /// Makes the names' font from the font file of that name.
@@ -511,9 +581,11 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             // was typed there.
             if (!app.search.covers(mousePixels().?)) app.search.focused = false;
             if (!app.menu.number_entry.covers(mousePixels().?)) app.menu.number_entry.commit();
+            app.pressed_at = null;
             if (overMenu()) {
                 app.input.pressed = true;
             } else {
+                app.pressed_at = app.mouse;
                 app.grabbed = app.camera.pick(cursor().?, aspect());
                 app.drag_velocity = .{};
                 app.zoom_anchor = null;
@@ -524,6 +596,12 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             app.input.down = false;
             if (app.grabbed != null and app.settings.config.spin) app.spin = app.drag_velocity.atRelease();
             app.grabbed = null;
+            // A press and release at one place is a click, not a drag.
+            if (app.pressed_at) |pressed| {
+                const moved = std.math.hypot(@as(f64, event.mouse_x) - pressed[0], @as(f64, event.mouse_y) - pressed[1]);
+                if (moved <= click_slack * sapp.dpiScale()) clickGlobe();
+            }
+            app.pressed_at = null;
         },
         .MOUSE_MOVE => {
             app.mouse = .{ event.mouse_x, event.mouse_y };
@@ -581,6 +659,8 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         } else switch (event.key_code) {
             .ESCAPE => if (app.menu.open) {
                 app.menu.open = false;
+            } else if (app.entered != null) {
+                app.entered = null;
             } else sapp.requestQuit(),
             .F11 => sapp.toggleFullscreen(),
             .SLASH => app.search.focus(true),
@@ -783,6 +863,7 @@ fn onFrame() callconv(.c) void {
         .oceans = search.oceans,
         .seas = search.seas,
         .lakes = search.lakes,
+        .regions = search.regions and app.settings.regions.show,
         .cities = search.cities and app.settings.cities.show,
         .endonyms = search.endonyms,
     }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
@@ -817,11 +898,14 @@ fn onFrame() callconv(.c) void {
     }
 
     syncNames();
+    layOutRegionNames();
     syncCursorShape();
     app.font.upload();
+    const entered = enteredFrame();
     app.renderer.draw(.{
         .camera = app.camera,
         .mesh = currentMesh(),
+        .entered = entered,
         .settings = &app.settings,
         .name_atlas = if (app.name_font) |font| (if (app.settings.names.show) font.texture else null) else null,
         .width = sapp.widthf(),
@@ -865,6 +949,7 @@ fn wantedCursor() CursorLook {
         // A lake has no floor in the height map: it is always water.
         .lake => .boat,
         .sea => water,
+        .region => system, // not in a map file
     };
 }
 
@@ -939,8 +1024,71 @@ fn currentMesh() *const MapMesh {
 }
 
 /// Sets the camera off toward a place that was searched for.
+/// How far the mouse may move between press and release, in logical
+/// pixels, for the two to be a click.
+const click_slack = 4;
+
+/// A click on the globe enters the country there, if none has been
+/// entered. With one entered, a click anywhere outside it only leaves it:
+/// entering another country takes a second click. A lake counts as the
+/// country it lies in.
+fn clickGlobe() void {
+    const was = app.entered;
+    app.entered = null;
+    if (!app.settings.regions.show) return;
+    const point = app.camera.pick(cursor() orelse return, aspect()) orelse return;
+    const lon_lat = camera_zig.toLonLatDegrees(point);
+    const world = app.meshes[1].world;
+    const hit = picking.pickCountry(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse return;
+    const code = world.features[hit.feature].code;
+    if (was) |entered| if (!std.mem.eql(u8, &entered, &code)) return;
+    app.entered = code;
+}
+
+/// Brings the country that is drawn as entered toward the one the user
+/// has entered: what was entered fades out, then what is fades in.
+fn updateEntered(dt: f32) void {
+    const wanted: ?[4]u8 = if (app.settings.regions.show) app.entered else null;
+    const same = if (wanted) |code| (if (app.entered_shown) |shown| std.mem.eql(u8, &code, &shown) else false) else app.entered_shown == null;
+    const step = if (style.enter_time > 0) dt / style.enter_time else 1;
+    if (same) {
+        if (wanted != null) app.entered_amount = @min(1, app.entered_amount + step);
+        return;
+    }
+    app.entered_amount = @max(0, app.entered_amount - step);
+    if (app.entered_amount > 0) return;
+    app.region_mesh.enter(app.gpa, wanted) catch |err| {
+        std.log.err("could not show the regions of a country: {s}", .{@errorName(err)});
+        app.entered = null;
+        app.entered_shown = null;
+        startRegionNames();
+        return;
+    };
+    app.entered_shown = wanted;
+    startRegionNames();
+}
+
+/// The country a place is in, or is: the one that going to the place enters.
+fn countryOf(place: places_zig.Place) ?[4]u8 {
+    switch (place.source) {
+        .feature => |index| {
+            const feature = app.meshes[1].world.features[index];
+            return if (feature.kind == .country) feature.code else null;
+        },
+        .region => |index| return app.regions.features[index].code,
+        .point => |point| {
+            var code: [4]u8 = @splat(0);
+            if (point.country.len > code.len) return null;
+            @memcpy(code[0..point.country.len], point.country);
+            return code;
+        },
+        .group => return null,
+    }
+}
+
 fn flyTo(place: places_zig.Place) void {
     const search = app.settings.search;
+    app.entered = countryOf(place);
     var destination: Camera = undefined;
     switch (place.source) {
         // A city has no extent to fit: the camera arrives at the altitude
@@ -948,10 +1096,11 @@ fn flyTo(place: places_zig.Place) void {
         .point => |point| {
             const drawn_at = point.min_zoom + 0.5 - app.settings.cities.sooner;
             destination = flight_zig.above(point.position);
-            destination.distance = 1 + @min(search.city_altitude, cities_zig.altitudeAt(drawn_at, sapp.heightf() / sapp.dpiScale()));
+            destination.distance = 1 + @min(search.city_altitude, Camera.altitudeAt(drawn_at, sapp.heightf() / sapp.dpiScale()));
         },
-        .feature, .group => {
-            const extent = places_zig.extentOf(app.gpa, app.meshes[1].world, place, search.coverage) catch |err| {
+        .feature, .group, .region => {
+            const world = if (place.source == .region) app.regions else app.meshes[1].world;
+            const extent = places_zig.extentOf(app.gpa, world, place, search.coverage) catch |err| {
                 std.log.err("could not find where {s} is: {s}", .{ place.name, @errorName(err) });
                 return;
             };
@@ -975,6 +1124,7 @@ fn flyTo(place: places_zig.Place) void {
 
 fn update(dt: f64) void {
     const camera = &app.camera;
+    updateEntered(@floatCast(dt));
 
     // A flight has the camera to itself until it lands, or a drag or the
     // scroll wheel calls it off.
@@ -1015,10 +1165,20 @@ fn update(dt: f64) void {
     // What is the cursor on? Names always come from the detailed map, so
     // that small seas and countries can be found from far away too.
     app.hovered = null;
+    app.hovered_region = null;
     if (app.settings.tooltip.enabled and app.grabbed == null and !overMenu()) {
         if (cursor()) |at| if (camera.pick(at, aspect())) |point| {
             const lon_lat = camera_zig.toLonLatDegrees(point);
-            app.hovered = picking.pick(app.meshes[1].world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
+            const world = app.meshes[1].world;
+            app.hovered = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
+            // In the country that has been entered, the region is named too.
+            const regions = app.settings.regions;
+            if (app.hovered) |hit| if (app.entered_shown) |code| if (regions.show and regions.in_name_tag) {
+                const feature = world.features[hit.feature];
+                if (feature.kind == .country and std.mem.eql(u8, &feature.code, &code)) {
+                    app.hovered_region = picking.pickRegion(app.regions, code, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
+                }
+            };
         };
     }
 }
@@ -1057,11 +1217,21 @@ fn drawFrameRate(dt: f64) void {
 fn drawCities(dt: f32) void {
     var arena: std.heap.ArenaAllocator = .init(app.gpa);
     defer arena.deinit();
+    const shown = enteredFrame();
     var names: cities_zig.CountryNames = .{};
     if (app.settings.names.show) {
         if (app.name_font) |font| {
+            // The regions' names that the renderer draws.
+            var region_names: std.ArrayList([]const labels.Vertex) = .empty;
+            if (shown != null) for (app.region_names.chunks.items) |chunk| {
+                region_names.append(arena.allocator(), chunk.vertices) catch break;
+            };
             names = .{
                 .vertices = app.name_vertices.items,
+                .regions = region_names.items,
+                .entered_owner = if (shown) |e| e.name_owner else -1,
+                .largest_region_name = app.largest_region_name,
+                .faded_opacity = if (app.region_names_shown) @floatCast(app.settings.regions.country_name_opacity) else 1,
                 .atlas = font.pixels,
                 .atlas_size = std.math.sqrt(font.pixels.len),
                 .smallest = @as(f32, @floatCast(app.settings.names.smallest)) * sapp.dpiScale(),
@@ -1069,7 +1239,25 @@ fn drawCities(dt: f32) void {
             };
         }
     }
-    cities_zig.draw(arena.allocator(), &app.canvas, &app.cities, app.settings.cities, app.camera, .{ sapp.widthf(), sapp.heightf() }, sapp.dpiScale(), dt, names);
+    const code: ?[]const u8 = if (shown) |*e| std.mem.sliceTo(&e.code, 0) else null;
+    cities_zig.draw(arena.allocator(), &app.canvas, &app.cities, app.settings.cities, app.camera, .{ sapp.widthf(), sapp.heightf() }, sapp.dpiScale(), dt, names, code);
+}
+
+/// The country that is drawn as entered, for the renderer; null while none is.
+fn enteredFrame() ?renderer_zig.Entered {
+    const code = app.entered_shown orelse return null;
+    if (!app.settings.regions.show or app.entered_amount <= 0) return null;
+    var name_owner: f32 = -1;
+    for (app.countries) |country| {
+        if (std.mem.eql(u8, &country.code, &code)) name_owner = country.owner;
+    }
+    return .{
+        .regions = &app.region_mesh,
+        .code = code,
+        .amount = app.entered_amount,
+        .name_owner = name_owner,
+        .largest_region_name = app.largest_region_name,
+    };
 }
 
 fn drawNameTag() void {
@@ -1081,10 +1269,15 @@ fn drawNameTag() void {
     const scale = sapp.dpiScale();
 
     const feature = world.features[hit.feature];
-    const title = world.str(feature.name);
-    // Second line: the country's continent or the sea's ocean.
+    var title = world.str(feature.name);
+    // Second line: the country's continent or the sea's ocean; under a
+    // region's name, its country.
     var subtitle: []const u8 = "";
-    if (app.settings.tooltip.second_line) {
+    const region_name = if (app.hovered_region) |region| app.regions.str(app.regions.features[region].name) else "";
+    if (region_name.len > 0) {
+        if (app.settings.tooltip.second_line) subtitle = title;
+        title = region_name;
+    } else if (app.settings.tooltip.second_line) {
         if (hit.group != wf.no_group) {
             subtitle = world.str(world.groups[hit.group].name);
         } else if (feature.kind == .lake) {

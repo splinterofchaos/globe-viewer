@@ -16,6 +16,7 @@ pub const file_name = "settings.json";
 pub const Settings = struct {
     render: Render = .{},
     names: Names = .{},
+    regions: Regions = .{},
     cities: Cities = .{},
     cursor: Cursor = .{},
     tooltip: Tooltip = .{},
@@ -161,6 +162,32 @@ pub const Settings = struct {
         }
     };
 
+    /// The states and provinces countries are divided into.
+    /// A click on a country enters it: its regions (states, provinces)
+    /// are shown and the land of the other countries is dimmed and greyed,
+    /// until a click anywhere else.
+    pub const Regions = struct {
+        /// Whether a click enters a country at all.
+        show: bool = true,
+        /// Whether each region is painted in a colour of its own.
+        colors: bool = true,
+        /// The lines between the regions.
+        borders: bool = true,
+        /// How strongly those lines are drawn, 0 to 1.
+        border_strength: f64 = 1,
+        names: bool = true,
+        /// How much of its opacity the country's own name keeps once the
+        /// names of its regions are readable.
+        country_name_opacity: f64 = 0.3,
+        /// How bright the other countries' land is beside the country, 0
+        /// to 1, and how much of their opacity those countries' names keep.
+        other_land_brightness: f64 = 0.55,
+        /// How much of its colour the other countries' land keeps, 0 (grey) to 1.
+        other_land_color_strength: f64 = 0.3,
+        /// Whether the name tag at the cursor names the region there.
+        in_name_tag: bool = true,
+    };
+
     /// PROTOTYPE (branch cities-test). City markers and names; cities.zig.
     pub const Cities = struct {
         show: bool = true,
@@ -172,6 +199,9 @@ pub const Settings = struct {
         sooner: f64 = 0,
         /// Places with fewer people than this are left out, capitals too.
         least_population: Population = .any,
+        /// Whether cities are left out until a country is entered. Once one
+        /// is, only its cities are shown in any case.
+        only_in_entered_country: bool = false,
         capital_mark: Mark = .square,
         /// The scale of the markers; 1 is "as designed".
         marker_size: f64 = 1,
@@ -254,6 +284,7 @@ pub const Settings = struct {
         oceans: bool = true,
         lakes: bool = true,
         continents: bool = true,
+        regions: bool = true,
         cities: bool = true,
         /// How high the camera arrives over a city, in globe radii above
         /// the surface; lower if the city is only drawn from lower down.

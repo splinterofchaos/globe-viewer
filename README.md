@@ -11,11 +11,18 @@ from a height map.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
 - Whatever is under the cursor is named: a country, sea, gulf or lake.
+- **Click** a country to enter it: its states or provinces are each painted
+  in a colour of their own, with their borders and names, and the land of
+  every other country is dimmed and greyed. Only that country's cities are shown, and
+  the name tag at the cursor names the region too. A click anywhere else,
+  or `Esc`, leaves it; a click on another country only leaves, and a second
+  click enters that one.
 - Over the globe the cursor is a picture: the flag of the country it points
   at, a paper boat on water, a crab on the sea floor.
 - The **gear** in the top-left corner opens the settings.
 - Type a name in the **search box** beside the gear and the globe turns to
-  that country, continent, sea, ocean or lake. Empty, the box is shut to a
+  that country, state or province, city, continent, sea, ocean or lake (and
+  enters the country it is, or is in). Empty, the box is shut to a
   magnifying glass: a click on it, `/` or `Ctrl`+`F` opens it, and the cross
   at its end empties and shuts it. A country's name can be
   typed in its own language, with an input method editor (IME) where that
@@ -30,7 +37,7 @@ from a height map.
 | `/` or `Ctrl`+`F` | type in the search box |
 | `+` | paste the clipboard into the search box (vim's `"+` register) |
 | `F11` | full screen |
-| `Esc` | close the sources dialogue, else the settings, else quit |
+| `Esc` | close the sources dialogue, else the settings, else leave the country that was entered, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
 to the first match in its list, the up and down arrows choose another, and
@@ -59,13 +66,19 @@ as utf8proc finds it.
 
 The gear drops down five sections; click one to open it.
 
-- **Display**: how the globe is drawn, in five subsections that open and
+- **Display**: how the globe is drawn, in seven subsections that open and
   shut on their own.
   - **Names**: whether countries have their names on them, and the display
     name: English, or endonyms (each country's name in its own language).
   - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
     names, how each is fitted to its country (see "Country names" below),
     and their font.
+  - **Regions**: whether a click enters a country; how bright and how
+    coloured the other countries stay beside it; whether its regions are
+    coloured, have borders and names; how much of its opacity the country's
+    own name keeps behind theirs.
+  - **Cities**: markers and names, how names share the map with country
+    names, and whether cities wait until a country is entered.
   - **Terrain**: how far mountains stand up, and whether the sea shows its
     floor (and how far that sinks) or is plain water.
   - **Political Map**: country colours, borders and coastlines, and the map
@@ -125,8 +138,9 @@ beside it; those two together are the whole app and can be copied anywhere.
 Assets that are made from other data are not kept in version control, only
 what makes them. In a fresh copy of the project:
 
-- The map files (`assets/world_*.bin`) are baked from the Natural Earth
-  data in `data/ne` by the first build; `zig build bake` does it again.
+- The map files (`assets/world_*.bin`) and the states and provinces
+  (`assets/regions.bin`) are baked from the Natural Earth data in `data/ne`
+  by the first build; `zig build bake` does it again.
 - The cities (`assets/cities.tsv`) are made from Natural Earth's populated
   places, also in `data/ne`, by the first build; `zig build cities` does it
   again. It needs Python.
@@ -180,6 +194,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/spin.zig` | the angular velocity the globe keeps when a drag is released |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
+| `src/regions.zig` | the names of the entered country's states and provinces, laid out a few in each frame |
 | `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
 | `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
@@ -197,7 +212,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/style.zig` | every colour and line width, in one place |
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
-| `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
+| `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of endonyms |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
@@ -508,7 +523,10 @@ build has not been set up yet.
 ### Changing the map data
 
 `zig build bake` reads the GeoJSON files in `data/ne` and writes
-`assets/world_50m.bin` (far views) and `assets/world_10m.bin` (close views).
+`assets/world_50m.bin` (far views) and `assets/world_10m.bin` (close views),
+and `assets/regions.bin`: the states and provinces of every country that has
+more than one, each given one of the seven country colours so that no two
+that share a border within a country have the same.
 The decisions a map-maker has to make are tables near the top of
 `tools/bake.zig`: which continent an overseas territory belongs to, where
 Russia is divided between Europe and Asia, and which seas belong to which

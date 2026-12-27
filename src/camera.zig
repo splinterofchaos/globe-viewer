@@ -37,6 +37,20 @@ pub const Camera = struct {
         return cam.distance - 1;
     }
 
+    /// The zoom level of a view from `altitude_above`, as web maps count
+    /// it: the world is 256 pixels round at level 0 and doubles with each
+    /// level. `height` is the window's, in logical pixels. Natural Earth
+    /// says from which level each city is shown.
+    pub fn zoomAt(altitude_above: f64, height: f64) f64 {
+        const pixels_per_radian_below = height / (2 * altitude_above * @tan(fov_y / 2));
+        return @log2(pixels_per_radian_below * std.math.tau / 256);
+    }
+
+    /// The altitude at which the view is at a zoom level: `zoomAt` inverted.
+    pub fn altitudeAt(zoom: f64, height: f64) f64 {
+        return height * std.math.tau / (256 * @exp2(zoom) * 2 * @tan(fov_y / 2));
+    }
+
     /// The camera's axes in world space: `back` points from the globe's
     /// centre to the camera, `right` points east and `up` points north.
     pub fn axes(cam: Camera) Axes {

@@ -26,9 +26,9 @@ const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { names, cities, calligraphy, terrain, political_map, graphics };
+const Group = enum { names, regions, cities, calligraphy, terrain, political_map, graphics };
 const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Names", "Cities", "Calligraphy", "Terrain", "Political Map", "Graphics" };
+const group_titles = [group_count][]const u8{ "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Political Map", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
@@ -251,6 +251,7 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
         if (!column.beginSubsection(group_titles[i], state)) continue;
         switch (@as(Group, @enumFromInt(i))) {
             .names => namesGroup(column, names),
+            .regions => regionsGroup(column, &settings.regions),
             .cities => citiesGroup(column, &settings.cities),
             .calligraphy => calligraphyGroup(column, names, fonts),
             .terrain => terrainGroup(column, render),
@@ -273,9 +274,25 @@ fn namesGroup(column: *ui.Column, names: *Settings.Names) void {
     if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
 }
 
+/// The states and provinces of each country.
+fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
+    column.toggle("Enter a country by clicking it", &regions.show);
+    if (!regions.show) return;
+    column.number("Brightness of other countries", &regions.other_land_brightness, .{ .max = 1, .unit = .percent });
+    column.number("Colour strength of other countries", &regions.other_land_color_strength, .{ .max = 1, .unit = .percent });
+    column.toggle("Colour each region", &regions.colors);
+    column.toggle("Borders", &regions.borders);
+    if (regions.borders) column.number("Border strength", &regions.border_strength, .{ .max = 1, .unit = .percent });
+    column.toggle("Names", &regions.names);
+    if (regions.names) column.number("Country name behind them", &regions.country_name_opacity, .{ .max = 1, .unit = .percent });
+    column.toggle("Name the region in the tooltip", &regions.in_name_tag);
+    column.note("A region is a first-level administrative division: a state, a province, an oblast. A click on a country shows its regions; a click anywhere else, or Escape, leaves it (a click on another country does not enter that one).");
+}
+
 /// PROTOTYPE (branch cities-test): city markers and names; see cities.zig.
 fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.toggle("Cities", &cities.show);
+    column.toggle("Only in the country entered", &cities.only_in_entered_country);
     var country_names: usize = @intFromEnum(cities.country_names);
     column.dropdown("Over country names", &.{
         .{ .label = "Draw over them" },
@@ -440,6 +457,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.toggle("Find seas, gulfs and straits", &search.seas);
     column.toggle("Find oceans", &search.oceans);
     column.toggle("Find lakes", &search.lakes);
+    column.toggle("Find states and provinces", &search.regions);
     column.toggle("Find cities", &search.cities);
     column.toggle("Find countries by their endonyms", &search.endonyms);
     column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });

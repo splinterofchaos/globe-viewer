@@ -78,9 +78,22 @@ pub const Layer = struct {
     }
 };
 
-/// The country names as they are on screen this frame, for finding their ink.
+/// The names of countries and regions as they are on screen this frame,
+/// for finding their ink.
 pub const CountryNames = struct {
+    /// The countries' names.
     vertices: []const labels.Vertex = &.{},
+    /// The names of the entered country's regions, in as many lists as
+    /// they come in.
+    regions: []const []const labels.Vertex = &.{},
+    /// The name of the country that has been entered gives way to its
+    /// regions' names, as the label shader has it (`entered` and `ghost`
+    /// in shaders.glsl): which name that is (-1 for none), the cap height
+    /// of the largest name among the regions, and how much of its opacity
+    /// the name keeps once it has given way.
+    entered_owner: f32 = -1,
+    largest_region_name: f32 = 0,
+    faded_opacity: f32 = 1,
     /// The atlas the vertices' texture coordinates refer to.
     atlas: []const u8 = &.{},
     atlas_size: usize = 0,
@@ -129,7 +142,9 @@ const Projection = struct {
     }
 };
 
-/// Marks the cells that the shown country names' ink falls in.
+/// Marks the cells that the shown names' ink falls in: the countries'
+/// names, but for those that have faded back behind their regions' names,
+/// and the regions' names.
 fn findInk(arena: Allocator, projection: Projection, names: CountryNames, pixels_per_radian: f32, cell: f32) !Ink {
     const across: usize = @intFromFloat(@ceil(projection.size[0] / cell));
     const down: usize = @intFromFloat(@ceil(projection.size[1] / cell));
@@ -137,14 +152,43 @@ fn findInk(arena: Allocator, projection: Projection, names: CountryNames, pixels
     @memset(ink.cells, false);
     if (names.atlas_size == 0) return ink;
 
+    // Nothing farther than this from the point below the camera is in the
+    // window: where a ray through the window's corner meets the globe, or
+    // the horizon if it misses. A little is added for the land's height.
+    const distance = math.length(projection.eye);
+    const below = math.scale(projection.eye, 1 / distance);
+    const corner_angle = std.math.atan(@tan(Camera.fov_y / 2) * std.math.hypot(1.0, @as(f64, projection.size[0] / projection.size[1])));
+    const horizon = std.math.acos(1 / distance);
+    const reach = distance * @sin(corner_angle);
+    const in_view = if (reach < 1) @min(std.math.asin(reach) - corner_angle, horizon) else horizon;
+    const least_dot: f32 = @floatCast(@cos(@min(in_view * 1.15 + 0.01, std.math.pi)));
+    const below_f: [3]f32 = math.toFloat3(below);
+
+    markInk(ink, projection, names, names.vertices, pixels_per_radian, below_f, least_dot);
+    for (names.regions) |vertices| markInk(ink, projection, names, vertices, pixels_per_radian, below_f, least_dot);
+    return ink;
+}
+
+/// `findInk` for one list of names' triangles.
+fn markInk(ink: Ink, projection: Projection, names: CountryNames, vertices: []const labels.Vertex, pixels_per_radian: f32, below: [3]f32, least_dot: f32) void {
+    const across = ink.across;
+    const down = ink.down;
+    const cell = ink.cell;
     var i: usize = 0;
-    while (i + 2 < names.vertices.len) : (i += 3) {
-        const triangle = names.vertices[i..][0..3];
+    while (i + 2 < vertices.len) : (i += 3) {
+        const triangle = vertices[i..][0..3];
         if (triangle[0].size < 0) continue; // the lines that show the fit
-        // The shader's own rule for which names are drawn (label_vs).
-        const first: math.Vec3 = .{ triangle[0].position[0], triangle[0].position[1], triangle[0].position[2] };
-        const height = triangle[0].size * pixels_per_radian / @as(f32, @floatCast(math.length(projection.eye - first)));
+        const at = triangle[0].position;
+        if (at[0] * below[0] + at[1] * below[1] + at[2] * below[2] < least_dot) continue;
+        // The shader's own rules for which names are drawn (label_vs).
+        const first: math.Vec3 = .{ at[0], at[1], at[2] };
+        const per_radian = pixels_per_radian / @as(f32, @floatCast(math.length(projection.eye - first)));
+        const height = triangle[0].size * per_radian;
         if (height < names.smallest * 0.9 or height > names.tallest * 1.3) continue;
+        if (triangle[0].owner >= 0 and triangle[0].owner == names.entered_owner and names.faded_opacity < 0.6) {
+            const readable = (names.largest_region_name * per_radian - names.smallest) / (names.smallest * (style.name_ghost_range - 1));
+            if (readable > 0.5) continue;
+        }
 
         var corners: [3][2]f32 = undefined;
         var visible = true;
@@ -191,25 +235,11 @@ fn findInk(arena: Allocator, projection: Projection, names: CountryNames, pixels
             }
         }
     }
-    return ink;
 }
 
 const most_shown = 400;
 /// Seconds a name takes to fade in or out.
 const fade_time = 0.18;
-
-/// The view's zoom level, as web maps count it: the world is 256 pixels
-/// round at level 0 and doubles with each level. `height` is the window's,
-/// in logical pixels.
-pub fn zoomAt(altitude: f64, height: f64) f64 {
-    const pixels_per_radian_below = height / (2 * altitude * @tan(Camera.fov_y / 2));
-    return @log2(pixels_per_radian_below * std.math.tau / 256);
-}
-
-/// The altitude at which the view is at a zoom level: `zoomAt` inverted.
-pub fn altitudeAt(zoom: f64, height: f64) f64 {
-    return height * std.math.tau / (256 * @exp2(zoom) * 2 * @tan(Camera.fov_y / 2));
-}
 
 /// Draws this frame's cities.
 pub fn draw(
@@ -222,6 +252,8 @@ pub fn draw(
     dpi_scale: f32,
     dt: f32,
     names: CountryNames,
+    /// The code of the country that has been entered, if one has.
+    entered: ?[]const u8,
 ) void {
     if (layer.cities.len == 0) return;
     if (!settings.show) {
@@ -232,7 +264,7 @@ pub fn draw(
     const projection: Projection = .{ .matrix = camera.viewProjection(aspect), .eye = camera.position(), .size = size };
 
     const half_fov = @tan(Camera.fov_y / 2);
-    const zoom: f32 = @floatCast(zoomAt(camera.altitude(), size[1] / dpi_scale) + settings.sooner);
+    const zoom: f32 = @floatCast(Camera.zoomAt(camera.altitude(), size[1] / dpi_scale) + settings.sooner);
 
     const pixels_per_radian = size[1] / @as(f32, @floatCast(2 * half_fov));
     const ink: Ink = if (settings.country_names == .over)
@@ -260,6 +292,11 @@ pub fn draw(
         const was_shown = state.side != null;
         const zoom_slack: f32 = if (was_shown) 0.15 else 0;
         var wanted = city.min_zoom <= zoom + zoom_slack and city.population >= least_population and num_taken + 2 <= taken.len;
+        // With a country entered, the other countries are dimmed and show
+        // no cities.
+        if (entered) |code| {
+            if (!std.mem.eql(u8, city.country, code)) wanted = false;
+        } else if (settings.only_in_entered_country) wanted = false;
         const at = projection.toWindow(city.position) orelse {
             state.* = .{};
             continue;

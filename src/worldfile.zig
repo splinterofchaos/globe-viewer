@@ -1,11 +1,16 @@
 //! The baked map file format, shared by the baker (tools/bake.zig) and the app.
 //!
+//! There are two kinds of file in it. A map (assets/world_*.bin) has the
+//! countries, seas and lakes of one level of detail. The regions
+//! (assets/regions.bin) are the states and provinces countries are divided
+//! into, with no groups.
+//!
 //! A world file is a header followed by plain arrays, all little-endian and
 //! 4-byte aligned, so the app can use the file bytes in place without parsing:
 //!
 //!   Header
 //!   Group[num_groups]      continents and oceans (the name tag's second line)
-//!   Feature[num_features]  countries, seas and lakes
+//!   Feature[num_features]  countries, seas and lakes; or regions
 //!   Part[num_parts]        one triangle range per (feature, group) pair
 //!   Ring[num_rings]        polygon outlines, used for mouse picking and border lines
 //!   Point[num_points]      ring vertices as longitude/latitude in degrees
@@ -19,10 +24,17 @@
 
 const std = @import("std");
 
-pub const magic: [8]u8 = "GLOBE\x00\x00\x04".*;
+pub const magic: [8]u8 = "GLOBE\x00\x00\x05".*;
 pub const no_group: u32 = 0xFFFF_FFFF;
 
-pub const FeatureKind = enum(u32) { sea = 0, country = 1, lake = 2 };
+pub const FeatureKind = enum(u32) {
+    sea = 0,
+    country = 1,
+    lake = 2,
+    /// A first-level administrative division of a country: a state, a
+    /// province, an oblast.
+    region = 3,
+};
 pub const GroupKind = enum(u32) { ocean = 0, continent = 1 };
 
 /// A string stored in the names section.
@@ -63,10 +75,12 @@ pub const Feature = extern struct {
     /// get wrong ("TÜRKİYE"); otherwise empty.
     endonym_capitals: Str,
     kind: FeatureKind,
-    /// Index into the app's country palette (neighbours get different values).
+    /// Index into the app's country palette (neighbours get different
+    /// values; for a region, its neighbours in the same country).
     color: u32,
     /// A country's code in Natural Earth (`ADM0_A3`: three capitals, then
-    /// a zero), which its flag's file is named by. Zeroes for a sea or lake.
+    /// a zero), which its flag's file is named by. A region has its
+    /// country's. Zeroes for a sea or lake.
     code: [4]u8,
     first_ring: u32,
     num_rings: u32,
@@ -77,6 +91,15 @@ pub const Feature = extern struct {
     split_group: u32,
     /// min_lon, min_lat, max_lon, max_lat
     bbox: [4]f32,
+    /// The least web-map zoom level at which Natural Earth's cartographers
+    /// show a region. The app shows a country's regions all at once, and
+    /// takes this only as a ranking: regions are in the file in the order
+    /// of it, least first, which is the order their names are laid out
+    /// and equally good matches are listed in. 0 for anything else.
+    min_zoom: f32,
+    /// What kind of division a region is, in English ("State", "Province");
+    /// empty for anything else.
+    type_name: Str,
 
     /// The code without its padding; empty for a sea or lake.
     pub fn codeText(feature: *const Feature) []const u8 {
@@ -107,10 +130,13 @@ pub const EdgeFlags = packed struct(u8) {
     /// antimeridian or the south pole; those are never drawn.
     real: bool = false,
     /// The edge is a land border shared with a neighbouring country
-    /// (otherwise it is a coastline or lake shore).
+    /// (otherwise it is a coastline or lake shore). Of a region: it is
+    /// shared with another region of the same country, so it is no coast
+    /// and no national border.
     shared: bool = false,
     /// Shared borders appear in both countries' rings; only the primary copy
-    /// is drawn when rendering all borders.
+    /// is drawn when rendering all borders. Of two regions' copies, it is
+    /// the one in the region with the lower `min_zoom`.
     primary: bool = false,
     _pad: u5 = 0,
 };

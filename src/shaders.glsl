@@ -715,6 +715,9 @@ layout(binding=1) uniform fill_fs_params {
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
+    // The fill is painted in rgb instead of its own colour, as far as a
+    // says: a region's colour fades in from its country's.
+    vec4 tint;
 };
 layout(binding=0) uniform texture2D land_heights;
 layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
@@ -742,7 +745,7 @@ void main() {
     vec3 point = normalize(world_position);
     vec2 uv_dx, uv_dy;
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
-    vec3 color = vertex_color.rgb * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
+    vec3 color = mix(vertex_color.rgb, tint.rgb, tint.a) * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
     frag_color = vec4(shade_surface(color, point, camera_position.xyz, look), 1.0);
     if (behind_globe(raised_position, camera_position.xyz)) discard;
 }
@@ -766,9 +769,9 @@ layout(binding=0) uniform line_vs_params {
     vec4 camera_position;
     vec4 viewport;       // xy = size in pixels
     vec4 relief_shape;   // as in fill_vs_params, so lines stay on the raised land
-    // Per line style (coast, border, lake shore):
-    vec4 colors[3];
-    vec4 half_widths[3]; // x = half the line's width in pixels
+    // Per line style (coast, border, lake shore, border between regions):
+    vec4 colors[4];
+    vec4 half_widths[4]; // x = half the line's width in pixels
 };
 layout(binding=0) uniform texture2D line_heights;
 layout(binding=0) uniform sampler line_sampler;
@@ -855,6 +858,16 @@ layout(binding=0) uniform label_vs_params {
     // z = ...and so are those taller than this
     // w = opacity
     vec4 sizes;
+    // The country that has been entered (main.zig). x = which it is, as
+    // `owner` numbers them; y = the cap height of the largest name among
+    // its regions, in radians of arc; z = how far it has been entered, 0
+    // (not at all) to 1.
+    vec4 entered;
+    // What entering a country does to the countries' names. Its own gives
+    // way to its regions' names: as the largest of those grows from x to
+    // y pixels of cap height, it fades to z of its opacity. The others
+    // fade to w of theirs.
+    vec4 ghost;
 };
 layout(binding=0) uniform texture2D label_heights;
 layout(binding=0) uniform sampler label_heights_sampler;
@@ -863,6 +876,7 @@ in vec2 texcoord0;
 in float size;    // the name's capital height in radians of arc; negative for plain lines
 in vec4 color0;
 in vec4 halo0;    // the colour of the country beneath; see label_fs
+in float owner;    // which country's name this is; -1 for the name of anything else
 out vec2 uv;
 out vec4 color;
 out vec4 halo_color;
@@ -878,6 +892,14 @@ void main() {
     float pixels = size * sizes.x / distance(camera_position.xyz, raised_position);
     float shown = smoothstep(sizes.y * 0.85, sizes.y, pixels) * (1.0 - smoothstep(sizes.z, sizes.z * 1.6, pixels));
     if (size < 0.0) shown = 1.0;
+    if (entered.z > 0.0) {
+        if (owner >= 0.0 && abs(owner - entered.x) < 0.5) {
+            float sub_pixels = entered.y * sizes.x / distance(camera_position.xyz, raised_position);
+            shown *= mix(1.0, ghost.z, smoothstep(ghost.x, ghost.y, sub_pixels) * entered.z);
+        } else {
+            shown *= mix(1.0, ghost.w, entered.z);
+        }
+    }
     color = vec4(color0.rgb, color0.a * shown * sizes.w);
     halo_color = halo0;
 }

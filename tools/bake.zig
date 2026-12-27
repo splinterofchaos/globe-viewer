@@ -7,6 +7,12 @@
 //!   2. triangulates the outline, sprinkling extra vertices on a 2.5° grid so
 //!      that no triangle is big enough to visibly sink below the sphere,
 //!   3. files the triangles under the continent or ocean they belong to.
+//!
+//!   bake regions <natural-earth-dir> <output.bin>
+//!
+//! writes the states and provinces instead, in the same way, each with a
+//! colour that none of its neighbours in the same country has, and with
+//! the borders between regions of one country marked.
 //! See src/worldfile.zig for the output format.
 
 const std = @import("std");
@@ -37,6 +43,11 @@ const cell_offset_deg: f64 = 0.3141;
 const max_edge_deg: f64 = 0.5;
 /// Lakes smaller than this (in square degrees at the equator, about 12,000 km² each) are dropped.
 const min_lake_area_deg2: f64 = 0.12;
+
+/// How many colours the app paints countries and regions in (its
+/// `style.country_palette`): Natural Earth's MAPCOLOR7 for the countries,
+/// and `colorRegions` for the regions.
+const palette_size = 7;
 
 const continent_names = [_][]const u8{ "Africa", "Antarctica", "Asia", "Europe", "North America", "Oceania", "South America" };
 const ocean_names = [_][]const u8{ "Arctic Ocean", "Atlantic Ocean", "Indian Ocean", "Pacific Ocean", "Southern Ocean" };
@@ -142,6 +153,9 @@ const Baker = struct {
     points: std.ArrayList(LonLat) = .empty,
     edge_flags: std.ArrayList(wf.EdgeFlags) = .empty,
     vertices: std.ArrayList(wf.Vertex) = .empty,
+    /// Every two features that `markSharedEdges` found a border between,
+    /// the lower index first.
+    neighbours: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty,
 
     fn addName(b: *Baker, name: []const u8) !wf.Str {
         const off: u32 = @intCast(b.names.items.len);
@@ -176,6 +190,8 @@ const Baker = struct {
             .split_lon = if (split) |s| @floatCast(s.lon) else std.math.nan(f32),
             .split_group = if (split) |s| s.group else wf.no_group,
             .bbox = .{ 0, 0, 0, 0 },
+            .min_zoom = 0,
+            .type_name = .empty,
         });
         try b.feature_bounds.append(b.gpa, .{});
         return index;
@@ -200,9 +216,18 @@ const Baker = struct {
     /// Adds one polygon of a feature: its rings (for picking and borders) and
     /// its triangles (for drawing).
     fn addPolygon(b: *Baker, scratch: Allocator, feature: u32, group: u32, split: ?Split, polygon: Polygon) !void {
-        // Rings, with extra points along long edges.
         var local: std.ArrayList(LonLat) = .empty; // all rings' points back to back
         var ring_sizes: std.ArrayList(u32) = .empty;
+        try b.addRings(scratch, feature, group, polygon, &local, &ring_sizes);
+        if (ring_sizes.items.len == 0) return;
+        try b.addTriangles(scratch, feature, group, split, &local, ring_sizes.items);
+    }
+
+    /// Adds the rings of one polygon of a feature, with extra points along
+    /// long edges. `local` is given all the rings' points back to back, and
+    /// `ring_sizes` how many each ring has; both are empty if the polygon
+    /// has no outline.
+    fn addRings(b: *Baker, scratch: Allocator, feature: u32, group: u32, polygon: Polygon, local: *std.ArrayList(LonLat), ring_sizes: *std.ArrayList(u32)) !void {
         for (polygon, 0..) |source_ring, ring_index| {
             var ring = source_ring;
             if (ring.len > 1 and std.meta.eql(ring[0], ring[ring.len - 1])) ring = ring[0 .. ring.len - 1];
@@ -217,7 +242,7 @@ const Baker = struct {
                 const next = ring[(i + 1) % ring.len];
                 const flags: wf.EdgeFlags = .{ .real = !isArtificialEdge(p, next) };
                 const start = local.items.len;
-                try densify(scratch, &local, p, next);
+                try densify(scratch, local, p, next);
                 try b.edge_flags.appendNTimes(b.gpa, flags, local.items.len - start);
             }
             const ring_points = local.items[first_local..];
@@ -234,11 +259,14 @@ const Baker = struct {
                 .bbox = bounds.toArray(),
             });
         }
+    }
 
+    /// Triangulates one polygon of a feature, whose rings `addRings` gave.
+    fn addTriangles(b: *Baker, scratch: Allocator, feature: u32, group: u32, split: ?Split, local: *std.ArrayList(LonLat), ring_sizes: []const u32) !void {
         // The rings become the constraint edges of the triangulation.
         var edges: std.ArrayList([2]u32) = .empty;
         var ring_start: u32 = 0;
-        for (ring_sizes.items) |size| {
+        for (ring_sizes) |size| {
             for (0..size) |i| {
                 const next = (i + 1) % size;
                 try edges.append(scratch, .{ ring_start + @as(u32, @intCast(i)), ring_start + @as(u32, @intCast(next)) });
@@ -250,7 +278,10 @@ const Baker = struct {
         // discarded by the triangulator along with the triangles around them.
         var bounds: Bounds = .{};
         for (local.items) |p| bounds.add(p);
-        const cell_deg = if (b.features.items[feature].kind == .country) land_cell_deg else water_cell_deg;
+        const cell_deg: f64 = switch (b.features.items[feature].kind) {
+            .country, .region => land_cell_deg,
+            .sea, .lake => water_cell_deg,
+        };
         var lat = gridStart(bounds.min_lat, cell_deg);
         while (lat < bounds.max_lat) : (lat += cell_deg) {
             // Meridians close in toward the poles, so fewer points are
@@ -320,16 +351,21 @@ const Baker = struct {
         }
     }
 
-    /// Finds the land borders: ring edges that appear in two countries.
-    fn markSharedEdges(b: *Baker) !void {
+    /// Finds the land borders: ring edges that appear in two features of
+    /// `kind`. Between regions only an edge that two regions of one country
+    /// have is marked: one that regions of two countries have is a national
+    /// border, which the map of countries draws. The first of the two
+    /// features in the file gets the primary copy.
+    fn markSharedEdges(b: *Baker, kind: wf.FeatureKind) !void {
         const EdgeKey = [4]u64;
-        var owners: std.AutoHashMapUnmanaged(EdgeKey, u32) = .empty;
+        const Owner = struct { edge: u32, feature: u32 };
+        var owners: std.AutoHashMapUnmanaged(EdgeKey, Owner) = .empty;
         defer owners.deinit(b.gpa);
 
         var num_real: usize = 0;
         var num_shared: usize = 0;
-        for (b.features.items) |feature| {
-            if (feature.kind != .country) continue;
+        for (b.features.items, 0..) |feature, feature_index| {
+            if (feature.kind != kind) continue;
             for (b.rings.items[feature.first_ring..][0..feature.num_rings]) |ring| {
                 for (0..ring.num_points) |i| {
                     const index = ring.first_point + @as(u32, @intCast(i));
@@ -344,18 +380,22 @@ const Baker = struct {
 
                     const entry = try owners.getOrPut(b.gpa, key);
                     if (entry.found_existing) {
-                        const owner = &b.edge_flags.items[entry.value_ptr.*];
+                        const other = b.features.items[entry.value_ptr.feature];
+                        if (kind == .region and !std.mem.eql(u8, &other.code, &feature.code)) continue;
+                        const owner = &b.edge_flags.items[entry.value_ptr.edge];
                         owner.shared = true;
                         owner.primary = true;
                         flags.shared = true;
                         num_shared += 1;
+                        const pair = [2]u32{ entry.value_ptr.feature, @intCast(feature_index) };
+                        if (pair[0] != pair[1]) try b.neighbours.put(b.gpa, .{ @min(pair[0], pair[1]), @max(pair[0], pair[1]) }, {});
                     } else {
-                        entry.value_ptr.* = index;
+                        entry.value_ptr.* = .{ .edge = index, .feature = @intCast(feature_index) };
                     }
                 }
             }
         }
-        std.debug.print("  {d} country edges, {d} of them shared land borders\n", .{ num_real - num_shared, num_shared });
+        std.debug.print("  {d} {s} edges, {d} of them shared land borders\n", .{ num_real - num_shared, @tagName(kind), num_shared });
     }
 
     fn write(b: *Baker, io: std.Io, path: []const u8) !void {
@@ -574,7 +614,9 @@ fn addCountries(b: *Baker, arena: Allocator, features: []const Json) !void {
             if (std.mem.eql(u8, name, rename[0])) name = rename[1];
         }
         const home_group = b.findGroup(stringProperty(json, "CONTINENT") orelse "");
-        const color: u32 = @intFromFloat(numberProperty(json, "MAPCOLOR7") orelse 1);
+        // Every country in Natural Earth's files has one, from 1 to 7.
+        const color: u32 = @intFromFloat(numberProperty(json, "MAPCOLOR7") orelse return error.CountryWithoutMapColor);
+        if (color < 1 or color > palette_size) return error.MapColorOutOfRange;
 
         var split: ?Baker.Split = null;
         for (meridian_splits) |rule| {
@@ -600,7 +642,110 @@ fn addCountries(b: *Baker, arena: Allocator, features: []const Json) !void {
 
         b.finishFeature(feature);
     }
-    try b.markSharedEdges();
+    try b.markSharedEdges(.country);
+}
+
+/// The states and provinces, from Natural Earth's first-level administrative
+/// divisions. They are written in the order of Natural Earth's ranking
+/// (`wf.Feature.min_zoom`), the more prominent first.
+fn addRegions(b: *Baker, arena: Allocator, features: []const Json) !void {
+
+    // A country that is all one region has nothing to show: no border
+    // inside it, and a name that is the country's own.
+    var per_country: std.StringHashMapUnmanaged(u32) = .empty;
+    for (features) |json| {
+        const entry = try per_country.getOrPutValue(arena, stringProperty(json, "adm0_a3") orelse "", 0);
+        entry.value_ptr.* += 1;
+    }
+
+    const Region = struct {
+        json: Json,
+        min_zoom: f64,
+
+        fn shownFirst(_: void, x: @This(), y: @This()) bool {
+            return x.min_zoom < y.min_zoom;
+        }
+    };
+    var regions: std.ArrayList(Region) = .empty;
+    for (features) |json| {
+        const adm0 = stringProperty(json, "adm0_a3") orelse "";
+        if (adm0.len != 3 or per_country.get(adm0).? < 2) continue;
+        try regions.append(arena, .{ .json = json, .min_zoom = numberProperty(json, "min_zoom") orelse 20 });
+    }
+    std.mem.sort(Region, regions.items, {}, Region.shownFirst);
+
+    for (regions.items) |region| {
+        const json = region.json;
+        // A few have no name; they are kept for their neighbours' borders.
+        const name = stringProperty(json, "name_en") orelse stringProperty(json, "name") orelse "";
+        const adm0 = stringProperty(json, "adm0_a3").?;
+        const feature = try b.addFeature(.region, name, 0, null);
+        b.features.items[feature].code[0..3].* = adm0[0..3].*;
+        b.features.items[feature].min_zoom = @floatCast(region.min_zoom);
+        b.features.items[feature].type_name = try b.addName(stringProperty(json, "type_en") orelse "");
+        for (try polygonsOf(arena, json)) |polygon| try b.addPolygon(arena, feature, wf.no_group, null, polygon);
+        b.finishFeature(feature);
+    }
+    std.debug.print("  {d} regions of {d} in the data\n", .{ regions.items.len, features.len });
+    try b.markSharedEdges(.region);
+    const clashes = try colorRegions(b, arena);
+    std.debug.print("  coloured, {d} regions sharing a colour with a neighbour\n", .{clashes});
+}
+
+/// Gives every region one of the palette's colours, so that no two regions
+/// of a country that share a border have the same one.
+///
+/// This is greedy graph colouring in Welsh and Powell's order: the regions
+/// with the most neighbours choose first, since they have the fewest
+/// colours left to choose from later. Each takes, of the colours none of
+/// its neighbours has yet, the one its country has used least, which
+/// spreads the whole palette over a country rather than the first few
+/// colours. (Four colours are enough for any map, but finding such a
+/// colouring is slow, and seven are to hand.) Returns how many regions had
+/// to share a colour with a neighbour, having seven neighbours in seven
+/// colours.
+fn colorRegions(b: *Baker, arena: Allocator) !usize {
+    const count = b.features.items.len;
+    const adjacent = try arena.alloc(std.ArrayList(u32), count);
+    @memset(adjacent, .empty);
+    for (b.neighbours.keys()) |pair| {
+        try adjacent[pair[0]].append(arena, pair[1]);
+        try adjacent[pair[1]].append(arena, pair[0]);
+    }
+
+    const order = try arena.alloc(u32, count);
+    for (order, 0..) |*o, i| o.* = @intCast(i);
+    const MostNeighbours = struct {
+        adjacent: []const std.ArrayList(u32),
+        fn first(ctx: @This(), x: u32, y: u32) bool {
+            return ctx.adjacent[x].items.len > ctx.adjacent[y].items.len;
+        }
+    };
+    std.mem.sort(u32, order, MostNeighbours{ .adjacent = adjacent }, MostNeighbours.first);
+
+    const no_color = std.math.maxInt(u32);
+    for (b.features.items) |*feature| feature.color = no_color;
+    var used: std.AutoHashMapUnmanaged([4]u8, [palette_size]u32) = .empty;
+    var clashes: usize = 0;
+    for (order) |index| {
+        const feature = &b.features.items[index];
+        var taken: [palette_size]bool = @splat(false);
+        for (adjacent[index].items) |neighbour| {
+            const theirs = b.features.items[neighbour].color;
+            if (theirs != no_color) taken[theirs] = true;
+        }
+        const in_country = (try used.getOrPutValue(arena, feature.code, @splat(0))).value_ptr;
+        var best: ?u32 = null;
+        for (0..palette_size) |color| {
+            if (taken[color]) continue;
+            if (best == null or in_country[color] < in_country[best.?]) best = @intCast(color);
+        }
+        // Seven neighbours in seven colours: it has to share one.
+        if (best == null) clashes += 1;
+        feature.color = best orelse 0;
+        in_country[feature.color] += 1;
+    }
+    return clashes;
 }
 
 fn addSeas(b: *Baker, arena: Allocator, features: []const Json) !void {
@@ -726,7 +871,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4) {
-        std.debug.print("usage: bake <scale: 10m|50m|110m> <natural-earth-dir> <output.bin> [--verbose]\n", .{});
+        std.debug.print("usage: bake <scale: 10m|50m|110m, or regions> <natural-earth-dir> <output.bin> [--verbose]\n", .{});
         return error.BadArguments;
     }
     const scale = args[1];
@@ -734,8 +879,14 @@ pub fn main(init: std.process.Init) !void {
     const out_path = args[3];
     verbose = args.len > 4 and std.mem.eql(u8, args[4], "--verbose");
 
-    std.debug.print("baking {s} map\n", .{scale});
     var baker: Baker = .{ .gpa = arena };
+    if (std.mem.eql(u8, scale, "regions")) {
+        std.debug.print("baking the regions\n", .{});
+        try addRegions(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_admin_1_states_provinces.geojson", "10m"));
+        return baker.write(init.io, out_path);
+    }
+
+    std.debug.print("baking {s} map\n", .{scale});
     for (ocean_names) |name| try baker.addGroup(name, .ocean);
     for (continent_names) |name| try baker.addGroup(name, .continent);
 
@@ -743,4 +894,35 @@ pub fn main(init: std.process.Init) !void {
     try addCountries(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_admin_0_countries.geojson", scale));
     try addLakes(&baker, arena, try loadFeatures(arena, init.io, data_dir, "ne_{s}_lakes.geojson", scale));
     try baker.write(init.io, out_path);
+}
+
+test "regions of a country that share a border get different colours" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var baker: Baker = .{ .gpa = arena };
+
+    // A wheel: a hub that borders all of seven regions around it, each of
+    // which borders the next. With an odd number around the hub, no three
+    // colours will do.
+    const rim = 7;
+    for (0..rim + 1) |_| {
+        const feature = try baker.addFeature(.region, "", 0, null);
+        baker.features.items[feature].code = "ABC\x00".*;
+    }
+    for (1..rim + 1) |i| {
+        const next = if (i == rim) 1 else i + 1;
+        try baker.neighbours.put(arena, .{ 0, @intCast(i) }, {});
+        try baker.neighbours.put(arena, .{ @intCast(@min(i, next)), @intCast(@max(i, next)) }, {});
+    }
+    try std.testing.expectEqual(0, try colorRegions(&baker, arena));
+
+    for (baker.features.items) |feature| try std.testing.expect(feature.color < palette_size);
+    for (baker.neighbours.keys()) |pair| {
+        try std.testing.expect(baker.features.items[pair[0]].color != baker.features.items[pair[1]].color);
+    }
+    // The palette is spread over the country, not just the first few colours.
+    var used: [palette_size]bool = @splat(false);
+    for (baker.features.items) |feature| used[feature.color] = true;
+    for (used) |was_used| try std.testing.expect(was_used);
 }
