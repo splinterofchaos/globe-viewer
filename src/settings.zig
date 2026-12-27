@@ -404,57 +404,8 @@ pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
     };
 }
 
-/// Settings that used to be saved under another name or in another group,
-/// as group and name, the old place first, so that a file from before still
-/// gives them.
-const moved = [_][2][2][]const u8{
-    .{ .{ "names", "max_turn_per_letter" }, .{ "names", "max_turn_per_cluster" } },
-    .{ .{ "names", "max_spacing" }, .{ "names", "max_tracking" } },
-    .{ .{ "filter", "name_tag" }, .{ "tooltip", "enabled" } },
-    .{ .{ "filter", "second_line" }, .{ "tooltip", "second_line" } },
-    .{ .{ "render", "picture_cursor" }, .{ "cursor", "picture" } },
-    .{ .{ "render", "picture_cursor_size" }, .{ "cursor", "size" } },
-    .{ .{ "render", "cursor_shadow" }, .{ "cursor", "shadow" } },
-    .{ .{ "render", "cursor_tilt" }, .{ "cursor", "tilt" } },
-    .{ .{ "cursor", "picture" }, .{ "cursor", "model" } },
-    .{ .{ "cursor", "tilt" }, .{ "cursor", "slant" } },
-    .{ .{ "render", "grid" }, .{ "graticule", "strength" } },
-};
-
 fn parse(arena: Allocator, json: []const u8) !Settings {
-    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .allocate = .alloc_always });
-    if (root == .object) try bringUpToDate(arena, &root.object);
-    return std.json.parseFromValueLeaky(Settings, arena, root, .{ .ignore_unknown_fields = true });
-}
-
-/// Rewrites a settings file of an earlier version as this one saves it.
-fn bringUpToDate(arena: Allocator, root: *std.json.ObjectMap) !void {
-    for (moved) |move| {
-        const from = move[0];
-        const to = move[1];
-        const old_group = root.getPtr(from[0]) orelse continue;
-        if (old_group.* != .object) continue;
-        const entry = old_group.object.fetchOrderedRemove(from[1]) orelse continue;
-        const group = try root.getOrPut(arena, to[0]);
-        if (!group.found_existing) group.value_ptr.* = .{ .object = .empty };
-        if (group.value_ptr.* != .object) continue;
-        const setting = try group.value_ptr.object.getOrPut(arena, to[1]);
-        if (!setting.found_existing) setting.value_ptr.* = entry.value;
-    }
-    // The cities' switch about country names was a choice of three.
-    if (root.getPtr("cities")) |cities| if (cities.* == .object) {
-        if (cities.object.get("country_names")) |choice| if (choice == .string) {
-            const over = try cities.object.getOrPut(arena, "over_country_names");
-            if (!over.found_existing) over.value_ptr.* = .{ .bool = std.mem.eql(u8, choice.string, "over") };
-        };
-    };
-    // "endonyms" was a switch before "display_name" had its two values.
-    const names = root.getPtr("names") orelse return;
-    if (names.* != .object) return;
-    const endonyms = names.object.get("endonyms") orelse return;
-    if (endonyms != .bool) return;
-    const display_name = try names.object.getOrPut(arena, "display_name");
-    if (!display_name.found_existing) display_name.value_ptr.* = .{ .string = if (endonyms.bool) "endonym" else "english" };
+    return std.json.parseFromSliceLeaky(Settings, arena, json, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
 }
 
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
@@ -487,20 +438,11 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
     const partial = try parse(arena,
-        \\{"render":{"grid":0,"cursor_tilt":50,"picture_cursor":false},"gone":1,
-        \\ "names":{"max_turn_per_letter":15,"max_spacing":2,"endonyms":true},
-        \\ "filter":{"name_tag":false,"lakes":false},"cities":{"country_names":"avoid"}}
+        \\{"gone":1,"search":{"lakes":false},"cities":{"country_names":"avoid"}}
     );
-    // Settings saved under their old names and in their old groups are still read.
-    try std.testing.expect(!partial.cursor.model);
-    try std.testing.expect(!partial.cities.over_country_names);
-    try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
-    try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
-    try std.testing.expectEqual(Settings.Names.DisplayName.endonym, partial.names.display_name);
-    try std.testing.expect(!partial.tooltip.enabled);
-    try std.testing.expect(partial.tooltip.second_line);
-    try std.testing.expectEqual(@as(f64, 50), partial.cursor.slant);
-    try std.testing.expectEqual(@as(f64, 0), partial.graticule.strength);
-    try std.testing.expectEqual(Settings.Graticule.Spacing.deg_15, partial.graticule.spacing);
+    try std.testing.expect(!partial.search.lakes);
+    try std.testing.expect(partial.cities.over_country_names);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
 }
+    // A setting the file lacks takes its default, and one that is no longer
+    // a setting is passed over.

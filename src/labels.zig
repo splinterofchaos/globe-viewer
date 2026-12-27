@@ -110,8 +110,7 @@ pub const Line = struct {
     /// spaces between words.
     gaps: u16 = 0,
 
-    /// Some scripts take more glyphs than code points.
-    pub const most_glyphs = 2 * codepoints_zig.longest;
+    pub const most_glyphs = codepoints_zig.most_glyphs;
 
     pub fn slice(line: *const Line) []const SetGlyph {
         return line.glyphs[0..line.count];

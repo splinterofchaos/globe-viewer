@@ -4,13 +4,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const sg = @import("sokol").gfx;
-const highest_ground = @import("highest_ground.zig");
 const mipmap = @import("mipmap.zig");
+const stb = @import("stb.zig");
 const Allocator = std.mem.Allocator;
-
-// stb_image, compiled from src/stb.c
-extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u8;
-extern fn stbi_image_free(pixels: ?*anyopaque) void;
 
 pub const Texture = struct {
     image: sg.Image,
@@ -34,15 +30,10 @@ pub const Format = enum(u8) {
 /// larger than the GPU's limit are scaled down to fit.
 pub fn fromFileBytes(gpa: Allocator, file_bytes: []const u8, format: Format) !Texture {
     const channels = @intFromEnum(format);
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels_in_file: c_int = 0;
-    const decoded = stbi_load_from_memory(file_bytes.ptr, @intCast(file_bytes.len), &width, &height, &channels_in_file, channels) orelse
-        return error.UnsupportedImage;
-    defer stbi_image_free(decoded);
-
-    var size = [2]u32{ @intCast(width), @intCast(height) };
-    var pixels: []const u8 = decoded[0 .. @as(usize, size[0]) * size[1] * channels];
+    const decoded = try stb.decode(u8, file_bytes, channels);
+    defer decoded.deinit();
+    var size = decoded.size;
+    var pixels = decoded.pixels;
 
     const limit: u32 = @intCast(@min(sg.queryLimits().max_image_size_2d, 16384));
     var shrunk: ?[]u8 = null;
@@ -72,14 +63,9 @@ pub const Pixels = struct {
 
 /// Decodes a PNG or JPEG without uploading it.
 pub fn decode(gpa: Allocator, file_bytes: []const u8) !Pixels {
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels_in_file: c_int = 0;
-    const decoded = stbi_load_from_memory(file_bytes.ptr, @intCast(file_bytes.len), &width, &height, &channels_in_file, 4) orelse
-        return error.UnsupportedImage;
-    defer stbi_image_free(decoded);
-    const size = [2]u32{ @intCast(width), @intCast(height) };
-    return .{ .rgba = try gpa.dupe(u8, decoded[0 .. @as(usize, size[0]) * size[1] * 4]), .size = size };
+    const decoded = try stb.decode(u8, file_bytes, 4);
+    defer decoded.deinit();
+    return .{ .rgba = try gpa.dupe(u8, decoded.pixels), .size = decoded.size };
 }
 
 /// Uploads pixels with a full mipmap chain.

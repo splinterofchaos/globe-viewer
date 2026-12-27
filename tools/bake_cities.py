@@ -1,4 +1,4 @@
-"""PROTOTYPE. Turns Natural Earth's populated places into assets/cities.tsv.
+"""Turns Natural Earth's populated places into assets/cities.tsv.
 
     python tools/bake_cities.py [ne_10m_populated_places.geojson]
 

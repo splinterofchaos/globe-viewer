@@ -220,10 +220,10 @@ def equirectangular(tile_folder, zoom, whole_metres=False):
     return out.astype(np.uint16)
 
 
-def main(tile_folder, zoom, output_path):
-    stored = equirectangular(tile_folder, zoom)
-    print(f"writing {output_path}...")
-    Image.fromarray(stored).save(output_path, compress_level=6)
+def main():
+    stored = equirectangular(f"{TILE_FOLDER}/{ZOOM}", ZOOM)
+    print(f"writing {OUTPUT}...")
+    Image.fromarray(stored).save(OUTPUT, compress_level=6)
 
 
 def write_tiles(heights, output_path):
@@ -261,10 +261,7 @@ def write_tiles(heights, output_path):
 
 
 if __name__ == "__main__":
-    # With arguments: another tile folder, zoom level and output file.
     if len(sys.argv) == 2 and sys.argv[1] == "fine":
         write_tiles(equirectangular(f"{TILE_FOLDER}/{FINE_ZOOM}", FINE_ZOOM, whole_metres=True), FINE_OUTPUT)
-    elif len(sys.argv) == 4:
-        main(sys.argv[1], int(sys.argv[2]), sys.argv[3])
     else:
-        main(f"{TILE_FOLDER}/{ZOOM}", ZOOM, OUTPUT)
+        main()

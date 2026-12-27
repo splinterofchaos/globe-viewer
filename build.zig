@@ -10,7 +10,7 @@
 //! zig build satellite  fetch NASA's Blue Marble and make assets/satellite.bin and assets/satellite_tiles.bin, the satellite view's picture (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
-//! The files those last six make are not kept in version control. In a
+//! The files those steps make (all but `test`) are not kept in version control. In a
 //! fresh copy of the project the map files and the cities are baked by the
 //! first build; the height map has to be asked for, since making it
 //! downloads 210 MB.
@@ -36,70 +36,22 @@ pub fn build(b: *std.Build) !void {
 
     const bake_step = b.step("bake", "Rebuild assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne");
     const cities_step = b.step("cities", "Rebuild assets/cities.tsv from the Natural Earth populated places in data/ne (needs Python)");
-    const bake_cities = b.addSystemCommand(&.{ "python", "tools/bake_cities.py" });
-    bake_cities.setCwd(b.path("."));
-    bake_cities.has_side_effects = true;
-    cities_step.dependOn(&bake_cities.step);
+    cities_step.dependOn(&python(b, &.{"tools/bake_cities.py"}).step);
     const heights_step = b.step("heights", "Rebuild assets/heights.bin from the Terrain Tiles data set (needs Python with numpy and Pillow)");
-    const bake_heights = b.addSystemCommand(&.{ "python", "tools/bake_heights.py" });
-    bake_heights.setCwd(b.path("."));
-    bake_heights.has_side_effects = true;
     // The script writes a PNG, which is then packed as the app reads it.
-    const pack_module = b.createModule(.{
-        .root_source_file = b.path("tools/pack_heights.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseFast,
-        .link_libc = true,
-        .imports = &.{.{ .name = "heights_file", .module = b.createModule(.{ .root_source_file = b.path("src/heights_file.zig") }) }},
-    });
-    pack_module.addIncludePath(b.path("third_party"));
-    pack_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
-    const pack_exe = b.addExecutable(.{ .name = "pack_heights", .root_module = pack_module });
     const pack_step = b.step("pack-heights", "Rebuild assets/heights.bin from the PNG that `zig build heights` left in data");
-    for ([_]*std.Build.Step{ pack_step, heights_step }) |step| {
-        const pack = b.addRunArtifact(pack_exe);
-        pack.setCwd(b.path("."));
-        pack.addArgs(&.{ heights_png, "assets/heights.bin" });
-        pack.has_side_effects = true;
-        if (step == heights_step) pack.step.dependOn(&bake_heights.step);
-        step.dependOn(&pack.step);
-    }
+    addPacking(b, "heights", heights_png, pack_step, heights_step, python(b, &.{"tools/bake_heights.py"}));
     // The height map at twice the size, as tiles, is extra.
     const height_tiles_step = b.step("height-tiles", "Make assets/heights_tiles.bin, the height map at twice the size for close views, from the Terrain Tiles data set (needs Python with numpy and Pillow)");
-    const bake_height_tiles = b.addSystemCommand(&.{ "python", "tools/bake_heights.py", "fine" });
-    bake_height_tiles.setCwd(b.path("."));
-    bake_height_tiles.has_side_effects = true;
-    height_tiles_step.dependOn(&bake_height_tiles.step);
+    height_tiles_step.dependOn(&python(b, &.{ "tools/bake_heights.py", "fine" }).step);
     // The satellite picture is fetched and packed the same way. Without
     // it the app runs, with the political map only.
     const satellite_step = b.step("satellite", "Rebuild assets/satellite.bin from NASA's Blue Marble, fetched from Wikimedia Commons (needs Python with Pillow, and curl)");
-    const bake_satellite = b.addSystemCommand(&.{ "python", "tools/bake_satellite.py" });
-    bake_satellite.setCwd(b.path("."));
-    bake_satellite.has_side_effects = true;
-    const pack_satellite_module = b.createModule(.{
-        .root_source_file = b.path("tools/pack_satellite.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseFast,
-        .link_libc = true,
-        .imports = &.{.{ .name = "satellite_file", .module = b.createModule(.{ .root_source_file = b.path("src/satellite_file.zig") }) }},
-    });
-    pack_satellite_module.addIncludePath(b.path("third_party"));
-    pack_satellite_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
-    const pack_satellite_exe = b.addExecutable(.{ .name = "pack_satellite", .root_module = pack_satellite_module });
     const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in data");
-    for ([_]*std.Build.Step{ pack_satellite_step, satellite_step }) |step| {
-        const pack = b.addRunArtifact(pack_satellite_exe);
-        pack.setCwd(b.path("."));
-        pack.addArgs(&.{ "data/satellite.png", "assets/satellite.bin" });
-        pack.has_side_effects = true;
-        if (step == satellite_step) pack.step.dependOn(&bake_satellite.step);
-        step.dependOn(&pack.step);
-    }
+    addPacking(b, "satellite", "data/satellite.png", pack_satellite_step, satellite_step, python(b, &.{"tools/bake_satellite.py"}));
     // Without the flags the app runs, with the system's cursor over land.
     const flags_step = b.step("flags", "Fetch each country's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
-    const fetch_flags = b.addSystemCommand(&.{ "python", "tools/fetch_flags.py" });
-    fetch_flags.setCwd(b.path("."));
-    fetch_flags.has_side_effects = true;
+    const fetch_flags = python(b, &.{"tools/fetch_flags.py"});
     if (b.args) |args| fetch_flags.addArgs(args);
     flags_step.dependOn(&fetch_flags.step);
 
@@ -183,8 +135,7 @@ pub fn build(b: *std.Build) !void {
         .target = b.graph.host,
         .link_libc = true,
     });
-    shaping_module.addIncludePath(b.path("third_party"));
-    shaping_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    addStb(b, shaping_module);
     addHarfBuzz(b, shaping_module);
     addUtf8proc(b, shaping_module);
     const run_shaping_tests = b.addRunArtifact(b.addTest(.{ .root_module = shaping_module }));
@@ -231,13 +182,13 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize });
     const sokol_module = sokol_dep.module("sokol");
 
-    // src/shaders.glsl is cross-compiled for every graphics API sokol
-    // supports and exposed to the app as the "shaders" module.
+    // src/shaders.glsl is compiled for Direct3D 11 and exposed to the app
+    // as the "shaders" module.
     const shaders_module = try sokol.shdc.createModule(b, "shaders", sokol_module, .{
         .shdc_dep = sokol_dep.builder.dependency("shdc", .{}),
         .input = "src/shaders.glsl",
         .output = "shaders.zig",
-        .slang = .{ .hlsl5 = true, .glsl410 = true, .glsl300es = true, .metal_macos = true, .wgsl = true },
+        .slang = .{ .hlsl5 = true },
         // Direct3D gets its shaders compiled here, not each time the app starts.
         .bytecode = true,
     });
@@ -252,8 +203,7 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
             .{ .name = "shaders", .module = shaders_module },
         },
     });
-    app_module.addIncludePath(b.path("third_party"));
-    app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    addStb(b, app_module);
     if (target.result.os.tag == .windows) app_module.addCSourceFile(.{ .file = b.path("src/d3d11_texture.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
     addUtf8proc(b, app_module);
@@ -264,6 +214,47 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     // Optimised builds are plain windowed apps; debug builds keep a console for log output.
     if (optimize != .Debug) exe.subsystem = .Windows;
     return exe;
+}
+
+/// A script of tools/, run by Python from the project's folder.
+fn python(b: *std.Build, args: []const []const u8) *std.Build.Step.Run {
+    const run = b.addSystemCommand(&.{"python"});
+    run.addArgs(args);
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    return run;
+}
+
+/// Packs data/<png> into assets/<name>.bin with tools/pack_<name>.zig,
+/// which writes the file as src/<name>_file.zig lays it out. `pack_step`
+/// does only that; `whole_step` runs `bake`, which makes the PNG, first.
+fn addPacking(b: *std.Build, comptime name: []const u8, png: []const u8, pack_step: *std.Build.Step, whole_step: *std.Build.Step, bake: *std.Build.Step.Run) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("tools/pack_" ++ name ++ ".zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = name ++ "_file", .module = b.createModule(.{ .root_source_file = b.path("src/" ++ name ++ "_file.zig") }) },
+            .{ .name = "stb", .module = b.createModule(.{ .root_source_file = b.path("src/stb.zig") }) },
+        },
+    });
+    addStb(b, module);
+    const exe = b.addExecutable(.{ .name = "pack_" ++ name, .root_module = module });
+    for ([_]*std.Build.Step{ pack_step, whole_step }) |step| {
+        const pack = b.addRunArtifact(exe);
+        pack.setCwd(b.path("."));
+        pack.addArgs(&.{ png, "assets/" ++ name ++ ".bin" });
+        pack.has_side_effects = true;
+        if (step == whole_step) pack.step.dependOn(&bake.step);
+        step.dependOn(&pack.step);
+    }
+}
+
+/// Compiles stb_image and stb_truetype (src/stb.c) into a module.
+fn addStb(b: *std.Build, module: *std.Build.Module) void {
+    module.addIncludePath(b.path("third_party"));
+    module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
 }
 
 /// Whether a file of the project is there.

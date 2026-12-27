@@ -15,12 +15,9 @@
 const std = @import("std");
 const mipmap = @import("mipmap.zig");
 const bc1 = @import("bc1.zig");
+const stb = @import("stb.zig");
 const texture = @import("texture.zig");
 const Allocator = std.mem.Allocator;
-
-extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u8;
-extern fn stbi_load_16_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u16;
-extern fn stbi_image_free(pixels: ?*anyopaque) void;
 
 /// What a file of tiles holds. The height map at its full size is kept the
 /// same way as the picture (tools/bake_heights.py): its tiles are 16-bit
@@ -163,13 +160,10 @@ const Loading = struct {
 
 /// A 16-bit PNG of `size` as the levels of a tile of heights.
 fn heightLevels(gpa: Allocator, png: []const u8, size: [2]u32) ![]u8 {
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels_in_file: c_int = 0;
-    const decoded = stbi_load_16_from_memory(png.ptr, @intCast(png.len), &width, &height, &channels_in_file, 1) orelse return error.NotATilesFile;
-    defer stbi_image_free(decoded);
-    if (width != size[0] or height != size[1]) return error.NotATilesFile;
-    return heightsAsLevels(gpa, decoded[0 .. @as(usize, size[0]) * size[1]], size);
+    const decoded = stb.decode(u16, png, 1) catch return error.NotATilesFile;
+    defer decoded.deinit();
+    if (!std.meta.eql(decoded.size, size)) return error.NotATilesFile;
+    return heightsAsLevels(gpa, decoded.pixels, size);
 }
 
 /// The heights of a tile of `size`, and under them its smaller levels, as
@@ -184,13 +178,10 @@ fn heightsAsLevels(gpa: Allocator, heights: []const u16, size: [2]u32) ![]u8 {
 
 /// A JPEG of `size` as the levels of a tile in BC1.
 fn compress(gpa: Allocator, jpeg: []const u8, size: [2]u32) ![]u8 {
-    var width: c_int = 0;
-    var height: c_int = 0;
-    var channels_in_file: c_int = 0;
-    const decoded = stbi_load_from_memory(jpeg.ptr, @intCast(jpeg.len), &width, &height, &channels_in_file, 4) orelse return error.NotATilesFile;
-    defer stbi_image_free(decoded);
-    if (width != size[0] or height != size[1]) return error.NotATilesFile;
-    const chain = try mipmap.build(u8, 4, gpa, decoded[0 .. @as(usize, size[0]) * size[1] * 4], size, .average);
+    const decoded = stb.decode(u8, jpeg, 4) catch return error.NotATilesFile;
+    defer decoded.deinit();
+    if (!std.meta.eql(decoded.size, size)) return error.NotATilesFile;
+    const chain = try mipmap.build(u8, 4, gpa, decoded.pixels, size, .average);
     defer chain.deinit(gpa);
 
     const format: mipmap.Pyramid.Format = .bc1;

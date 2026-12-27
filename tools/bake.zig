@@ -901,7 +901,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4) {
-        std.debug.print("usage: bake <scale: 10m|50m|110m> <natural-earth-dir> <output.bin> [--verbose]\n       bake regions <natural-earth-dir> <output.bin> <region-endonyms.tsv>\n", .{});
+        std.debug.print("usage: bake <scale: 10m|50m> <natural-earth-dir> <output.bin> [--verbose]\n       bake regions <natural-earth-dir> <output.bin> <region-endonyms.tsv>\n", .{});
         return error.BadArguments;
     }
     const scale = args[1];

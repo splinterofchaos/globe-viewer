@@ -59,8 +59,6 @@ pub const named_circle_dash_period: f32 = 14;
 /// 84381.406 arcseconds. It is the latitude of the Tropics of Cancer and
 /// Capricorn, and the colatitude of the Arctic and Antarctic Circles.
 pub const obliquity_deg: f32 = 84381.406 / 3600.0;
-pub const tropic_latitude_deg: f32 = obliquity_deg;
-pub const polar_circle_latitude_deg: f32 = 90 - obliquity_deg;
 
 /// Raised relief: land is pushed outward by its height times the "Mountain
 /// height" setting, and the sea floor sunk by its depth times "Sea floor

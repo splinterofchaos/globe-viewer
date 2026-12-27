@@ -1,6 +1,5 @@
-//! PROTOTYPE (branch cities-test). City dots and names drawn over the globe
-//! with the menu's font, to see how they sit among the country names. Not
-//! meant to be kept in this form.
+//! City markers and names, drawn over the globe on the canvas with the
+//! menu's font.
 //!
 //! The places are Natural Earth's populated places (tools/bake_cities.py),
 //! each with the least web-map zoom level at which its cartographers show
@@ -18,6 +17,7 @@ const canvas_zig = @import("canvas.zig");
 const labels = @import("labels.zig");
 const sdf_font = @import("sdf_font.zig");
 const style = @import("style.zig");
+const wf = @import("worldfile.zig");
 const Allocator = std.mem.Allocator;
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
@@ -46,7 +46,7 @@ pub const Layer = struct {
     const State = struct {
         /// 0 to 1; a name fades in and out.
         opacity: f32 = 0,
-        /// Which of `Side` its name was on, if it had one.
+        /// Which of the four sides of its marker its name was on, if it had one.
         side: ?u2 = null,
     };
 
@@ -56,15 +56,15 @@ pub const Layer = struct {
         var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             var fields = std.mem.splitScalar(u8, line, '\t');
-            const lon = std.math.degreesToRadians(try std.fmt.parseFloat(f64, fields.next() orelse continue));
-            const lat = std.math.degreesToRadians(try std.fmt.parseFloat(f64, fields.next() orelse continue));
+            const lon = try std.fmt.parseFloat(f64, fields.next() orelse continue);
+            const lat = try std.fmt.parseFloat(f64, fields.next() orelse continue);
             const min_zoom = try std.fmt.parseFloat(f32, fields.next() orelse continue);
             const kind = try std.fmt.parseInt(u8, fields.next() orelse continue, 10);
             const country = fields.next() orelse continue;
             const population = std.fmt.parseInt(i64, fields.next() orelse continue, 10) catch 0;
             const name = fields.next() orelse continue;
             try cities.append(arena, .{
-                .position = .{ @cos(lat) * @sin(lon), @sin(lat), @cos(lat) * @cos(lon) },
+                .position = wf.lonLatToUnit(lon, lat),
                 .min_zoom = min_zoom,
                 .kind = @enumFromInt(@min(kind, 2)),
                 .population = @intCast(std.math.clamp(population, 0, std.math.maxInt(u32))),
@@ -318,14 +318,13 @@ pub fn draw(
             .{ .x = at[0] - width / 2, .y = at[1] + radius + gap * 0.5, .w = width, .h = line },
         };
 
-        // What the settings have a city's name keep clear of.
+        // Whether a city keeps clear of the others. (Country names: `ink`.)
         const crowded = !settings.over_other_cities;
-        const keep_off_names = !settings.over_country_names;
         var side: ?u2 = null;
         if (wanted) {
             // A marker on a glyph: how many cells of it, before that counts.
             const marker_ink = ink.covered(marker);
-            if (keep_off_names and city.kind != .capital and marker_ink > @as(usize, if (was_shown) 1 else 0)) wanted = false;
+            if (city.kind != .capital and marker_ink > @as(usize, if (was_shown) 1 else 0)) wanted = false;
             if (crowded and overlaps(taken[0..num_taken], marker)) wanted = false;
         }
         if (wanted) {
@@ -334,13 +333,13 @@ pub fn draw(
             if (state.side) |last| {
                 const cells = @max(sides[last].w * sides[last].h / (ink.cell * ink.cell), 1);
                 const allowed: usize = @intFromFloat(cells * 0.06);
-                if (!(crowded and overlaps(taken[0..num_taken], sides[last])) and (!keep_off_names or ink.covered(sides[last]) <= allowed)) side = last;
+                if (!(crowded and overlaps(taken[0..num_taken], sides[last])) and ink.covered(sides[last]) <= allowed) side = last;
             }
             if (side == null) {
                 var least_ink: usize = std.math.maxInt(usize);
                 for (sides, 0..) |box, i| {
                     if (crowded and overlaps(taken[0..num_taken], box)) continue;
-                    const covered = if (keep_off_names) ink.covered(box) else 0;
+                    const covered = ink.covered(box);
                     if (covered == 0) {
                         side = @intCast(i);
                         break;

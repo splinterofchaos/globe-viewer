@@ -29,7 +29,7 @@ pub const Names = struct {
     code: ?[4]u8 = null,
     /// The next feature of the file to give a name, if it is that country's.
     next: usize = 0,
-    chunks: std.ArrayList(Chunk) = .empty,
+    chunks: std.ArrayList([]const labels.Vertex) = .empty,
     /// How many of `chunks` `finished` has handed over.
     handed_over: usize = 0,
     /// The chunk being filled.
@@ -38,16 +38,6 @@ pub const Names = struct {
 
     /// A region's shape is made ready when its name is first wanted.
     const Shape = union(enum) { not_made, none, ready: labels.Country };
-
-    pub const Chunk = struct {
-        vertices: []const labels.Vertex,
-    };
-
-    /// What `step` has to say about a name it placed.
-    pub const Placed = struct {
-        /// Of the name, in radians of arc on the globe.
-        cap_height: f32,
-    };
 
     /// A chunk is closed at this many regions, so that names reach the
     /// screen without waiting for the rest.
@@ -70,7 +60,7 @@ pub const Names = struct {
     /// country `code` (null for none) the ones to lay out: when another
     /// country is entered, or a setting that the names depend on changes.
     pub fn startAgain(names: *Names, code: ?[4]u8) void {
-        for (names.chunks.items) |chunk| names.gpa.free(chunk.vertices);
+        for (names.chunks.items) |chunk| names.gpa.free(chunk);
         names.chunks.clearRetainingCapacity();
         names.pending.clearRetainingCapacity();
         names.handed_over = 0;
@@ -96,7 +86,7 @@ pub const Names = struct {
 
     /// Lays out the next region's name. Null if that region got none: it
     /// has no name, or the name fits nowhere in it.
-    pub fn step(names: *Names, font: labels.Font, settings: Settings.Names, colors: labels.Colors) !?Placed {
+    pub fn step(names: *Names, font: labels.Font, settings: Settings.Names, colors: labels.Colors) !?f32 {
         if (names.done()) return null;
         const index = names.next;
         const feature = names.world.features[index];
@@ -124,12 +114,12 @@ pub const Names = struct {
         const first = names.pending.items.len;
         try labels.add(names.gpa, &names.pending, &.{shape}, font, wanted, colors);
         if (names.pending.items.len == first) return null;
-        return .{ .cap_height = names.pending.items[first].size };
+        return names.pending.items[first].size;
     }
 
     /// The chunks completed since this was last called. They stay valid
     /// until `startAgain`.
-    pub fn finished(names: *Names) []const Chunk {
+    pub fn finished(names: *Names) []const []const labels.Vertex {
         defer names.handed_over = names.chunks.items.len;
         return names.chunks.items[names.handed_over..];
     }
@@ -140,6 +130,6 @@ pub const Names = struct {
         defer names.pending_regions = 0;
         if (names.pending.items.len == 0) return;
         try names.chunks.ensureUnusedCapacity(names.gpa, 1);
-        names.chunks.appendAssumeCapacity(.{ .vertices = try names.gpa.dupe(labels.Vertex, names.pending.items) });
+        names.chunks.appendAssumeCapacity(try names.gpa.dupe(labels.Vertex, names.pending.items));
     }
 };

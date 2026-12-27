@@ -4,7 +4,6 @@
 //! The list is of the keys that main.zig's onEvent answers to while the
 //! globe has the keyboard: with the caret in the search box they are text.
 
-const std = @import("std");
 const canvas_zig = @import("canvas.zig");
 const menu = @import("menu.zig");
 const style = @import("style.zig");

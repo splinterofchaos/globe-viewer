@@ -71,9 +71,7 @@ fn narrow(rgb: [3]f64) style.Color {
 }
 
 test "the named circles' latitudes come from the obliquity" {
-    try std.testing.expectApproxEqAbs(@as(f32, 23.4393), style.tropic_latitude_deg, 1e-4);
-    try std.testing.expectApproxEqAbs(@as(f32, 66.5607), style.polar_circle_latitude_deg, 1e-4);
-    try std.testing.expectApproxEqAbs(@as(f32, 90), style.tropic_latitude_deg + style.polar_circle_latitude_deg, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 23.4393), style.obliquity_deg, 1e-4);
     try std.testing.expectEqual(style.obliquity_deg, parameters(.{}, 0.1, 1).grid[2]);
 }
 

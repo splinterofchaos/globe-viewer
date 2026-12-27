@@ -12,12 +12,13 @@ from a height map.
 - **Scroll** to zoom toward the cursor.
 - Countries have their names written on them, curved along the country
   where that suits its shape.
-- Whatever is under the cursor is named: a country, sea, gulf or lake.
+- With the tooltip switched on (the menu's Tooltip section; it starts off),
+  whatever is under the cursor is named: a country, sea, gulf or lake.
 - **Click** a country to enter it: its states or provinces are each painted
   in a colour of their own, with their borders and names, and the land of
   every other country is dimmed and greyed. Only that country's cities are shown, and
-  the name tag at the cursor names the region too. A click anywhere else,
-  or `Esc`, leaves it; a click on another country only leaves, and a second
+  the tooltip names the region too. A click anywhere else, a right click
+  or `Esc` leaves it; a click on another country only leaves, and a second
   click enters that one.
 - Over the globe the cursor is a model standing on the map: the flag of the
   country it points at, flying from a pole; a paper boat on water, its bow
@@ -72,7 +73,7 @@ as utf8proc finds it.
 
 The gear drops down five sections; click one to open it.
 
-- **Display**: how the globe is drawn, in eight subsections that open and
+- **Display**: how the globe is drawn, in seven subsections that open and
   shut on their own.
   - **Map**: a slider from the satellite map (NASA's Blue Marble, with the
     borders and names over it) to the political one, which between the two
@@ -82,14 +83,20 @@ The gear drops down five sections; click one to open it.
     (each country's name in its own language, and each region's in its
     country's); and, for the political map, the map picture if one was
     dropped on the window.
+  - **Regions**: for a country that has been entered, how bright and how
+    coloured the unselected countries stay beside it; whether its regions
+    have names; how much of its opacity the country's own name keeps behind
+    theirs; and whether the tooltip names the region.
+  - **Cities**: one switch for markers and names; the capital's marker (a
+    square, a star or a ring, picked from the three drawn in a row);
+    whether cities wait until a country is entered; how many zoom levels
+    sooner than Natural Earth's cartographers they appear; the minimum
+    population; whether a city is included even where it overlaps a
+    country's name, or another city; the markers' size, how much of it
+    goes by population, and the names' halo.
   - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
-    names, how each is fitted to its country (see "Country names" below),
-    and their font.
-  - **Regions**: how bright and how
-    coloured the other countries stay beside it; whether its regions have names; how much of its opacity the country's
-    own name keeps behind theirs.
-  - **Cities**: markers and names, how names share the map with country
-    names, and whether cities wait until a country is entered.
+    names, whether they are draped over the terrain, how each is fitted to
+    its country (see "Country names" below), and their font.
   - **Terrain**: how far mountains stand up, and whether the sea shows its
     floor (and how far that sinks) or is plain water.
   - **Graticule**: one switch for the meridians and parallels, drawn every
@@ -119,8 +126,8 @@ The gear drops down five sections; click one to open it.
   and which kinds of place are found (see "Searching for a place" below).
 - **Config**: zoom speed, hiding the gear and the search button until the
   cursor nears their corner ("Hide UI"), spinning and its half-life,
-  starting where you left off, the opening flight's length, a
-  frames-per-second readout, capping the
+  starting where you left off, the opening flight's length, the closest
+  altitude, a frames-per-second readout, capping the
   frame rate at the display's refresh rate, reset, and the "Sources and
   licences" dialogue (credits, provenance and licence texts; see "Credits"
   below).
@@ -170,8 +177,8 @@ Needs [Zig](https://ziglang.org) 0.16.
 zig build run
 ```
 
-The first build downloads the one dependency (sokol) and takes a minute or
-so. The finished program is `zig-out/bin/globe.exe`, with its `assets` folder
+The first build downloads the two dependencies (sokol and utf8proc) and
+takes a minute or so. The finished program is `zig-out/bin/globe.exe`, with its `assets` folder
 beside it; those two together are the whole app and can be copied anywhere.
 
 Assets that are made from other data are not kept in version control, only
@@ -189,6 +196,7 @@ what makes them. In a fresh copy of the project:
   from (about 210 MB, into `data/terrain-tiles`), stitches them into
   `data/heights.png` and packs that for the app; it needs Python with numpy
   and Pillow. Until it is there, the build stops and says so.
+  `zig build pack-heights` packs the PNG again without the download.
 - The height map at twice that size (`assets/heights_tiles.bin`, about
   430 MB) is extra, and asked for with `zig build height-tiles`. It
   downloads the next zoom level of the Terrain Tiles (about 700 MB, also
@@ -207,7 +215,7 @@ what makes them. In a fresh copy of the project:
   magnified. It needs Python with Pillow (and 3 GB of memory), and curl.
   Without the first file the app has the political map only; without the
   second the satellite map is less sharp close up.
-  `zig build pack-heights` packs the PNG again without the download.
+  `zig build pack-satellite` packs the PNG again without the download.
 
 Other steps: `zig build test` runs the unit tests.
 
@@ -256,7 +264,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/frame_pacing.zig` | one frame a refresh of the display, where the swap chain's vertical sync lets more through |
 | `src/graticule.zig` | the graticule's settings as the parameters of the shaders that draw it |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
-| `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
+| `src/cities.zig` | city markers and names: which are drawn in a view, and where each name goes |
 | `src/regions.zig` | the names of the entered country's states and provinces, laid out a few in each frame |
 | `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
 | `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
@@ -265,6 +273,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/cursor_model.zig` | the cursors the app draws itself, as triangle meshes: a flag on a pole, a paper boat, a crab; how they turn to the pointer's course |
 | `src/cloth.zig` | the flag's cloth: a mass-spring grid stepped by Verlet integration |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
+| `src/stb.zig`, `src/stb.c` | PNG and JPEG decoding by stb_image; the C file compiles it and stb_truetype |
 | `src/heights_file.zig` | the height map's file: its mipmap chains ready for the GPU, coarse levels first |
 | `src/satellite_file.zig`, `src/bc1.zig` | the satellite picture's file, laid out the same way, and the BC1 texture compression it is stored in |
 | `src/satellite_tiles.zig` | the satellite picture, and the height map, at their full size: which tiles a view wants, and a cache of them on the GPU that a thread fills, one tile at a time |
@@ -280,10 +289,13 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/canvas.zig`, `src/text.zig` | text and flat shapes drawn over the globe, and their font |
 | `src/faces.zig` | font files read with stb_truetype: a font and the fallbacks that lend it glyphs, for both of the above |
 | `src/style.zig` | every colour and line width, in one place |
+| `src/hsv.zig` | the colour picker's hue, saturation and value |
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
-| `tools/bake.zig`, `tools/endonyms.zig`, `tools/region_endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of the countries' endonyms; the join of the regions' endonyms |
+| `tools/bake.zig`, `tools/triangulate.cpp`, `tools/endonyms.zig`, `tools/region_endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; its C entry point to CDT's constrained triangulation; the table of the countries' endonyms; the join of the regions' endonyms |
 | `tools/fetch_region_endonyms.py` | fetches the regions' endonyms from Wikidata into `data/wikidata/region_endonyms.tsv` |
+| `tools/check_endonyms.py` | compares the table of the countries' endonyms with Wikidata's labels |
+| `tools/fetch_fonts.py` | fetches the app's fonts into `assets/fonts`, checked against recorded SHA-256 sums |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
 | `tools/bake_heights.py`, `tools/pack_heights.zig` | turns elevation tiles into `data/heights.png`, or into the tiles of `assets/heights_tiles.bin`; packs the first into `assets/heights.bin` |
 | `tools/bake_satellite.py`, `tools/pack_satellite.zig` | fetches the Blue Marble, cuts it into `assets/satellite_tiles.bin` and scales it into `data/satellite.png`; packs that into `assets/satellite.bin` |
@@ -450,8 +462,7 @@ file each country's Wikidata item names as its flag image, as Wikimedia
 Commons renders it 250 pixels wide, and a `CREDITS.md` with each file's
 author and licence, which the "Sources and licences" dialogue shows as a
 page of its own. The map files name each country's flag by its Natural
-Earth code (`ADM0_A3`), so `zig build bake` has to have been run since
-this was added.
+Earth code (`ADM0_A3`).
 
 In the menu the lamp is placed with a ball: the ball is the globe as the
 camera sees it, with the lamp standing on it, lit as the globe will be.
@@ -459,9 +470,6 @@ Drag to roll the ball and the lamp with it, round to the far side if you
 like. The upright line beside it is the lamp's height: a lamp far away
 lights nearly half the globe evenly, like the sun, and a lamp close by
 lights a small cap of it.
-
-(For the second or two that the height map takes to load, and if its file
-is missing, the globe is smooth and in flat colours.)
 
 ### Country names
 
@@ -539,7 +547,7 @@ sharp from a few pixels tall to hundreds. Any `.ttf` or `.otf` put in
 `assets/fonts` appears in the menu's font list, after which come the common
 Windows fonts found on the computer.
 
-**Endonyms.** With "Endonyms" switched on, a country is labelled with its
+**Endonyms.** With the display name set to "Endonyms", a country is labelled with its
 name in its own language: 日本, Türkiye, Deutschland, Россия, مصر, भारत. The names are
 a table in `tools/endonyms.zig` (the everyday short form, in the language
 most of the country speaks), baked into the map files beside the English
@@ -590,13 +598,14 @@ Chinese, Japanese and Korean names
 follow the baseline like any other, as a row of characters, or as a column
 read from the top where the baseline is steeper than 45 degrees, so that
 no character lies on its side. What stands for their cap height is the height of the
-glyphs themselves, since they have no capitals. The name tag at the cursor stays in English, so
+glyphs themselves, since they have no capitals. The tooltip stays in English, so
 pointing at a country or a region translates its label.
 
 ### Searching for a place
 
 What can be found is every country, sea and lake in the detailed map file,
-and its continents and oceans (`places.zig`).
+its continents and oceans, the states and provinces, and the cities
+(`places.zig`).
 
 1. **Matching.** Names are compared folded: in lowercase with
    diacritics removed and punctuation dropped, so `cote divoire`
@@ -636,8 +645,9 @@ The Search section of the menu sets:
 - **Minimum** and **maximum altitude on arrival**: the limits on fitting.
   Luxembourg would otherwise bring the camera down to 200 km, and the
   Pacific send it as far off as it goes.
-- What is found: countries, continents, seas, oceans, lakes, and countries
-  and regions by their endonyms; and how many matches are listed.
+- What is found: countries, continents, seas, oceans, lakes, states and
+  provinces, cities, and countries and regions by their endonyms; and how
+  many matches are listed.
 
 The box takes any script. The menu's font has Latin, Greek and Cyrillic;
 the glyphs of any other code points are rasterised the first time they are
@@ -662,8 +672,7 @@ To add a setting: a field with its default in `settings.zig`, one line for
 its control in `menu.zig`, and a use of the value where it applies.
 
 Windowing and graphics go through [sokol](https://github.com/floooh/sokol-zig),
-which uses Direct3D 11 on Windows and can also target WebGL/WebGPU; a browser
-build has not been set up yet.
+which uses Direct3D 11 on Windows.
 
 ### Changing the map data
 

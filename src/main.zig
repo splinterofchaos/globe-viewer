@@ -60,10 +60,9 @@ const lamp_zig = @import("lamp.zig");
 const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
-const cities_zig = @import("cities.zig"); // PROTOTYPE
+const cities_zig = @import("cities.zig");
 const regions_zig = @import("regions.zig");
 const fonts_zig = @import("fonts.zig");
-const codepoints_zig = @import("codepoints.zig");
 const SdfFont = @import("sdf_font.zig").SdfFont;
 const menu_zig = @import("menu.zig");
 const Menu = menu_zig.Menu;
@@ -112,6 +111,9 @@ const App = struct {
     options: Options,
     /// The folder the program is in, where its assets and settings are.
     exe_dir: []const u8 = "",
+    /// The assets folder: the one next to the executable, or failing that
+    /// the one in the current directory.
+    assets_dir: []const u8 = "",
 
     settings: Settings = .{},
     settings_path: []const u8 = "",
@@ -164,7 +166,7 @@ const App = struct {
     /// Where the left button went down on the globe, in pixels: a release
     /// at the same place is a click.
     pressed_at: ?[2]f64 = null,
-    /// PROTOTYPE: see cities.zig.
+    /// The cities; cities.zig.
     cities: cities_zig.Layer = .{},
     /// The camera's move to a place that was found, while it lasts.
     flight: ?flight_zig.Flight = null,
@@ -344,28 +346,21 @@ fn start() !void {
     inline for (.{ "world_50m.bin", "world_10m.bin" }, &app.meshes) |file_name, *mesh| {
         const bytes = try readAsset(file_name);
         mesh.* = try MapMesh.init(app.gpa, try wf.World.parse(bytes));
+    app.assets_dir = try findAssets();
     }
     app.regions = try wf.World.parse(try readAsset("regions.bin"));
     app.region_mesh = try .init(app.gpa, app.regions);
 
-    const fonts_folder = try std.fs.path.join(app.arena, &.{ app.exe_dir, "assets", "fonts" });
+    const fonts_folder = try std.fs.path.join(app.arena, &.{ app.assets_dir, "fonts" });
     app.fonts = fonts_zig.find(app.io, app.arena, fonts_folder) catch &.{};
     app.fallback_fonts = fonts_zig.findFallbacks(app.io, app.arena, fonts_folder) catch &.{};
 
-    // The menu's font, like the rest of the assets, is looked for next to
-    // the executable first and in the current directory second.
-    const menu_font = fonts_zig.default_name ++ ".ttf";
-    const font_height = @round(style.font_size * sapp.dpiScale());
-    const beside_exe = try std.fs.path.join(app.arena, &.{ fonts_folder, menu_font });
-    app.font = text.Font.init(app.gpa, app.io, beside_exe, app.fallback_fonts, font_height) catch |err| switch (err) {
-        error.FileNotFound => try text.Font.init(app.gpa, app.io, "assets/fonts/" ++ menu_font, app.fallback_fonts, font_height),
-        else => return err,
-    };
+    const menu_font = try std.fs.path.join(app.arena, &.{ fonts_folder, fonts_zig.default_name ++ ".ttf" });
+    app.font = try text.Font.init(app.gpa, app.io, menu_font, app.fallback_fonts, @round(style.font_size * sapp.dpiScale()));
     app.canvas = .{ .gpa = app.gpa, .font = &app.font };
     app.sources = try .init(app.gpa, app.arena, flagCredits());
 
-    // Small countries and lakes are only in the detailed map.
-    // PROTOTYPE: the cities, if their file has been made (tools/bake_cities.py).
+    // The cities, if their file has been made (tools/bake_cities.py).
     if (readAsset("cities.tsv")) |bytes| {
         app.cities = cities_zig.Layer.load(app.arena, bytes) catch .{};
     } else |_| {}
@@ -420,36 +415,26 @@ fn flagCredits() ?[]const u8 {
     return app.arena.dupe(u8, bytes) catch null;
 }
 
-/// Reads a file from the assets folder, which is looked for next to the
-/// executable first and in the current directory second.
-fn readAsset(name: []const u8) ![]align(4) u8 {
-    const cwd = std.Io.Dir.cwd();
-    const beside_exe = try std.fs.path.join(app.gpa, &.{ app.exe_dir, "assets", name });
-    defer app.gpa.free(beside_exe);
-    const in_cwd = try std.fs.path.join(app.gpa, &.{ "assets", name });
-    defer app.gpa.free(in_cwd);
-
-    for ([_][]const u8{ beside_exe, in_cwd }) |path| {
-        return cwd.readFileAllocOptions(app.io, path, app.gpa, .unlimited, .of(u32), null) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return err,
-        };
-    }
-    return error.FileNotFound;
+/// The assets folder: the one next to the executable, or failing that the
+/// one in the current directory.
+fn findAssets() ![]const u8 {
+    const beside_exe = try std.fs.path.join(app.arena, &.{ app.exe_dir, "assets" });
+    if (std.Io.Dir.accessAbsolute(app.io, beside_exe, .{})) |_| return beside_exe else |_| {}
+    return std.fs.path.join(app.arena, &.{ try std.process.currentPathAlloc(app.io, app.arena), "assets" });
 }
 
-/// Opens an asset, which is looked for next to the executable first and in
-/// the current directory second.
+/// Reads a file of the assets folder.
+fn readAsset(name: []const u8) ![]align(4) u8 {
+    const path = try std.fs.path.join(app.gpa, &.{ app.assets_dir, name });
+    defer app.gpa.free(path);
+    return std.Io.Dir.cwd().readFileAllocOptions(app.io, path, app.gpa, .unlimited, .of(u32), null);
+}
+
+/// Opens a file of the assets folder.
 fn openAsset(name: []const u8) !std.Io.File {
-    const cwd = std.Io.Dir.cwd();
-    const beside_exe = try std.fs.path.join(app.gpa, &.{ app.exe_dir, "assets", name });
-    defer app.gpa.free(beside_exe);
-    const in_cwd = try std.fs.path.join(app.gpa, &.{ "assets", name });
-    defer app.gpa.free(in_cwd);
-    return cwd.openFile(app.io, beside_exe, .{}) catch |err| switch (err) {
-        error.FileNotFound => cwd.openFile(app.io, in_cwd, .{}),
-        else => err,
-    };
+    const path = try std.fs.path.join(app.gpa, &.{ app.assets_dir, name });
+    defer app.gpa.free(path);
+    return std.Io.Dir.cwd().openFile(app.io, path, .{});
 }
 
 /// Gives the renderer the terrain at the detail of the height map's coarse
@@ -696,15 +681,15 @@ fn layOutRegionNames() void {
 
     const began = stm.now();
     while (!names.done() and stm.ms(stm.since(began)) < region_names_budget_ms) {
-        const placed = (names.step(font.forLabels(), app.settings.names, name_colors) catch break) orelse continue;
+        const cap_height = (names.step(font.forLabels(), app.settings.names, name_colors) catch break) orelse continue;
         // The country's own name gives way to the largest of its regions' names.
-        app.largest_region_name = @max(app.largest_region_name, placed.cap_height);
+        app.largest_region_name = @max(app.largest_region_name, cap_height);
         if (font.full) {
             std.log.warn("the font atlas is too small for all the regions' names; some are left out", .{});
             break;
         }
     }
-    for (names.finished()) |chunk| app.renderer.addRegionLabels(app.gpa, chunk.vertices) catch {};
+    for (names.finished()) |chunk| app.renderer.addRegionLabels(app.gpa, chunk) catch {};
     font.upload();
 }
 
@@ -922,10 +907,6 @@ fn pasteIntoSearch() void {
     app.search.paste(sapp.getClipboardString());
 }
 
-fn copyFromSearch() void {
-    copy(app.search.selected());
-}
-
 /// Puts a field's selected text on the clipboard.
 fn copy(selected: []const u8) void {
     if (selected.len == 0) return;
@@ -935,14 +916,32 @@ fn copy(selected: []const u8) void {
     sapp.setClipboardString(buffer[0..selected.len :0]);
 }
 
-fn cutFromSearch() void {
-    copyFromSearch();
-    app.search.cut();
+const ClipboardKey = enum { copy, cut, paste };
+
+/// The clipboard command that a key press is, if it is one: Ctrl+C or
+/// Ctrl+Insert, Ctrl+X or Shift+Delete, Shift+Insert. A key held down does
+/// not repeat them. Ctrl+V arrives as sokol's CLIPBOARD_PASTED.
+fn clipboardKey(event: sapp.Event) ?ClipboardKey {
+    const shift = event.modifiers & sapp.modifier_shift != 0;
+    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
+    if (event.key_repeat) return null;
+    return switch (event.key_code) {
+        .C => if (ctrl) .copy else null,
+        .X => if (ctrl) .cut else null,
+        .DELETE => if (shift) .cut else null,
+        .INSERT => if (shift) .paste else if (ctrl) .copy else null,
+        else => null,
+    };
 }
 
-fn cutFromNumber() void {
-    copy(app.menu.number_entry.selected());
-    app.menu.number_entry.cut();
+/// Carries out a clipboard command on the search box or a number field.
+fn clipboard(field: anytype, key: ClipboardKey) void {
+    if (key != .paste) copy(field.selected());
+    switch (key) {
+        .copy => {},
+        .cut => field.cut(),
+        .paste => field.paste(sapp.getClipboardString()),
+    }
 }
 
 /// Whether the key pressed types "+" on this keyboard layout (Shift+= on
@@ -976,13 +975,10 @@ fn editModifiers(event: sapp.Event) text_field.Modifiers {
 
 /// A key pressed while the search box has the keyboard: the keys of a
 /// single-line edit control, with Up, Down and Enter for the list of
-/// matches. Ctrl+V arrives as sokol's CLIPBOARD_PASTED.
+/// matches.
 fn searchKey(event: sapp.Event) void {
     const box = &app.search;
     if (editKey(event)) |key| return box.press(.{ .edit = key }, editModifiers(event));
-    const shift = event.modifiers & sapp.modifier_shift != 0;
-    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
-    const repeated = event.key_repeat;
     switch (event.key_code) {
         .ESCAPE => box.focused = false,
         .ENTER, .KP_ENTER => box.press(.enter, .{}),
@@ -1005,18 +1001,9 @@ fn searchKey(event: sapp.Event) void {
 fn numberKey(event: sapp.Event) void {
     const entry = &app.menu.number_entry;
     if (editKey(event)) |key| return entry.press(key, editModifiers(event));
-    const shift = event.modifiers & sapp.modifier_shift != 0;
-    const ctrl = event.modifiers & sapp.modifier_ctrl != 0;
-    const repeated = event.key_repeat;
     switch (event.key_code) {
         .ESCAPE => entry.cancel(),
         .ENTER, .KP_ENTER, .TAB => entry.commit(),
-        .DELETE => if (!repeated) cutFromNumber(),
-        .X => if (ctrl and !repeated) cutFromNumber(),
-        .INSERT => if (!repeated) {
-            if (shift) entry.paste(sapp.getClipboardString()) else if (ctrl) copy(entry.selected());
-        },
-        .C => if (ctrl and !repeated) copy(entry.selected()),
         .F11 => sapp.toggleFullscreen(),
         else => {},
     }
@@ -1033,6 +1020,7 @@ fn aspect() f64 {
 }
 
 /// The cursor in framebuffer pixels from the top-left corner, or null when
+    if (clipboardKey(event)) |key| return clipboard(box, key);
 /// it is outside the window.
 fn mousePixels() ?[2]f32 {
     if (app.options.fixed_cursor) |fixed| {
@@ -1066,6 +1054,7 @@ fn overMenu() bool {
 }
 
 // ---------------------------------------------------------------------------
+    if (clipboardKey(event)) |key| return clipboard(entry, key);
 // Each frame
 
 fn onFrame() callconv(.c) void {
@@ -1321,7 +1310,6 @@ fn currentMesh() *const MapMesh {
     return &app.meshes[if (app.camera.altitude() < detail_altitude) 1 else 0];
 }
 
-/// Sets the camera off toward a place that was searched for.
 /// How far the mouse may move between press and release, in logical
 /// pixels, for the two to be a click.
 const click_slack = 4;
@@ -1445,6 +1433,7 @@ fn update(dt: f64) void {
         if (flight.isOver()) app.flight = null;
     }
 
+/// Sets the camera off toward a place that was searched for.
     // Ease the altitude toward its target. Working with the logarithm makes
     // every scroll notch feel the same size at any zoom level.
     const log_now = @log(camera.altitude());
@@ -1535,8 +1524,7 @@ fn drawFrameRate(dt: f64) void {
     canvas.text(box.x + padding, box.y + padding * 0.5, line, style.label_text);
 }
 
-/// Puts the name of what the cursor is on next to the cursor.
-/// PROTOTYPE.
+/// Draws the cities' markers and names (cities.zig).
 fn drawCities(dt: f32) void {
     if (app.flight == null) app.arriving = false;
     if (app.arriving) return;
@@ -1546,14 +1534,10 @@ fn drawCities(dt: f32) void {
     var names: cities_zig.CountryNames = .{};
     if (app.settings.names.show and app.names_thread == null) {
         if (app.name_font) |font| {
-            // The regions' names that the renderer draws.
-            var region_names: std.ArrayList([]const labels.Vertex) = .empty;
-            if (shown != null) for (app.region_names.chunks.items) |chunk| {
-                region_names.append(arena.allocator(), chunk.vertices) catch break;
-            };
             names = .{
                 .vertices = app.name_vertices.items,
-                .regions = region_names.items,
+                // The regions' names that the renderer draws.
+                .regions = if (shown != null) app.region_names.chunks.items else &.{},
                 .entered_owner = if (shown) |e| e.name_owner else -1,
                 .largest_region_name = app.largest_region_name,
                 .faded_opacity = if (app.region_names_shown) @floatCast(app.settings.regions.country_name_opacity) else 1,
@@ -1647,6 +1631,7 @@ fn openInBrowser(address: []const u8) void {
     const length = std.unicode.utf8ToUtf16Le(buffer[0 .. buffer.len - 1], address) catch return;
     buffer[length] = 0;
     const sw_shownormal = 1;
+/// Puts the name of what the cursor is on next to the cursor.
     _ = ShellExecuteW(null, std.unicode.utf8ToUtf16LeStringLiteral("open"), buffer[0..length :0], null, null, sw_shownormal);
 }
 

@@ -49,9 +49,7 @@ pub const Shaper = opaque {
     }
 };
 
-/// The most glyphs a name may have. Some scripts take more glyphs than
-/// code points, so this is more than `codepoints.longest`.
-pub const most_glyphs = 2 * codepoints_zig.longest;
+pub const most_glyphs = codepoints_zig.most_glyphs;
 
 /// One glyph of a shaped name. Lengths are in units of the cap height
 /// (the height of a capital H) of the font the name is set in.

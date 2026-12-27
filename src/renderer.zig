@@ -46,6 +46,27 @@ const LineInstance = extern struct { start: [3]f32, end: [3]f32, style: f32 };
 const LineStyle = enum(u8) { coast = 0, border = 1, lake_shore = 2, region_border = 3 };
 
 /// One level of detail of the map, uploaded to the GPU.
+/// Appends a line for each edge of a feature's rings: in the style
+/// `alone` (none, if null) where the edge is the feature's only, and in
+/// the style `shared` where a neighbour has it too. A shared edge is in
+/// both features' rings; only the primary copy is taken.
+fn appendEdges(gpa: Allocator, lines: *std.ArrayList(LineInstance), world: wf.World, feature: wf.Feature, alone: ?LineStyle, shared: LineStyle) !void {
+    for (world.rings[feature.first_ring..][0..feature.num_rings]) |ring| {
+        const points = world.points[ring.first_point..][0..ring.num_points];
+        const flags = world.edge_flags[ring.first_point..][0..ring.num_points];
+        for (points, flags, 0..) |point, edge, i| {
+            if (!edge.real or (edge.shared and !edge.primary)) continue;
+            const line_style = if (edge.shared) shared else alone orelse continue;
+            const next = points[(i + 1) % points.len];
+            try lines.append(gpa, .{
+                .start = math.toFloat3(wf.lonLatToUnit(point.lon, point.lat)),
+                .end = math.toFloat3(wf.lonLatToUnit(next.lon, next.lat)),
+                .style = @floatFromInt(@intFromEnum(line_style)),
+            });
+        }
+    }
+}
+
 pub const MapMesh = struct {
     world: wf.World,
     vertices: sg.Buffer,
@@ -88,22 +109,8 @@ pub const MapMesh = struct {
         defer lines.deinit(gpa);
         for (world.features) |feature| {
             if (feature.kind == .sea) continue;
-            for (world.rings[feature.first_ring..][0..feature.num_rings]) |ring| {
-                const points = world.points[ring.first_point..][0..ring.num_points];
-                const flags = world.edge_flags[ring.first_point..][0..ring.num_points];
-                for (points, flags, 0..) |point, edge, i| {
-                    if (!edge.real) continue;
-                    // A border is in both its countries' rings; one copy is enough.
-                    if (edge.shared and !edge.primary) continue;
-                    const next = points[(i + 1) % points.len];
-                    const line_style: LineStyle = if (feature.kind == .lake) .lake_shore else if (edge.shared) .border else .coast;
-                    try lines.append(gpa, .{
-                        .start = math.toFloat3(wf.lonLatToUnit(point.lon, point.lat)),
-                        .end = math.toFloat3(wf.lonLatToUnit(next.lon, next.lat)),
-                        .style = @floatFromInt(@intFromEnum(line_style)),
-                    });
-                }
-            }
+            const lake = feature.kind == .lake;
+            try appendEdges(gpa, &lines, world, feature, if (lake) .lake_shore else .coast, if (lake) .lake_shore else .border);
         }
 
         return .{
@@ -131,7 +138,6 @@ pub const RegionMesh = struct {
     /// there is nothing: the file has no regions for a country that has
     /// only one.
     const OfCountry = struct {
-        code: [4]u8,
         indices: ?sg.Buffer = null,
         num_indices: u32 = 0,
         /// The borders between the regions. The country's own border and
@@ -175,24 +181,10 @@ pub const RegionMesh = struct {
         var lines: std.ArrayList(LineInstance) = .empty;
         defer lines.deinit(gpa);
         for (world.features) |feature| {
-            if (!std.mem.eql(u8, &feature.code, &wanted)) continue;
-            for (world.rings[feature.first_ring..][0..feature.num_rings]) |ring| {
-                const points = world.points[ring.first_point..][0..ring.num_points];
-                const flags = world.edge_flags[ring.first_point..][0..ring.num_points];
-                for (points, flags, 0..) |point, edge, i| {
-                    // The border between two regions is in both; one copy is enough.
-                    if (!edge.real or !edge.shared or !edge.primary) continue;
-                    const next = points[(i + 1) % points.len];
-                    try lines.append(gpa, .{
-                        .start = math.toFloat3(wf.lonLatToUnit(point.lon, point.lat)),
-                        .end = math.toFloat3(wf.lonLatToUnit(next.lon, next.lat)),
-                        .style = @floatFromInt(@intFromEnum(LineStyle.region_border)),
-                    });
-                }
-            }
+            if (std.mem.eql(u8, &feature.code, &wanted)) try appendEdges(gpa, &lines, world, feature, null, .region_border);
         }
 
-        var entered: OfCountry = .{ .code = wanted, .num_indices = @intCast(indices.items.len), .num_lines = @intCast(lines.items.len) };
+        var entered: OfCountry = .{ .num_indices = @intCast(indices.items.len), .num_lines = @intCast(lines.items.len) };
         if (indices.items.len > 0) entered.indices = sg.makeBuffer(.{ .usage = .{ .index_buffer = true }, .data = sg.asRange(indices.items) });
         if (lines.items.len > 0) entered.lines = sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(lines.items) });
         mesh.entered = entered;
@@ -409,14 +401,13 @@ pub const Renderer = struct {
     cursor_sampler: sg.Sampler,
     /// The cursor as the lamp sees it; see cursor_light() in shaders.glsl.
     shadow_map: struct {
-        image: sg.Image,
         /// For drawing into it, and for reading it.
         target: sg.View,
         view: sg.View,
     },
     shadow_sampler: sg.Sampler,
 
-    // PROTOTYPE: was 60_000; city names with their halos need more.
+    // Enough for the city names with their halos.
     const max_canvas_vertices = 400_000;
 
     pub fn init(gpa: Allocator) !Renderer {
@@ -558,7 +549,6 @@ pub const Renderer = struct {
                 .size = cursor_model.Mesh.most_vertices * @sizeOf(Vertex),
             }),
             .shadow_map = .{
-                .image = shadow_image,
                 .target = sg.makeView(.{ .color_attachment = .{ .image = shadow_image } }),
                 .view = sg.makeView(.{ .texture = .{ .image = shadow_image } }),
             },
@@ -699,7 +689,6 @@ pub const Renderer = struct {
         r.base_map = new_map;
     }
 
-    /// Replaces the country names with new triangles (from labels.zig).
     /// Some names of the entered country's regions. They come a few at a
     /// time (regions.zig).
     const RegionLabels = struct { vertices: sg.Buffer, count: u32 };
@@ -718,6 +707,7 @@ pub const Renderer = struct {
         r.region_labels.clearRetainingCapacity();
     }
 
+    /// Replaces the country names with new triangles (from labels.zig).
     pub fn setLabels(r: *Renderer, vertices: []const labels.Vertex) void {
         if (r.label_vertices) |old| sg.destroyBuffer(old);
         r.label_vertices = if (vertices.len > 0) sg.makeBuffer(.{ .usage = .{ .vertex_buffer = true }, .data = sg.asRange(vertices) }) else null;
@@ -733,9 +723,10 @@ pub const Renderer = struct {
         const satellite = render.political < 1 and r.satellite != null;
         const picture = if (satellite) r.satellite else r.base_map;
         // A map picture of the user's takes the countries' colours' place.
-        const country_colors = r.base_map == null and !satellite;
-        // Over the satellite picture the countries' colours are a wash,
-        // and the land is still theirs to dim and to divide into regions.
+        // Whether the countries' polygons are drawn. Over the satellite
+        // picture their colours are a wash, and the land is still theirs to
+        // dim and to divide into regions; a map picture has its own.
+        const land_painted = r.base_map == null or satellite;
         const tiles = if (satellite) r.satellite_tiles else null;
         // See picture_color() in shaders.glsl.
         const tile_grid: [3]f32 = if (tiles) |t| .{
@@ -832,11 +823,10 @@ pub const Renderer = struct {
         const half_height = @tan(Camera.fov_y / 2);
         const degrees_per_pixel = std.math.radiansToDegrees(2 * half_height * camera.altitude() / @as(f64, frame.height));
         const graticule = graticule_zig.parameters(graticule_settings, narrow(degrees_per_pixel), frame.dpi_scale);
-        const no_map_picture: f32 = if (r.base_map == null or satellite) 1 else 0;
         var graticule_over_water = graticule_zig.colors(graticule_settings, false);
         var graticule_over_land = graticule_zig.colors(graticule_settings, true);
-        graticule_over_water.lines[3] *= no_map_picture;
-        graticule_over_land.lines[3] *= no_map_picture;
+        graticule_over_water.lines[3] *= @floatFromInt(@intFromBool(land_painted));
+        graticule_over_land.lines[3] *= @floatFromInt(@intFromBool(land_painted));
 
         var pass_action: sg.PassAction = .{};
         pass_action.colors[0].load_action = .DONTCARE; // the sphere program covers every pixel left over
@@ -844,7 +834,7 @@ pub const Renderer = struct {
         sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
 
         // 1. Countries and lakes, in their own colours.
-        if (country_colors or satellite) {
+        if (land_painted) {
             var bindings: sg.Bindings = .{};
             bindings.vertex_buffers[0] = mesh.vertices;
             bindings.index_buffer = mesh.indices;
@@ -1094,7 +1084,7 @@ pub const Renderer = struct {
                 // Where the countries are not painted, a halo of their
                 // colours would make no sense. Over the satellite picture
                 // the names are as they are on the political map.
-                .plain_halo = .{ plain[0], plain[1], plain[2], if (country_colors or satellite) 0 else 1 },
+                .plain_halo = .{ plain[0], plain[1], plain[2], if (land_painted) 0 else 1 },
                 .look = look,
             };
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);

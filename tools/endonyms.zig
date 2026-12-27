@@ -1,7 +1,7 @@
 //! Endonyms: each country's name in an official language of its own,
 //! keyed by Natural Earth's ADM0_A3. `zig build bake` stores them in the
-//! world files beside the English names; the "Endonyms" switch in the Names
-//! menu shows them.
+//! world files beside the English names; the "Display name" setting of the
+//! menu's Map group shows them.
 //!
 //! Wikidata is the authority: the app does not arbitrate what a country is
 //! called in its own language. An entry is Wikidata's name for the country

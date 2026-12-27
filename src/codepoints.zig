@@ -20,6 +20,9 @@ pub const Codepoint = u21;
 /// The longest name there is room for, in code points; a longer one is
 /// cut short.
 pub const longest = 64;
+/// The most glyphs a name may have. Some scripts take more glyphs than code
+/// points.
+pub const most_glyphs = 2 * longest;
 
 /// Decodes `name` from UTF-8 into `buffer`, in capitals if asked.
 pub fn spell(buffer: *[longest]Codepoint, name: []const u8, capitals: bool) []const Codepoint {

@@ -47,32 +47,17 @@ pub const Head = extern struct {
     /// The size of a level of the heights.
     pub fn levelSize(head: Head, level: u32) [2]u32 {
         var size = [2]u32{ head.width, head.height };
-        for (0..level) |_| size = .{ @max(1, size[0] / 2), @max(1, size[1] / 2) };
+        for (0..level) |_| size = mipmap.halved(size);
         return size;
-    }
-
-    /// How many pixels the levels from `first` up to `end` hold together.
-    fn pixelsIn(head: Head, first: u32, end: u32) usize {
-        var count: usize = 0;
-        for (first..end) |level| {
-            const size = head.levelSize(@intCast(level));
-            count += @as(usize, size[0]) * size[1];
-        }
-        return count;
     }
 
     /// Where each part is in the file, and how long, in bytes.
     pub fn parts(head: Head) Parts {
-        const coarse_size = head.levelSize(head.coarse_level);
-        var highest_pixels: usize = 0;
-        var size = coarse_size;
-        for (0..head.highest_num_levels) |_| {
-            highest_pixels += @as(usize, size[0]) * size[1];
-            size = .{ @max(1, size[0] / 2), @max(1, size[1] / 2) };
-        }
-        const highest: Part = .{ .at = @sizeOf(Head), .len = highest_pixels * 2 };
-        const coarse: Part = .{ .at = highest.at + highest.len, .len = head.pixelsIn(head.coarse_level, head.num_levels) * 2 };
-        const fine: Part = .{ .at = coarse.at + coarse.len, .len = head.pixelsIn(0, head.coarse_level) * 2 };
+        const format: mipmap.Pyramid.Format = .r16;
+        const size = head.levelSize(0);
+        const highest: Part = .{ .at = @sizeOf(Head), .len = format.bytesOf(head.levelSize(head.coarse_level), 0, head.highest_num_levels) };
+        const coarse: Part = .{ .at = highest.at + highest.len, .len = format.bytesOf(size, head.coarse_level, head.num_levels) };
+        const fine: Part = .{ .at = coarse.at + coarse.len, .len = format.bytesOf(size, 0, head.coarse_level) };
         return .{ .highest = highest, .coarse = coarse, .fine = fine };
     }
 };
