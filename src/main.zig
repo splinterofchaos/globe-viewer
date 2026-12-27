@@ -52,6 +52,7 @@ const cursor_picture = @import("cursor_picture.zig");
 const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
+const cities_zig = @import("cities.zig"); // PROTOTYPE
 const fonts_zig = @import("fonts.zig");
 const codepoints_zig = @import("codepoints.zig");
 const SdfFont = @import("sdf_font.zig").SdfFont;
@@ -125,6 +126,8 @@ const App = struct {
     /// Everything that can be searched for, and the box its name is typed in.
     places: []const places_zig.Place = &.{},
     search: SearchBox = .{},
+    /// PROTOTYPE: see cities.zig.
+    cities: cities_zig.Layer = .{},
     /// The camera's move to a place that was found, while it lasts.
     flight: ?flight_zig.Flight = null,
 
@@ -280,7 +283,15 @@ fn start() !void {
     app.sources = try .init(app.gpa, app.arena, flagCredits());
 
     // Small countries and lakes are only in the detailed map.
-    app.places = try places_zig.list(app.arena, app.meshes[1].world);
+    // PROTOTYPE: the cities, if their file has been made (tools/bake_cities.py).
+    if (readAsset("cities.tsv")) |bytes| {
+        app.cities = cities_zig.Layer.load(app.arena, bytes) catch .{};
+    } else |_| {}
+    const towns = try app.arena.alloc(places_zig.Town, app.cities.cities.len);
+    for (towns, app.cities.cities) |*town, city| {
+        town.* = .{ .name = city.name, .position = city.position, .min_zoom = city.min_zoom, .country = city.country };
+    }
+    app.places = try places_zig.list(app.arena, app.meshes[1].world, towns);
 
     // The coarse map's outlines are plenty for placing names.
     app.countries = try labels.prepareCountries(app.arena, app.gpa, app.meshes[0].world);
@@ -743,6 +754,7 @@ fn onFrame() callconv(.c) void {
     update(dt);
 
     app.canvas.clear();
+    drawCities(@floatCast(dt));
     drawNameTag();
     if (app.settings.config.show_fps) drawFrameRate(dt);
     app.input.mouse = mousePixels();
@@ -771,6 +783,7 @@ fn onFrame() callconv(.c) void {
         .oceans = search.oceans,
         .seas = search.seas,
         .lakes = search.lakes,
+        .cities = search.cities and app.settings.cities.show,
         .endonyms = search.endonyms,
     }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
     if (found) |place| flyTo(app.places[place]);
@@ -928,13 +941,24 @@ fn currentMesh() *const MapMesh {
 /// Sets the camera off toward a place that was searched for.
 fn flyTo(place: places_zig.Place) void {
     const search = app.settings.search;
-    const extent = places_zig.extentOf(app.gpa, app.meshes[1].world, place, search.coverage) catch |err| {
-        std.log.err("could not find where {s} is: {s}", .{ place.name, @errorName(err) });
-        return;
-    };
-    defer app.gpa.free(extent.points);
-
-    var destination = flight_zig.framing(extent.points, extent.centre, aspect(), search.fill);
+    var destination: Camera = undefined;
+    switch (place.source) {
+        // A city has no extent to fit: the camera arrives at the altitude
+        // set for cities, or lower if the city is only drawn from lower down.
+        .point => |point| {
+            const drawn_at = point.min_zoom + 0.5 - app.settings.cities.sooner;
+            destination = flight_zig.above(point.position);
+            destination.distance = 1 + @min(search.city_altitude, cities_zig.altitudeAt(drawn_at, sapp.heightf() / sapp.dpiScale()));
+        },
+        .feature, .group => {
+            const extent = places_zig.extentOf(app.gpa, app.meshes[1].world, place, search.coverage) catch |err| {
+                std.log.err("could not find where {s} is: {s}", .{ place.name, @errorName(err) });
+                return;
+            };
+            defer app.gpa.free(extent.points);
+            destination = flight_zig.framing(extent.points, extent.centre, aspect(), search.fill);
+        },
+    }
     const now = app.camera.altitude();
     const fitted = std.math.clamp(destination.altitude(), search.min_altitude, @max(search.min_altitude, search.max_altitude));
     const altitude = switch (search.zoom) {
@@ -1029,6 +1053,25 @@ fn drawFrameRate(dt: f64) void {
 }
 
 /// Puts the name of what the cursor is on next to the cursor.
+/// PROTOTYPE.
+fn drawCities(dt: f32) void {
+    var arena: std.heap.ArenaAllocator = .init(app.gpa);
+    defer arena.deinit();
+    var names: cities_zig.CountryNames = .{};
+    if (app.settings.names.show) {
+        if (app.name_font) |font| {
+            names = .{
+                .vertices = app.name_vertices.items,
+                .atlas = font.pixels,
+                .atlas_size = std.math.sqrt(font.pixels.len),
+                .smallest = @as(f32, @floatCast(app.settings.names.smallest)) * sapp.dpiScale(),
+                .tallest = style.name_tallest_on_screen * sapp.heightf(),
+            };
+        }
+    }
+    cities_zig.draw(arena.allocator(), &app.canvas, &app.cities, app.settings.cities, app.camera, .{ sapp.widthf(), sapp.heightf() }, sapp.dpiScale(), dt, names);
+}
+
 fn drawNameTag() void {
     const hit = app.hovered orelse return;
     const mouse = mousePixels() orelse return;

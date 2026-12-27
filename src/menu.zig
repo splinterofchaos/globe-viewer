@@ -26,9 +26,9 @@ const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { names, calligraphy, terrain, political_map, graphics };
+const Group = enum { names, cities, calligraphy, terrain, political_map, graphics };
 const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Names", "Calligraphy", "Terrain", "Political Map", "Graphics" };
+const group_titles = [group_count][]const u8{ "Names", "Cities", "Calligraphy", "Terrain", "Political Map", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
@@ -251,6 +251,7 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
         if (!column.beginSubsection(group_titles[i], state)) continue;
         switch (@as(Group, @enumFromInt(i))) {
             .names => namesGroup(column, names),
+            .cities => citiesGroup(column, &settings.cities),
             .calligraphy => calligraphyGroup(column, names, fonts),
             .terrain => terrainGroup(column, render),
             .political_map => politicalMapGroup(column, render),
@@ -270,6 +271,41 @@ fn namesGroup(column: *ui.Column, names: *Settings.Names) void {
     }, &display_name);
     names.display_name = @enumFromInt(display_name);
     if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
+}
+
+/// PROTOTYPE (branch cities-test): city markers and names; see cities.zig.
+fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
+    column.toggle("Cities", &cities.show);
+    var country_names: usize = @intFromEnum(cities.country_names);
+    column.dropdown("Over country names", &.{
+        .{ .label = "Draw over them" },
+        .{ .label = "Avoid their glyphs", .hint = "A city name moves off the glyphs; one that cannot is left out, unless it is a capital" },
+        .{ .label = "Avoid, markers too", .hint = "Also leaves out a city whose marker lies on a glyph, unless it is a capital" },
+    }, &country_names);
+    cities.country_names = @enumFromInt(country_names);
+    column.number("Show sooner (zoom levels)", &cities.sooner, .{ .min = -3, .max = 3, .unit = .count });
+    var least: usize = @intFromEnum(cities.least_population);
+    column.dropdown("Least population", &.{
+        .{ .label = "Any" },
+        .{ .label = "100,000" },
+        .{ .label = "500,000" },
+        .{ .label = "1 million" },
+        .{ .label = "5 million" },
+    }, &least);
+    cities.least_population = @enumFromInt(least);
+    column.divider();
+
+    var mark: usize = @intFromEnum(cities.capital_mark);
+    column.dropdown("Capital marker", &.{
+        .{ .label = "Square" },
+        .{ .label = "Star" },
+        .{ .label = "Ring", .hint = "A ring round a dot" },
+    }, &mark);
+    cities.capital_mark = @enumFromInt(mark);
+    column.number("Marker size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
+    column.toggle("Marker size by population", &cities.size_by_population);
+    column.number("Halo", &cities.halo, .{});
+    column.note("Square or star: national capital. Ring: state or province capital. Dot: any other city.");
 }
 
 /// How the names are set and fitted to their countries; see labels.zig.
@@ -396,6 +432,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
         column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
         column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
         column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
+        column.number("Altitude on arrival at a city", &search.city_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
     }
     column.divider();
     column.toggle("Find countries", &search.countries);
@@ -403,6 +440,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.toggle("Find seas, gulfs and straits", &search.seas);
     column.toggle("Find oceans", &search.oceans);
     column.toggle("Find lakes", &search.lakes);
+    column.toggle("Find cities", &search.cities);
     column.toggle("Find countries by their endonyms", &search.endonyms);
     column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
     column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys; + also pastes the clipboard, from anywhere.");

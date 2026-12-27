@@ -229,7 +229,8 @@ pub const Renderer = struct {
     cursor_sampler: sg.Sampler,
     sprite_sampler: sg.Sampler,
 
-    const max_canvas_vertices = 60_000;
+    // PROTOTYPE: was 60_000; city names with their halos need more.
+    const max_canvas_vertices = 400_000;
 
     pub fn init(gpa: Allocator) !Renderer {
         const alpha_blend: sg.BlendState = .{

@@ -16,6 +16,7 @@ pub const file_name = "settings.json";
 pub const Settings = struct {
     render: Render = .{},
     names: Names = .{},
+    cities: Cities = .{},
     cursor: Cursor = .{},
     tooltip: Tooltip = .{},
     search: Search = .{},
@@ -160,6 +161,40 @@ pub const Settings = struct {
         }
     };
 
+    /// PROTOTYPE (branch cities-test). City markers and names; cities.zig.
+    pub const Cities = struct {
+        show: bool = true,
+        /// What a city's name does about the country names it shares the
+        /// map with.
+        country_names: CountryNames = .avoid,
+        /// Places appear this many zoom levels sooner than Natural Earth's
+        /// cartographers rank them (or later, below zero).
+        sooner: f64 = 0,
+        /// Places with fewer people than this are left out, capitals too.
+        least_population: Population = .any,
+        capital_mark: Mark = .square,
+        /// The scale of the markers; 1 is "as designed".
+        marker_size: f64 = 1,
+        /// Markers of four sizes, by population: under 100,000, under a
+        /// million, under five million, and more.
+        size_by_population: bool = true,
+        /// How opaque the light edge round a name's glyphs is.
+        halo: f64 = 0.3,
+
+        pub const CountryNames = enum {
+            /// Drawn over them.
+            over,
+            /// A name keeps off their ink; a capital that cannot is written
+            /// where it covers the least.
+            avoid,
+            /// And a place whose marker lies on their ink is left out,
+            /// unless it is a capital.
+            avoid_markers_too,
+        };
+        pub const Population = enum { any, hundred_thousand, half_million, million, five_million };
+        pub const Mark = enum { square, star, ring };
+    };
+
     /// The mouse cursor over the globe: its sprite and the shadow it casts.
     pub const Cursor = struct {
         /// The app draws the cursor itself, in place of the system's: the
@@ -219,6 +254,10 @@ pub const Settings = struct {
         oceans: bool = true,
         lakes: bool = true,
         continents: bool = true,
+        cities: bool = true,
+        /// How high the camera arrives over a city, in globe radii above
+        /// the surface; lower if the city is only drawn from lower down.
+        city_altitude: f64 = 0.15,
         /// Whether a country is also found by its name in its own language.
         endonyms: bool = true,
         /// The most matches listed under the search box.

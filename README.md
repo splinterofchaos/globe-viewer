@@ -127,6 +127,9 @@ what makes them. In a fresh copy of the project:
 
 - The map files (`assets/world_*.bin`) are baked from the Natural Earth
   data in `data/ne` by the first build; `zig build bake` does it again.
+- The cities (`assets/cities.tsv`) are made from Natural Earth's populated
+  places, also in `data/ne`, by the first build; `zig build cities` does it
+  again. It needs Python.
 - The height map (`assets/heights.png`) has to be asked for once, with
   `zig build heights`. It downloads the Terrain Tiles it is made from
   (about 210 MB, into `data/terrain-tiles`) and needs Python with numpy and
@@ -176,6 +179,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
 | `src/spin.zig` | the angular velocity the globe keeps when a drag is released |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
+| `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
 | `src/skeleton.zig` | a country's medial axis (Voronoi vertices of a Delaunay triangulation, longest path) |
 | `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
@@ -194,6 +198,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/math.zig` | vectors and matrices |
 | `src/worldfile.zig` | the format of the baked map files |
 | `tools/bake.zig`, `tools/endonyms.zig` | turns Natural Earth data into `assets/world_*.bin`; the table of endonyms |
+| `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
 | `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |

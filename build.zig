@@ -2,12 +2,14 @@
 //! zig build run        build and run it
 //! zig build test       run the unit tests
 //! zig build bake       regenerate assets/world_*.bin from the Natural Earth data in data/ne
+//! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
 //! zig build heights    regenerate assets/heights.png from the Terrain Tiles data set (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
-//! The files those last two make are not kept in version control. In a
-//! fresh copy of the project the map files are baked by the first build;
-//! the height map has to be asked for, since making it downloads 210 MB.
+//! The files those last four make are not kept in version control. In a
+//! fresh copy of the project the map files and the cities are baked by the
+//! first build; the height map has to be asked for, since making it
+//! downloads 210 MB.
 
 const std = @import("std");
 const sokol = @import("sokol");
@@ -23,6 +25,11 @@ pub fn build(b: *std.Build) !void {
     // --- the assets that are made, not kept ----------------------------------
 
     const bake_step = b.step("bake", "Rebuild assets/world_*.bin from the Natural Earth data in data/ne");
+    const cities_step = b.step("cities", "Rebuild assets/cities.tsv from the Natural Earth populated places in data/ne (needs Python)");
+    const bake_cities = b.addSystemCommand(&.{ "python", "tools/bake_cities.py" });
+    bake_cities.setCwd(b.path("."));
+    bake_cities.has_side_effects = true;
+    cities_step.dependOn(&bake_cities.step);
     const heights_step = b.step("heights", "Rebuild assets/heights.png from the Terrain Tiles data set (needs Python with numpy and Pillow)");
     const bake_heights = b.addSystemCommand(&.{ "python", "tools/bake_heights.py" });
     bake_heights.setCwd(b.path("."));
@@ -41,6 +48,7 @@ pub fn build(b: *std.Build) !void {
         if (!exists(b, b.fmt("assets/world_{s}.bin", .{scale}))) break true;
     } else false;
     const heights_missing = !exists(b, "assets/heights.png");
+    const cities_missing = !exists(b, "assets/cities.tsv");
 
     // --- the app -----------------------------------------------------------
 
@@ -83,6 +91,7 @@ pub fn build(b: *std.Build) !void {
         .install_subdir = "assets",
     });
     if (maps_missing) install_assets.step.dependOn(bake_step);
+    if (cities_missing) install_assets.step.dependOn(cities_step);
     if (heights_missing) install_assets.step.dependOn(&b.addFail("assets/heights.png is missing. Make it with: zig build heights").step);
     b.getInstallStep().dependOn(&install_assets.step);
 
@@ -94,7 +103,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cursor_picture.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cursor_picture.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,

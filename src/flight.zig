@@ -67,7 +67,7 @@ pub fn framing(points: []const Vec3, middle: Vec3, aspect: f64, fill: f64) Camer
 
 /// A camera straight above a point of the globe (or as near to that as it
 /// gets to a pole).
-fn above(point: Vec3) Camera {
+pub fn above(point: Vec3) Camera {
     return .{
         .lon = std.math.atan2(point[0], point[2]),
         .lat = std.math.clamp(std.math.asin(std.math.clamp(point[1], -1, 1)), -Camera.max_lat, Camera.max_lat),

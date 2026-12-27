@@ -1,8 +1,8 @@
 //! The places that can be searched for: finding one from what was typed,
 //! and working out where on the globe it is.
 //!
-//! A place is a country, a sea or a lake from the world file, or one of
-//! its continents and oceans.
+//! A place is a country, a sea or a lake from the world file, one of its
+//! continents and oceans, or a city.
 //!
 //! 1. Names are compared as search keys (`fold`): case folded, without
 //!    diacritics, so that "cote d'ivoire" finds "Côte d'Ivoire".
@@ -29,6 +29,7 @@ pub const Kind = enum {
     ocean,
     sea,
     lake,
+    city,
 
     pub fn label(kind: Kind) []const u8 {
         return switch (kind) {
@@ -37,6 +38,7 @@ pub const Kind = enum {
             .ocean => "Ocean",
             .sea => "Sea",
             .lake => "Lake",
+            .city => "City",
         };
     }
 };
@@ -47,16 +49,40 @@ pub const Place = struct {
     /// A country's name in its own language, or empty.
     endonym: []const u8 = "",
     kind: Kind,
-    /// Where it is in the world file.
-    source: union(enum) { feature: u32, group: u32 },
+    /// The English name of the country a city is in, or empty.
+    within: []const u8 = "",
+    /// Where it is: in the world file, or a point on the unit sphere.
+    source: union(enum) { feature: u32, group: u32, point: Point },
     /// The names as they are compared (see `fold`).
     key: []const u8,
     endonym_key: []const u8 = "",
+
+    pub const Point = struct {
+        position: Vec3,
+        /// The least web-map zoom level the city is drawn at.
+        min_zoom: f32,
+    };
+
+    /// What is written beside the name in the list of matches: the kind of
+    /// place, or for a city the country it is in.
+    pub fn label(place: Place) []const u8 {
+        return if (place.within.len > 0) place.within else place.kind.label();
+    }
 };
 
-/// Every place in the world file. The names point into the file; the rest
-/// is allocated from `arena`.
-pub fn list(arena: Allocator, world: wf.World) ![]const Place {
+/// A city to be listed among the places.
+pub const Town = struct {
+    name: []const u8,
+    position: Vec3,
+    min_zoom: f32,
+    /// Its country's code, as `wf.Feature.codeText` gives it.
+    country: []const u8,
+};
+
+/// Every place in the world file, then `towns` in the order given, which
+/// is the order equally good matches among them are listed in. The names
+/// point into the file and into `towns`; the rest is allocated from `arena`.
+pub fn list(arena: Allocator, world: wf.World, towns: []const Town) ![]const Place {
     var all: std.ArrayList(Place) = .empty;
     // Continents and oceans first: where an ocean is also one of the seas
     // it is made of ("Indian Ocean"), it is the whole ocean that is listed.
@@ -90,6 +116,18 @@ pub fn list(arena: Allocator, world: wf.World) ![]const Place {
             .endonym_key = try foldAlloc(arena, endonym),
         });
     }
+    for (towns) |town| {
+        const country: []const u8 = for (world.features) |*feature| {
+            if (feature.kind == .country and std.mem.eql(u8, feature.codeText(), town.country)) break world.str(feature.name);
+        } else "";
+        try all.append(arena, .{
+            .name = town.name,
+            .kind = .city,
+            .within = country,
+            .source = .{ .point = .{ .position = town.position, .min_zoom = town.min_zoom } },
+            .key = try foldAlloc(arena, town.name),
+        });
+    }
     return all.toOwnedSlice(arena);
 }
 
@@ -103,6 +141,7 @@ pub const Wanted = struct {
     oceans: bool = true,
     seas: bool = true,
     lakes: bool = true,
+    cities: bool = true,
     /// Whether a country's name in its own language finds it too.
     endonyms: bool = true,
 
@@ -113,6 +152,7 @@ pub const Wanted = struct {
             .ocean => wanted.oceans,
             .sea => wanted.seas,
             .lake => wanted.lakes,
+            .city => wanted.cities,
         };
     }
 };
@@ -174,13 +214,15 @@ fn fitOf(name: []const u8, typed: []const u8) ?Match.Fit {
 }
 
 /// The order matches are listed in: the better fit, then a name found in
-/// English, then countries before seas, then the shorter name.
+/// English, then countries before seas and those before cities, then the
+/// shorter name; cities in the order they were given to `list`.
 fn comesBefore(places: []const Place, a: Match, b: Match) bool {
     if (a.fit != b.fit) return @intFromEnum(a.fit) < @intFromEnum(b.fit);
     if (a.by_endonym != b.by_endonym) return b.by_endonym;
     const place_a = places[a.place];
     const place_b = places[b.place];
     if (place_a.kind != place_b.kind) return @intFromEnum(place_a.kind) < @intFromEnum(place_b.kind);
+    if (place_a.kind == .city) return a.place < b.place;
     if (place_a.key.len != place_b.key.len) return place_a.key.len < place_b.key.len;
     return std.mem.lessThan(u8, place_a.key, place_b.key);
 }
@@ -303,6 +345,7 @@ pub fn extentOf(gpa: Allocator, world: wf.World, place: Place, coverage: f64) !E
                 if (is_cut and feature.split_group == group) try addPiece(gpa, &points, &pieces, world, ring, .{ .east_of = feature.split_lon });
             }
         },
+        .point => |point| return .{ .centre = point.position, .points = try gpa.dupe(Vec3, &.{point.position}) },
     }
     if (pieces.items.len == 0) return error.NothingThere;
     return gather(gpa, pieces.items, points.items, coverage);
@@ -532,7 +575,7 @@ test "every place in the map file has somewhere to go" {
     const arena = arena_state.allocator();
     const bytes = std.Io.Dir.cwd().readFileAllocOptions(testing.io, "assets/world_50m.bin", arena, .unlimited, .of(u32), null) catch return error.SkipZigTest;
     const world = try wf.World.parse(bytes);
-    const places = try list(arena, world);
+    const places = try list(arena, world, &.{});
     try testing.expect(places.len > 200);
 
     for (places) |place| {
@@ -565,4 +608,34 @@ test "every place in the map file has somewhere to go" {
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "a city is found, after a country of the same fit, and knows its country" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const bytes = std.Io.Dir.cwd().readFileAllocOptions(testing.io, "assets/world_50m.bin", arena, .unlimited, .of(u32), null) catch return error.SkipZigTest;
+    const world = try wf.World.parse(bytes);
+    const places = try list(arena, world, &.{
+        .{ .name = "Kyiv", .position = wf.lonLatToUnit(30.5, 50.4), .min_zoom = 3.7, .country = "UKR" },
+        .{ .name = "Mexico City", .position = wf.lonLatToUnit(-99.1, 19.4), .min_zoom = 2, .country = "MEX" },
+        .{ .name = "Mexicali", .position = wf.lonLatToUnit(-115.5, 32.6), .min_zoom = 5, .country = "MEX" },
+    });
+
+    var buffer: [4]Match = undefined;
+    const kyiv = find(places, "kyiv", .{}, &buffer);
+    try testing.expectEqual(1, kyiv.len);
+    try testing.expectEqual(Kind.city, places[kyiv[0].place].kind);
+    try testing.expectEqualStrings("Ukraine", places[kyiv[0].place].label());
+
+    // The country, then the cities in the order they were given, then a
+    // name that has what was typed in a later word.
+    const mexic = find(places, "mexic", .{}, &buffer);
+    try testing.expectEqual(4, mexic.len);
+    try testing.expectEqualStrings("Mexico", places[mexic[0].place].name);
+    try testing.expectEqualStrings("Mexico City", places[mexic[1].place].name);
+    try testing.expectEqualStrings("Mexicali", places[mexic[2].place].name);
+    try testing.expectEqualStrings("Gulf of Mexico", places[mexic[3].place].name);
+
+    try testing.expectEqual(0, find(places, "kyiv", .{ .cities = false }, &buffer).len);
 }
