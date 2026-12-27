@@ -290,6 +290,32 @@ float sunlight(vec3 point, vec2 uv, vec3 light, float level, vec4 terrain, float
     return clamp(lit, 0.0, 1.0);
 }
 
+// The height at `uv` of the heights, which may have been stepped off the
+// map's top or bottom edge: that is over the pole and down the opposite
+// meridian. `pixel` is how tall a pixel of this level is, as a share of
+// the map.
+//
+// The GPU's blending of neighbouring pixels stops at the map's edge, where
+// the middle of the last row is still half a pixel short of the pole. Over
+// that last pixel this blends the two meridians itself, so that the heights
+// run on smoothly across the pole.
+float height_over_pole(vec2 uv, float level, float pixel) {
+    bool north = uv.y < 0.5;
+    float from_pole = north ? uv.y : 1.0 - uv.y; // below zero: beyond it
+    // This meridian's share of the answer; the opposite one has the rest.
+    float share = clamp(from_pole / pixel + 0.5, 0.0, 1.0);
+    float height = 0.0;
+    if (share > 0.0) {
+        float v = max(from_pole, 0.5 * pixel);
+        height += share * terrain_height(vec2(uv.x, north ? v : 1.0 - v), level);
+    }
+    if (share < 1.0) {
+        float v = max(-from_pole, 0.5 * pixel);
+        height += (1.0 - share) * terrain_height(vec2(uv.x + 0.5, north ? v : 1.0 - v), level);
+    }
+    return height;
+}
+
 // The light arriving at `point` of the unit sphere, as a colour to multiply
 // the map's own colour by: white where the lamp shines squarely on the
 // ground. `uv` is sphere_uv(point).
@@ -308,12 +334,29 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
     // The slope of the surface here: how much further from the globe's
     // centre it is a little way east than a little way west, and north
     // than south, over the distance between (all in globe radii).
+    //
+    // The four samples are the same distance apart on the ground both ways.
+    // Toward the poles the map's pixels are squeezed together from east to
+    // west, and samples a pixel apart would be so close that the heights'
+    // steps of one metre stood between them as cliffs, in streaks along
+    // the meridians.
     float lat = (0.5 - uv.y) * PI;
-    vec2 reach = exp2(level) / heights_size.xy;
+    vec2 pixel = exp2(level) / heights_size.xy;
+    float reach = pixel.y * PI; // north and south, as an angle
+    // The length of the parallel the east and west samples lie on, as a
+    // share of the equator's. The middle of a pixel is never nearer a pole
+    // than half the pixel.
+    float parallel = max(cos(lat), sin(0.5 * reach));
+    // How far round that parallel to go, east and west, for the same reach:
+    // at most a quarter turn, which is straight across the pole.
+    float turn = asin(min(reach / parallel, 1.0));
+    vec2 east = vec2(turn / (2.0 * PI), 0.0);
+    vec2 south = vec2(0.0, pixel.y);
     vec2 rise = vec2(
-        ground_radius(terrain_height(uv + vec2(reach.x, 0.0), level), terrain) - ground_radius(terrain_height(uv - vec2(reach.x, 0.0), level), terrain),
-        ground_radius(terrain_height(uv - vec2(0.0, reach.y), level), terrain) - ground_radius(terrain_height(uv + vec2(0.0, reach.y), level), terrain));
-    vec2 run = vec2(2.0 * reach.x * 2.0 * PI * max(cos(lat), 0.05), 2.0 * reach.y * PI);
+        ground_radius(terrain_height(uv + east, level), terrain) - ground_radius(terrain_height(uv - east, level), terrain),
+        ground_radius(height_over_pole(uv - south, level, pixel.y), terrain) - ground_radius(height_over_pole(uv + south, level, pixel.y), terrain));
+    // East to west, the chord of the parallel between the two samples.
+    vec2 run = vec2(2.0 * parallel * sin(turn), 2.0 * reach);
     vec3 normal = normalize(vec3(-rise / run, 1.0)); // x east, y north, z up
 
     // The lamp's light: by how squarely the surface faces the lamp, and

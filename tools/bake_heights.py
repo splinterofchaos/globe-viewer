@@ -20,6 +20,10 @@ and re-spaces the rows into the equirectangular projection the globe uses.
 Output: assets/heights.png, a 16-bit greyscale PNG, twice as wide as tall,
 in which each step is one metre and `OFFSET` (below) means sea level.
 
+Web Mercator's square ends at 85.0511 degrees of latitude, and so do the
+tiles. Inside the two polar caps beyond it the height map is not measured
+but interpolated from the ground at the cap's edge: see fill_cap().
+
 Neither the tiles nor the height map are kept in version control: both can
 be had again from this script.
 
@@ -45,6 +49,11 @@ TILE = 256
 # Added to every height so that the deepest sea floor is still positive.
 # shaders.glsl only uses differences between heights, so it never needs this.
 OFFSET = 12000
+# Web Mercator's square, and so the tiles, end at this latitude (degrees):
+# atan(sinh(pi)).
+MERCATOR_LIMIT = math.degrees(math.atan(math.sinh(math.pi)))
+# The fewest rows of measured ground a slope at a cap's edge is taken over.
+MIN_SLOPE_ROWS = 3
 
 
 def fetch_tile(address, path):
@@ -85,6 +94,46 @@ def fetch_tiles(tile_folder, zoom):
             pass
 
 
+def fill_cap(edge, outside, outside_radii, radii):
+    """Heights for the rows of a polar cap, which no tile reaches.
+
+    `edge` is the heights along the cap's edge, one per column. `outside` is
+    rows of measured ground beyond the edge, nearest first, and
+    `outside_radii` their distances from the pole. `radii` is each wanted
+    row's distance from the pole. All distances are shares of the edge's
+    (0 at the pole, 1 on the edge). Returns one row of heights per radius.
+
+    The cap is treated as a flat disc, which a cap this small nearly is, and
+    filled with the biharmonic function that meets the measured ground at
+    the edge in both height and slope: the shape of a thin elastic plate
+    clamped along its rim, which leaves no crease at the edge for the
+    lighting to pick out. In polar coordinates it is a Fourier series round
+    the pole in which the term of order n is
+
+        (a + b * (1 - radius**2)) * radius**n
+
+    where a is the edge's own coefficient and b is set by the slope. A
+    feature on the edge so fades out over about its own width.
+
+    The slope of each order is measured over a stretch of ground in keeping
+    with that order's wavelength. Were it measured over one short stretch
+    for all of them, the slope of the last few kilometres would be carried
+    on across the whole cap and raise a dome or sink a bowl there.
+    """
+    heights = np.fft.rfft(edge)
+    orders = np.arange(heights.size)
+    beyond = np.fft.rfft(outside, axis=1)
+    # An order's term swells by a quarter over 0.25 / n of the radius.
+    stretch = np.minimum(0.25 / np.maximum(orders, 0.25), outside_radii[-1] - 1)
+    row = np.clip(np.searchsorted(outside_radii, 1 + stretch), MIN_SLOPE_ROWS, len(outside_radii) - 1)
+    slopes = (beyond[row, orders] - heights) / (outside_radii[row] - 1)
+    # d/d radius of the term above, at radius 1, is n * a - 2 * b.
+    bend = (orders * heights - slopes) / 2
+    return np.stack(
+        [np.fft.irfft((heights + bend * (1 - radius * radius)) * radius**orders, edge.size) for radius in radii]
+    )
+
+
 def main(tile_folder, zoom, output_path):
     fetch_tiles(tile_folder, zoom)
     tiles_across = 2**zoom
@@ -108,7 +157,7 @@ def main(tile_folder, zoom, output_path):
     # A latitude's row of the mosaic: the tile formula of
     # https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames
     def mercator_row(lat_degrees):
-        lat = math.radians(max(min(lat_degrees, 85.0511), -85.0511))  # the tiles stop here
+        lat = math.radians(max(min(lat_degrees, MERCATOR_LIMIT), -MERCATOR_LIMIT))
         return (0.5 - math.log(math.tan(math.pi / 4 + lat / 2)) / (2 * math.pi)) * size
 
     out = np.zeros((height, width), dtype=np.float32)
@@ -126,6 +175,17 @@ def main(tile_folder, zoom, output_path):
             out[row] = mercator[lower] * (1 - blend) + mercator[lower + 1] * blend
         else:
             out[row] = mercator[first:last].mean(axis=0)
+
+    # The rows whose middles lie beyond the tiles, counted from either pole,
+    # are filled from the edge and from as many measured rows outside it.
+    degrees_per_row = 180 / height
+    cap = 90 - MERCATOR_LIMIT
+    cap_rows = int(cap / degrees_per_row + 0.5)
+    radii = (np.arange(2 * cap_rows) + 0.5) * degrees_per_row / cap
+    inside, outside = radii[:cap_rows], radii[cap_rows:]
+    print(f"filling {cap_rows} rows at each pole...")
+    out[:cap_rows] = fill_cap(mercator[0], out[cap_rows : 2 * cap_rows], outside, inside)
+    out[: -cap_rows - 1 : -1] = fill_cap(mercator[size - 1], out[-cap_rows - 1 : -2 * cap_rows - 1 : -1], outside, inside)
 
     print(f"heights from {out.min():.0f} m to {out.max():.0f} m")
     stored = np.clip(np.rint(out + OFFSET), 0, 65535).astype(np.uint16)

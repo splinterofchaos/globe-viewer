@@ -162,6 +162,10 @@ The height map's source tiles are in Web Mercator. They are resampled to
 an equirectangular height map with the tile formula from the OpenStreetMap
 wiki (<https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames>).
 
+Web Mercator ends at 85.05° of latitude, and so do the tiles. The ground
+within about 5° of each pole is not measured: it is a smooth surface
+interpolated from the ground around it.
+
 ### Country names
 
 A name follows the country's medial axis, approximated by the Voronoi
