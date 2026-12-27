@@ -34,7 +34,7 @@ pub const Settings = struct {
         country_colors: bool = true,
         borders: bool = true,
         border_width: f64 = 1.0,
-        /// Light the terrain from the height map (assets/heights.png): one
+        /// Light the terrain from the height map (assets/heights.bin): one
         /// light shines on the raised land and the sunken sea floor, which
         /// shows the slopes of the mountains in detail and makes them cast
         /// shadows. When off, the map is in flat colours.
@@ -373,6 +373,9 @@ pub const Settings = struct {
         spin_half_life: f64 = 0.1,
         /// Whether to start at `last_view` rather than the standard view.
         remember_view: bool = true,
+        /// The seconds the opening flight takes, in which the globe comes
+        /// in from far off to the view the app starts at; 0 starts there.
+        opening_flight_time: f64 = 1.5,
         /// Whether to show frames per second in the top-right corner.
         show_fps: bool = false,
         /// Whether to draw no more than one frame for each refresh of the

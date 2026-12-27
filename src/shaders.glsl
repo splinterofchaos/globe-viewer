@@ -175,9 +175,6 @@ const float SHADOW_HIGHEST = 9000.0 / 65535.0;
 // (in radians), which would show the height map's pixels in the edge.
 const float SHADOW_SOFTNESS = 0.12;
 const float SHADOW_NARROWEST = 0.015;
-// The level of the heights that the highest-ground texture starts from;
-// matches `highest_first_level` in texture.zig.
-const float HIGHEST_FIRST_LEVEL = 3.0;
 // The longest stride is this many doublings of a pixel of the heights.
 const int LONGEST_STRIDE = 7;
 // After a stride turns out not to be safe, this many fine steps are taken
@@ -226,11 +223,12 @@ float ground_radius(float height, vec4 terrain) {
 //
 // `uv` is sphere_uv(point). `light` points toward the light. `level` is the
 // mip level of the heights that suits the screen, and `texture_width` the
-// width of the heights texture. terrain.z is the mip level that the surface on screen was made
+// width of the heights texture, whose level `highest_first_level` the
+// highest-ground texture starts from. terrain.z is the mip level that the surface on screen was made
 // from, which is the finest worth reading: detail finer than the land's
 // own triangles casts no shadow that could be told from noise.
-float sunlight(vec3 point, vec2 uv, vec3 light, float level, vec4 terrain, float texture_width) {
-    level = max(level, max(terrain.z, HIGHEST_FIRST_LEVEL));
+float sunlight(vec3 point, vec2 uv, vec3 light, float level, vec4 terrain, float texture_width, float highest_first_level) {
+    level = max(level, max(terrain.z, highest_first_level));
     // The size of a pixel of the heights at that level, in radians of arc
     // (which on the unit globe is also its size in globe radii).
     float pixels_per_radian = texture_width / (2.0 * PI);
@@ -277,7 +275,7 @@ float sunlight(vec3 point, vec2 uv, vec3 light, float level, vec4 terrain, float
             // blending of the heights themselves: so, a pixel four times
             // as long as the stride.
             float highest_level = ceil(log2(crossed)) + 1.0;
-            float highest = ground_radius(terrain_highest(sphere_uv(middle), highest_level - HIGHEST_FIRST_LEVEL), terrain);
+            float highest = ground_radius(terrain_highest(sphere_uv(middle), highest_level - highest_first_level), terrain);
             if (radius - highest >= 0.5 * soft * (walked + stride)) {
                 walked += stride;
                 stride_doublings = min(stride_doublings + 1, LONGEST_STRIDE);
@@ -451,7 +449,9 @@ float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
 // terrain:      x and y as for ground_radius(), z as for sunlight(),
 //               w = the ambient light's share of the light on level ground
 // heights_size: xy = the size of the heights texture; z = 0 when there is
-//               no height map to light the terrain from (nothing is done)
+//               no height map to light the terrain from (nothing is done);
+//               w = the level of that texture which the highest-ground
+//               texture was made from (heights_file.zig)
 // `level` is the mip level of the heights that suits the screen.
 vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, vec4 heights_size) {
     if (heights_size.z < 0.5) return vec3(1.0);
@@ -491,7 +491,7 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
     // ask), then the mountains.
     float direct = max(dot(normal, light_from_ground), 0.0);
     if (direct > 0.0) direct *= cursor_light(point, uv, toward_light, terrain);
-    if (direct > 0.0) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x);
+    if (direct > 0.0) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
 
     vec3 ambient = AMBIENT_COLOR * terrain.w;
     return ambient + (vec3(1.0) - ambient) * direct;

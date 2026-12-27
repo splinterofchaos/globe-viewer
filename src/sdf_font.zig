@@ -61,11 +61,20 @@ pub const SdfFont = struct {
     /// A glyph was wanted that there was no room left for.
     full: bool = false,
 
+    io: std.Io,
+    /// The file the atlas is kept in between runs (`save`), if any.
+    kept_path: ?[]const u8,
+    /// Glyphs have been drawn that the file does not have.
+    unsaved: bool = false,
+
     const Key = struct { face: u8, glyph: u32 };
 
     /// `font_path` is the font, and `fallback_paths` the fonts that lend it
-    /// the glyphs it lacks; they are read when first needed.
-    pub fn init(gpa: Allocator, io: std.Io, font_path: []const u8, fallback_paths: []const []const u8) !SdfFont {
+    /// the glyphs it lacks; they are read when first needed. `kept_path`,
+    /// which must outlive the font, is where its atlas is kept between
+    /// runs: making a glyph's distance field is slow, and the glyphs of
+    /// one run are mostly those of the last.
+    pub fn init(gpa: Allocator, io: std.Io, font_path: []const u8, fallback_paths: []const []const u8, kept_path: ?[]const u8) !SdfFont {
         var faces: Faces = try .open(gpa, io, font_path, fallback_paths, .{ .em_pixels = em_pixels });
         errdefer faces.deinit();
         const pixels = try gpa.alloc(u8, atlas_size * atlas_size);
@@ -73,13 +82,112 @@ pub const SdfFont = struct {
         clear(pixels);
 
         const middle_of_block = (@as(f32, atlas_size) - solid_block / 2) / atlas_size;
-        return .{
+        var font: SdfFont = .{
             .gpa = gpa,
             .faces = faces,
             .pixels = pixels,
             .solid_uv = .{ middle_of_block, middle_of_block },
             .texture = try texture.fromPixels(gpa, pixels, .{ atlas_size, atlas_size }, .gray),
+            .io = io,
+            .kept_path = kept_path,
         };
+        font.loadKept() catch font.startAgain();
+        font.unsaved = false;
+        return font;
+    }
+
+    /// The head of the file an atlas is kept in. After it come
+    /// `glyph_count` of `KeptGlyph`, then the atlas's pixels.
+    const Kept = extern struct {
+        magic: [8]u8 = kept_magic,
+        /// Of the fonts, and of everything else the pictures depend on.
+        fingerprint: u64,
+        pen_x: u32,
+        pen_y: u32,
+        row_height: u32,
+        glyph_count: u32,
+    };
+    const kept_magic = "GlobeSDF".*;
+    const KeptGlyph = extern struct {
+        face: u32,
+        glyph: u32,
+        /// `labels.Glyph`'s fields, in their order.
+        picture: [9]f32,
+    };
+
+    /// Changes whenever a kept atlas would no longer be right: another
+    /// font file, other fallback fonts or another order of them (a glyph
+    /// is known by its font's number), or other sizes of picture.
+    fn fingerprint(font: *const SdfFont) u64 {
+        var hash: std.hash.Wyhash = .init(atlas_size ^ (em_pixels << 16) ^ (padding << 32) ^ (on_edge << 40));
+        hash.update(font.faces.chosen.bytes);
+        for (font.faces.fallback_paths) |path| {
+            hash.update(std.fs.path.basename(path));
+            const size: u64 = if (std.Io.Dir.cwd().statFile(font.io, path, .{})) |stat| stat.size else |_| 0;
+            hash.update(std.mem.asBytes(&size));
+        }
+        return hash.final();
+    }
+
+    /// Takes the atlas and its glyphs from the file of an earlier run.
+    fn loadKept(font: *SdfFont) !void {
+        const path = font.kept_path orelse return;
+        const bytes = std.Io.Dir.cwd().readFileAllocOptions(font.io, path, font.gpa, .unlimited, .of(Kept), null) catch |err| switch (err) {
+            error.FileNotFound => return,
+            else => return err,
+        };
+        defer font.gpa.free(bytes);
+        if (bytes.len < @sizeOf(Kept)) return error.NotAKeptAtlas;
+        const head: *const Kept = @ptrCast(bytes.ptr);
+        if (!std.mem.eql(u8, &head.magic, &kept_magic) or head.fingerprint != font.fingerprint()) return error.NotAKeptAtlas;
+        const glyph_bytes = @as(usize, head.glyph_count) * @sizeOf(KeptGlyph);
+        if (bytes.len != @sizeOf(Kept) + glyph_bytes + font.pixels.len) return error.NotAKeptAtlas;
+
+        const glyphs: []const KeptGlyph = @alignCast(std.mem.bytesAsSlice(KeptGlyph, bytes[@sizeOf(Kept)..][0..glyph_bytes]));
+        try font.pictures.ensureTotalCapacity(font.gpa, head.glyph_count);
+        for (glyphs) |kept| {
+            const p = kept.picture;
+            font.pictures.putAssumeCapacity(.{ .face = @intCast(kept.face), .glyph = kept.glyph }, .{ .x0 = p[0], .y0 = p[1], .x1 = p[2], .y1 = p[3], .margin = p[4], .u0 = p[5], .v0 = p[6], .u1 = p[7], .v1 = p[8] });
+        }
+        @memcpy(font.pixels, bytes[@sizeOf(Kept) + glyph_bytes ..]);
+        font.pen_x = head.pen_x;
+        font.pen_y = head.pen_y;
+        font.row_height = head.row_height;
+        font.out_of_date = true;
+    }
+
+    /// Keeps the atlas for the next run, if it has glyphs the file lacks.
+    /// A failure only costs the next run its time.
+    pub fn save(font: *SdfFont) void {
+        if (!font.unsaved) return;
+        font.writeKept() catch |err| std.log.warn("could not keep the names' glyphs for next time: {s}", .{@errorName(err)});
+    }
+
+    fn writeKept(font: *SdfFont) !void {
+        const path = font.kept_path orelse return;
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(font.gpa);
+        try bytes.ensureTotalCapacity(font.gpa, @sizeOf(Kept) + font.pictures.count() * @sizeOf(KeptGlyph) + font.pixels.len);
+        const head: Kept = .{
+            .fingerprint = font.fingerprint(),
+            .pen_x = @intCast(font.pen_x),
+            .pen_y = @intCast(font.pen_y),
+            .row_height = @intCast(font.row_height),
+            .glyph_count = font.pictures.count(),
+        };
+        bytes.appendSliceAssumeCapacity(std.mem.asBytes(&head));
+        var pictures = font.pictures.iterator();
+        while (pictures.next()) |entry| {
+            const g = entry.value_ptr.*;
+            const kept: KeptGlyph = .{ .face = entry.key_ptr.face, .glyph = entry.key_ptr.glyph, .picture = .{ g.x0, g.y0, g.x1, g.y1, g.margin, g.u0, g.v0, g.u1, g.v1 } };
+            bytes.appendSliceAssumeCapacity(std.mem.asBytes(&kept));
+        }
+        bytes.appendSliceAssumeCapacity(font.pixels);
+
+        const cwd = std.Io.Dir.cwd();
+        if (std.fs.path.dirname(path)) |folder| try cwd.createDirPath(font.io, folder);
+        try cwd.writeFile(font.io, .{ .sub_path = path, .data = bytes.items });
+        font.unsaved = false;
     }
 
     pub fn deinit(font: *SdfFont) void {
@@ -106,6 +214,7 @@ pub const SdfFont = struct {
         font.row_height = 0;
         font.full = false;
         font.out_of_date = true;
+        font.unsaved = true;
     }
 
     /// Sends the atlas to the GPU again if glyphs have been added to it.
@@ -175,6 +284,7 @@ pub const SdfFont = struct {
             }
             for (0..height) |row| @memcpy(font.pixels[(font.pen_y + row) * atlas_size + font.pen_x ..][0..width], sdf[row * width ..][0..width]);
             font.out_of_date = true;
+            font.unsaved = true;
 
             // stb gives the picture's top-left corner relative to the pen, y downward.
             glyph.x0 = @as(f32, @floatFromInt(x_offset)) / face.cap_height_pixels;

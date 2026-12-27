@@ -74,6 +74,17 @@ pub fn above(point: Vec3) Camera {
     };
 }
 
+/// Where the flight that opens the app starts for it to end at `to`: far
+/// enough off that the globe is a few pixels in the window, and a quarter turn to
+/// the east, so that the globe grows while it turns the way the Earth does.
+pub fn approach(to: Camera) Camera {
+    return .{ .lon = camera_zig.wrapAngle(to.lon + std.math.pi / 2.0), .lat = to.lat, .distance = approach_distance };
+}
+
+/// In globe radii from its centre, from where the globe is some three
+/// pixels across in a window 800 pixels high.
+pub const approach_distance: f64 = 800;
+
 /// A smooth move of the camera from one view to another.
 ///
 /// Longitude and latitude each change steadily, the short way round, which
@@ -91,6 +102,19 @@ pub const Flight = struct {
     /// How much higher the camera is half-way than it would be without a
     /// climb, in the logarithm of its altitude.
     extra_height: f64,
+    easing: Easing = .in_and_out,
+
+    /// How the flight's progress goes with its time.
+    pub const Easing = enum {
+        /// Starts slowly, is fastest half-way and slows to a stop
+        /// (smoothstep): a move from one view at rest to another.
+        in_and_out,
+        /// Is fastest at the start and slows all the way to a stop (a
+        /// cubic ease-out): an arrival. As the altitude changes in its
+        /// logarithm, the globe grows by the greatest factor at first and
+        /// spends most of the time settling into the view.
+        out,
+    };
 
     /// `climb` is how high a flight goes for its length: the camera rises
     /// toward `climb` globe radii for every radian it travels round the
@@ -118,8 +142,11 @@ pub const Flight = struct {
 
     /// The view when `progress` of the flight's time has passed (0..1).
     pub fn at(flight: Flight, progress: f64) Camera {
-        // Starts slowly, is fastest half-way and slows to a stop.
-        const done = progress * progress * (3 - 2 * progress);
+        const left = 1 - progress;
+        const done = switch (flight.easing) {
+            .in_and_out => progress * progress * (3 - 2 * progress),
+            .out => 1 - left * left * left,
+        };
         const from = flight.from;
         const to = flight.to;
         const log_from = @log(from.altitude());
@@ -137,6 +164,31 @@ pub const Flight = struct {
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
+
+test "the opening flight comes in from far off and ends at the view" {
+    const to: Camera = .{ .lon = 3.0, .lat = 0.5, .distance = 2.5 };
+    const from = approach(to);
+    try testing.expect(from.distance > Camera.max_distance);
+    try testing.expect(from.lon >= -std.math.pi and from.lon <= std.math.pi);
+    var flight: Flight = .begin(from, to, 2, 0);
+    flight.easing = .out;
+    // Most of the way in the first half of the time, on the logarithmic
+    // scale that zooming goes by.
+    const half_way = @log(flight.at(0.5).altitude());
+    try testing.expect(half_way < @log(to.altitude()) + 0.2 * (@log(from.altitude()) - @log(to.altitude())));
+    // Nearer with every step, and never higher than it began.
+    var last = from.distance;
+    for (0..20) |_| {
+        const now = flight.advance(0.1);
+        try testing.expect(now.distance <= last + 1e-9);
+        last = now.distance;
+    }
+    try testing.expect(flight.isOver());
+    const end = flight.at(1);
+    try testing.expectApproxEqAbs(to.lon, end.lon, 1e-9);
+    try testing.expectApproxEqAbs(to.lat, end.lat, 1e-9);
+    try testing.expectApproxEqAbs(to.distance, end.distance, 1e-9);
+}
 const wf = @import("worldfile.zig");
 
 /// Where a point appears in a camera's view: across and up from the middle

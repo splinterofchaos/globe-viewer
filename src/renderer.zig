@@ -29,6 +29,7 @@ const texture = @import("texture.zig");
 const canvas_zig = @import("canvas.zig");
 const cursor_model = @import("cursor_model.zig");
 const graticule_zig = @import("graticule.zig");
+const heights_file = @import("heights_file.zig");
 const labels = @import("labels.zig");
 const lamp_zig = @import("lamp.zig");
 const Font = @import("text.zig").Font;
@@ -733,7 +734,13 @@ pub const Renderer = struct {
         // and if its file is missing, the globe is smooth and unlit.
         const terrain = r.terrain orelse texture.HeightTextures{ .heights = r.blank_map, .highest_ground = r.blank_map };
         const lit = render.terrain_lighting and r.terrain != null;
-        const heights_size = [4]f32{ @floatFromInt(terrain.heights.width), @floatFromInt(terrain.heights.height), if (lit) 1 else 0, 0 };
+        // Levels of the height map are counted from the texture's own
+        // level 0, which is not the map's while its fine levels are still
+        // being read.
+        const missing_levels: f32 = @floatFromInt(terrain.missing_levels);
+        const highest_first_level = @max(heights_file.coarse_level - missing_levels, 0);
+        const relief_level = @max(style.raised_relief_mip_level - missing_levels, 0);
+        const heights_size = [4]f32{ @floatFromInt(terrain.heights.width), @floatFromInt(terrain.heights.height), if (lit) 1 else 0, highest_first_level };
         // What the lamp does not supply, the ambient light does.
         const ambient = narrow(1 - std.math.clamp(render.lighting_intensity, 0, 1));
         // The lamp's place is kept in the camera's axes (lamp.zig), so it
@@ -808,14 +815,14 @@ pub const Renderer = struct {
             bindings.samplers[shd.SMP_land_cursor_sampler] = r.shadow_sampler;
             var vs_params: shd.FillVsParams = .{
                 .view_projection = view_projection,
-                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, 0, 0 },
+                .relief_shape = .{ raise_scale, relief_level, 0, 0 },
             };
             var fs_params: shd.FillFsParams = .{
                 .camera_position = camera_position,
                 .look = look,
                 .light = light,
                 // Land below sea level is lowered by the land's own scale.
-                .terrain = .{ raise_scale, raise_scale, style.raised_relief_mip_level, ambient },
+                .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
                 .heights_size = heights_size,
                 .cursor_ray = cursor.ray,
                 .cursor_ground = cursor.ground,
@@ -914,7 +921,7 @@ pub const Renderer = struct {
                 // is shaded by its own slopes, casts shadows and lies in
                 // the land's. With the floor switched off, the sea is a
                 // level sheet that the land's shadows fall on.
-                .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else style.raised_relief_mip_level, ambient },
+                .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else relief_level, ambient },
                 .heights_size = heights_size,
                 .cursor_ray = cursor.ray,
                 .cursor_ground = cursor.ground,
@@ -959,7 +966,7 @@ pub const Renderer = struct {
                 .view_projection = view_projection,
                 .camera_position = camera_position,
                 .viewport = viewport,
-                .relief_shape = .{ raise_scale, style.raised_relief_mip_level, style.depth_nudge * 3, 0 },
+                .relief_shape = .{ raise_scale, relief_level, style.depth_nudge * 3, 0 },
                 // In the order of `LineStyle`.
                 .colors = .{
                     dimmed(style.coast, full_brightness),
@@ -1012,7 +1019,7 @@ pub const Renderer = struct {
                 .view_projection = view_projection,
                 .camera_position = camera_position,
                 .relief_shape = if (names.drape)
-                    .{ raise_scale, style.raised_relief_mip_level, style.name_depth_nudge, 0 }
+                    .{ raise_scale, relief_level, style.name_depth_nudge, 0 }
                 else
                     .{ raise_scale, style.name_relief_mip_level, 0, 0 },
                 .sizes = .{ pixels_per_radian, smallest, style.name_tallest_on_screen * frame.height, narrow(names.strength) },

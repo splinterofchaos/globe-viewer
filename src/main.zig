@@ -47,6 +47,8 @@ const camera_zig = @import("camera.zig");
 const picking = @import("picking.zig");
 const renderer_zig = @import("renderer.zig");
 const texture = @import("texture.zig");
+const heights_file_zig = @import("heights_file.zig");
+const mipmap = @import("mipmap.zig");
 const text = @import("text.zig");
 const style = @import("style.zig");
 const canvas_zig = @import("canvas.zig");
@@ -157,6 +159,10 @@ const App = struct {
     cities: cities_zig.Layer = .{},
     /// The camera's move to a place that was found, while it lasts.
     flight: ?flight_zig.Flight = null,
+    /// Whether that flight is the one the app opens with. The cities wait
+    /// for it to land: keeping their names off the countries' costs most
+    /// with the whole globe in view, which is the middle of this flight.
+    arriving: bool = false,
 
     /// Country names. `countries` are the outlines and medial axes the
     /// names are fitted to; `fonts` is what the menu offers and
@@ -215,12 +221,31 @@ const App = struct {
     /// number on screen was last refreshed.
     frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
 
-    /// The height map takes a second or two to decode, so a second thread
-    /// does that while the app is already running.
+    /// The height map's coarse levels are read before the first frame;
+    /// its fine ones are hundreds of megabytes, which a second thread
+    /// reads (`readFineHeights`) while the app is already running.
     heights_thread: ?std.Thread = null,
-    /// Set by that thread when `decoded_heights` is ready (or has failed).
+    /// Set by that thread when `whole_heights` is ready (or has failed).
     heights_done: std.atomic.Value(bool) = .init(false),
-    decoded_heights: ?texture.Heights = null,
+    heights_file: std.Io.File = undefined,
+    coarse_heights: heights_file_zig.Coarse = undefined,
+    whole_heights: ?mipmap.Chain(u16) = null,
+    /// Its copy to the GPU, which is spread over many frames.
+    heights_upload: ?texture.HeightsUpload = null,
+
+    /// Laying out a font's names for the first time can take most of a
+    /// second, nearly all of it spent making its glyphs' distance fields
+    /// (unless they were kept from an earlier run: see `SdfFont.save`), so
+    /// a second thread does that (`layOutNamesApart`) while the map is
+    /// already on screen. While it runs, `name_font`'s atlas and
+    /// `name_vertices` are its own.
+    names_thread: ?std.Thread = null,
+    /// Set by that thread when it has finished.
+    names_done: std.atomic.Value(bool) = .init(false),
+    /// The countries as that thread prepared them, until `countries` takes them.
+    prepared_countries: ?[]labels.Country = null,
+    /// What `prepared_countries` is allocated from.
+    names_arena: std.heap.ArenaAllocator = undefined,
 };
 
 var app: App = undefined;
@@ -341,14 +366,11 @@ fn start() !void {
     }
     app.places = try places_zig.list(app.arena, app.meshes[1].world, app.regions, towns);
 
-    // The coarse map's outlines are plenty for placing names.
-    app.countries = try labels.prepareCountries(app.arena, app.gpa, app.meshes[0].world, .country);
-    for (app.countries, 0..) |*country, index| country.owner = @floatFromInt(index);
+    app.names_arena = .init(app.gpa);
     app.region_names = try .init(app.gpa, app.arena, app.regions);
 
-    // The map works without the height map (smooth and unlit), so it
-    // doesn't wait for it.
-    app.heights_thread = std.Thread.spawn(.{}, decodeHeights, .{}) catch null;
+    // The map works without the height map (smooth and unlit).
+    loadCoarseHeights() catch |err| std.log.err("could not use the height map: {s}", .{@errorName(err)});
 
     if (app.options.map_image) |path| useMapImage(path);
 
@@ -365,6 +387,17 @@ fn start() !void {
     }
     app.camera.lat = std.math.clamp(app.camera.lat, -Camera.max_lat, Camera.max_lat);
     app.camera.distance = std.math.clamp(app.camera.distance, Camera.min_distance, Camera.max_distance);
+    // The globe comes in to that view from far off, which also gives the
+    // names and the height map's fine levels the time they take to arrive.
+    // A view asked for on the command line is shown as it is.
+    const opening = app.settings.config.opening_flight_time;
+    if (opening > 0 and app.options.view == null) {
+        const view = app.camera;
+        app.camera = flight_zig.approach(view);
+        app.flight = .begin(app.camera, view, opening, 0);
+        app.flight.?.easing = .out;
+        app.arriving = true;
+    }
     app.target_altitude = app.camera.altitude();
 
     ime.install(sapp.win32GetHwnd());
@@ -396,25 +429,83 @@ fn readAsset(name: []const u8) ![]align(4) u8 {
     return error.FileNotFound;
 }
 
-/// Runs on the second thread.
-fn decodeHeights() void {
-    defer app.heights_done.store(true, .release);
-    const bytes = readAsset("heights.png") catch return;
-    defer app.gpa.free(bytes);
-    app.decoded_heights = texture.Heights.decode(app.gpa, bytes) catch null;
+/// Opens an asset, which is looked for next to the executable first and in
+/// the current directory second.
+fn openAsset(name: []const u8) !std.Io.File {
+    const cwd = std.Io.Dir.cwd();
+    const beside_exe = try std.fs.path.join(app.gpa, &.{ app.exe_dir, "assets", name });
+    defer app.gpa.free(beside_exe);
+    const in_cwd = try std.fs.path.join(app.gpa, &.{ "assets", name });
+    defer app.gpa.free(in_cwd);
+    return cwd.openFile(app.io, beside_exe, .{}) catch |err| switch (err) {
+        error.FileNotFound => cwd.openFile(app.io, in_cwd, .{}),
+        else => err,
+    };
 }
 
-/// Hands the decoded height map to the GPU once the second thread is done.
+/// Gives the renderer the terrain at the detail of the height map's coarse
+/// levels, and sets a second thread to reading the rest.
+fn loadCoarseHeights() !void {
+    const file = try openAsset("heights.bin");
+    errdefer file.close(app.io);
+    const coarse = try heights_file_zig.readCoarse(app.gpa, app.io, file);
+    app.renderer.terrain = .{
+        .heights = texture.fromHeights(coarse.heights),
+        .highest_ground = texture.fromHeights(coarse.highest),
+        .missing_levels = coarse.head.coarse_level,
+    };
+    app.heights_file = file;
+    app.coarse_heights = coarse;
+    app.heights_thread = std.Thread.spawn(.{}, readFineHeights, .{}) catch {
+        coarse.deinit(app.gpa);
+        file.close(app.io);
+        return;
+    };
+}
+
+/// Runs on the second thread.
+fn readFineHeights() void {
+    defer app.heights_done.store(true, .release);
+    app.whole_heights = heights_file_zig.readWhole(app.gpa, app.io, app.heights_file, app.coarse_heights) catch null;
+}
+
+/// Hands the whole height map to the GPU once the second thread has read
+/// it: in bands over the frames that follow, where that can be done.
 fn finishLoadingHeights() void {
-    const thread = app.heights_thread orelse return;
-    if (!app.heights_done.load(.acquire)) return;
-    thread.join();
-    app.heights_thread = null;
-    if (app.decoded_heights) |heights| {
-        app.renderer.terrain = heights.toTextures();
-        heights.deinit(app.gpa);
-        app.decoded_heights = null;
+    if (app.heights_thread) |thread| {
+        if (!app.heights_done.load(.acquire)) return;
+        thread.join();
+        app.heights_thread = null;
+        app.coarse_heights.deinit(app.gpa);
+        app.heights_file.close(app.io);
+        const whole = app.whole_heights orelse return;
+        app.heights_upload = .begin(sapp.getEnvironment().d3d11, whole);
+        if (app.heights_upload == null) showWholeHeights(texture.fromHeights(whole));
+        return;
     }
+    if (app.heights_upload) |*upload| {
+        if (upload.step(style.heights_upload_bytes_per_frame)) {
+            showWholeHeights(upload.toTexture());
+            app.heights_upload = null;
+        }
+    }
+}
+
+fn showWholeHeights(heights: texture.Texture) void {
+    const terrain = &app.renderer.terrain.?;
+    terrain.heights.deinit();
+    terrain.heights = heights;
+    terrain.missing_levels = 0;
+    // Giving back hundreds of megabytes takes tens of milliseconds, which
+    // the frame does not have.
+    const whole = app.whole_heights.?;
+    app.whole_heights = null;
+    const freeing = std.Thread.spawn(.{}, freeHeights, .{whole}) catch return whole.deinit(app.gpa);
+    freeing.detach();
+}
+
+fn freeHeights(whole: mipmap.Chain(u16)) void {
+    whole.deinit(app.gpa);
 }
 
 /// Makes an image file the map: it is wrapped around the globe in place of
@@ -441,6 +532,7 @@ const country_fills = fills: {
 /// Lays the country names out again whenever a setting they depend on has
 /// changed (at start-up, or from the menu).
 fn syncNames() void {
+    if (!takeNamesLaidOutApart()) return;
     const wanted = app.settings.names;
     const regions_wanted = app.settings.regions.show and app.settings.regions.names;
     if (app.names_shown) |shown| if (shown.sameAs(wanted) and regions_wanted == app.region_names_shown) return;
@@ -464,18 +556,65 @@ fn syncNames() void {
     const font = if (app.name_font) |*loaded| loaded else return;
 
     startRegionNames();
+    if (font_changed) {
+        app.names_done.store(false, .release);
+        if (std.Thread.spawn(.{}, layOutNamesApart, .{ font, wanted })) |thread| {
+            app.names_thread = thread;
+            return;
+        } else |_| {}
+    }
+    layOutNames(font, wanted);
+    showNames(font, wanted, font_changed);
+}
 
-    layOutNames(font, wanted) catch return;
-    if (font.full) {
-        // The atlas has filled up with glyphs of names as they were under
-        // earlier settings. Start it again with only the ones wanted now.
-        font.startAgain();
-        layOutNames(font, wanted) catch return;
-        if (font.full) std.log.warn("the font atlas is too small for all the names; some are left out", .{});
+/// Runs on the names' thread.
+fn layOutNamesApart(font: *SdfFont, wanted: Settings.Names) void {
+    defer app.names_done.store(true, .release);
+    layOutNames(font, wanted);
+    font.save();
+}
+
+/// Takes over what the names' thread has made, once it is done. False
+/// while it is still running.
+fn takeNamesLaidOutApart() bool {
+    const thread = app.names_thread orelse return true;
+    if (!app.names_done.load(.acquire)) return false;
+    thread.join();
+    app.names_thread = null;
+    if (app.name_font) |*font| showNames(font, app.names_shown.?, true);
+    return true;
+}
+
+/// Hands names that have been laid out to the renderer.
+fn showNames(font: *SdfFont, wanted: Settings.Names, font_changed: bool) void {
+    if (app.prepared_countries) |countries| {
+        app.countries = countries;
+        app.prepared_countries = null;
     }
     font.upload();
     app.renderer.setLabels(app.name_vertices.items);
     if (wanted.display_name == .endonym and font_changed) logMissingEndonyms(font, wanted.capitals);
+}
+
+/// Lays out every country's name into `name_vertices`, on whichever thread
+/// calls it. The first call also flattens the countries and finds their
+/// medial axes, which no setting changes.
+fn layOutNames(font: *SdfFont, wanted: Settings.Names) void {
+    if (app.countries.len == 0 and app.prepared_countries == null) {
+        // The coarse map's outlines are plenty for placing names.
+        const countries = labels.prepareCountries(app.names_arena.allocator(), app.gpa, app.meshes[0].world, .country) catch return;
+        for (countries, 0..) |*country, index| country.owner = @floatFromInt(index);
+        app.prepared_countries = countries;
+    }
+    const countries = app.prepared_countries orelse app.countries;
+    labels.build(app.gpa, &app.name_vertices, countries, font.forLabels(), wanted, name_colors) catch return;
+    if (font.full) {
+        // The atlas has filled up with glyphs of names as they were under
+        // earlier settings. Start it again with only the ones wanted now.
+        font.startAgain();
+        labels.build(app.gpa, &app.name_vertices, countries, font.forLabels(), wanted, name_colors) catch return;
+        if (font.full) std.log.warn("the font atlas is too small for all the names; some are left out", .{});
+    }
 }
 
 const name_colors: labels.Colors = .{
@@ -485,10 +624,6 @@ const name_colors: labels.Colors = .{
     .baseline = style.toBytes(style.name_baseline),
     .bounds = style.toBytes(style.name_bounds),
 };
-
-fn layOutNames(font: *SdfFont, wanted: Settings.Names) !void {
-    try labels.build(app.gpa, &app.name_vertices, app.countries, font.forLabels(), wanted, name_colors);
-}
 
 /// How long a frame may spend laying out regions' names, in milliseconds.
 const region_names_budget_ms = 4;
@@ -504,7 +639,7 @@ fn startRegionNames() void {
 /// Lays out a few more of the regions' names, until all have been.
 fn layOutRegionNames() void {
     const names = &app.region_names;
-    if (names.done()) return;
+    if (names.done() or app.names_thread != null) return;
     const font = if (app.name_font) |*loaded| loaded else return;
     if (font.full) return;
 
@@ -526,7 +661,9 @@ fn layOutRegionNames() void {
 fn loadNameFont(name: []const u8) !SdfFont {
     for (app.fonts) |font| {
         if (!std.mem.eql(u8, font.name, name)) continue;
-        return SdfFont.init(app.gpa, app.io, font.path, app.fallback_fonts);
+        // Its glyphs' distance fields are kept from one run to the next.
+        const kept = try std.fmt.allocPrint(app.arena, "{s}.sdf", .{font.name});
+        return SdfFont.init(app.gpa, app.io, font.path, app.fallback_fonts, try std.fs.path.join(app.arena, &.{ app.exe_dir, "cache", kept }));
     }
     return error.FontNotFound;
 }
@@ -566,12 +703,16 @@ fn loadImage(path: []const u8) !texture.Texture {
 }
 
 fn onCleanup() callconv(.c) void {
+    // Quitting in mid-flight keeps the view the flight was headed for.
+    const view = if (app.flight) |flight| flight.to else app.camera;
     app.settings.last_view = .{
-        .lon_degrees = std.math.radiansToDegrees(app.camera.lon),
-        .lat_degrees = std.math.radiansToDegrees(app.camera.lat),
-        .altitude = app.camera.altitude(),
+        .lon_degrees = std.math.radiansToDegrees(view.lon),
+        .lat_degrees = std.math.radiansToDegrees(view.lat),
+        .altitude = view.altitude(),
     };
     saveSettings();
+    // Glyphs that came later (regions' names, another display name) are kept too.
+    if (app.names_thread == null) if (app.name_font) |*font| font.save();
     sg.shutdown();
 }
 
@@ -608,7 +749,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
                 app.drag_velocity = .{};
                 app.drag_velocity.record(stm.sec(stm.now()), app.camera.lon, app.camera.lat);
                 app.zoom_anchor = null;
-                app.flight = null;
+                callOffFlight();
             }
         },
         .MOUSE_UP => if (event.mouse_button == .LEFT) {
@@ -643,7 +784,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
                 if (app.camera.pick(at, aspect())) |point| app.zoom_anchor = .{ .point = point, .cursor = at };
             }
             app.spin = .{ 0, 0 };
-            app.flight = null;
+            callOffFlight();
         },
         // A "+" that the key press below has not already acted on: one
         // that arrives only as a character, as from an input method
@@ -1192,6 +1333,13 @@ fn flyTo(place: places_zig.Place) void {
     app.spin = .{ 0, 0 };
 }
 
+/// Stops a flight where it is. The opening flight starts further off than
+/// the camera is otherwise let, so the camera is then brought within reach.
+fn callOffFlight() void {
+    app.flight = null;
+    app.target_altitude = @min(app.target_altitude, Camera.max_distance - 1);
+}
+
 fn update(dt: f64) void {
     const camera = &app.camera;
     updateEntered(@floatCast(dt));
@@ -1284,11 +1432,13 @@ fn drawFrameRate(dt: f64) void {
 /// Puts the name of what the cursor is on next to the cursor.
 /// PROTOTYPE.
 fn drawCities(dt: f32) void {
+    if (app.flight == null) app.arriving = false;
+    if (app.arriving) return;
     var arena: std.heap.ArenaAllocator = .init(app.gpa);
     defer arena.deinit();
     const shown = enteredFrame();
     var names: cities_zig.CountryNames = .{};
-    if (app.settings.names.show) {
+    if (app.settings.names.show and app.names_thread == null) {
         if (app.name_font) |font| {
             // The regions' names that the renderer draws.
             var region_names: std.ArrayList([]const labels.Vertex) = .empty;

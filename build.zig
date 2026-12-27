@@ -4,7 +4,7 @@
 //! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
 //!                      and the regions' endonyms in data/wikidata
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
-//! zig build heights    regenerate assets/heights.png from the Terrain Tiles data set (needs Python)
+//! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
 //! The files those last four make are not kept in version control. In a
@@ -17,6 +17,9 @@ const sokol = @import("sokol");
 
 /// Levels of detail baked from Natural Earth; see tools/bake.zig.
 const map_scales = [_][]const u8{ "50m", "10m" };
+
+/// What tools/bake_heights.py writes and tools/pack_heights.zig reads.
+const heights_png = "data/heights.png";
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
@@ -31,11 +34,30 @@ pub fn build(b: *std.Build) !void {
     bake_cities.setCwd(b.path("."));
     bake_cities.has_side_effects = true;
     cities_step.dependOn(&bake_cities.step);
-    const heights_step = b.step("heights", "Rebuild assets/heights.png from the Terrain Tiles data set (needs Python with numpy and Pillow)");
+    const heights_step = b.step("heights", "Rebuild assets/heights.bin from the Terrain Tiles data set (needs Python with numpy and Pillow)");
     const bake_heights = b.addSystemCommand(&.{ "python", "tools/bake_heights.py" });
     bake_heights.setCwd(b.path("."));
     bake_heights.has_side_effects = true;
-    heights_step.dependOn(&bake_heights.step);
+    // The script writes a PNG, which is then packed as the app reads it.
+    const pack_module = b.createModule(.{
+        .root_source_file = b.path("tools/pack_heights.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+        .imports = &.{.{ .name = "heights_file", .module = b.createModule(.{ .root_source_file = b.path("src/heights_file.zig") }) }},
+    });
+    pack_module.addIncludePath(b.path("third_party"));
+    pack_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    const pack_exe = b.addExecutable(.{ .name = "pack_heights", .root_module = pack_module });
+    const pack_step = b.step("pack-heights", "Rebuild assets/heights.bin from the PNG that `zig build heights` left in data");
+    for ([_]*std.Build.Step{ pack_step, heights_step }) |step| {
+        const pack = b.addRunArtifact(pack_exe);
+        pack.setCwd(b.path("."));
+        pack.addArgs(&.{ heights_png, "assets/heights.bin" });
+        pack.has_side_effects = true;
+        if (step == heights_step) pack.step.dependOn(&bake_heights.step);
+        step.dependOn(&pack.step);
+    }
     // Without the flags the app runs, with the system's cursor over land.
     const flags_step = b.step("flags", "Fetch each country's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
     const fetch_flags = b.addSystemCommand(&.{ "python", "tools/fetch_flags.py" });
@@ -48,7 +70,7 @@ pub fn build(b: *std.Build) !void {
     const maps_missing = !exists(b, "assets/regions.bin") or for (map_scales) |scale| {
         if (!exists(b, b.fmt("assets/world_{s}.bin", .{scale}))) break true;
     } else false;
-    const heights_missing = !exists(b, "assets/heights.png");
+    const heights_missing = !exists(b, "assets/heights.bin");
     const cities_missing = !exists(b, "assets/cities.tsv");
 
     // --- the app -----------------------------------------------------------
@@ -63,6 +85,8 @@ pub fn build(b: *std.Build) !void {
         .input = "src/shaders.glsl",
         .output = "shaders.zig",
         .slang = .{ .hlsl5 = true, .glsl410 = true, .glsl300es = true, .metal_macos = true, .wgsl = true },
+        // Direct3D gets its shaders compiled here, not each time the app starts.
+        .bytecode = true,
     });
 
     const app_module = b.createModule(.{
@@ -77,6 +101,7 @@ pub fn build(b: *std.Build) !void {
     });
     app_module.addIncludePath(b.path("third_party"));
     app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    if (target.result.os.tag == .windows) app_module.addCSourceFile(.{ .file = b.path("src/d3d11_texture.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
     addUtf8proc(b, app_module);
     addDelaunay(b, app_module);
@@ -93,7 +118,10 @@ pub fn build(b: *std.Build) !void {
     });
     if (maps_missing) install_assets.step.dependOn(bake_step);
     if (cities_missing) install_assets.step.dependOn(cities_step);
-    if (heights_missing) install_assets.step.dependOn(&b.addFail("assets/heights.png is missing. Make it with: zig build heights").step);
+    if (heights_missing) {
+        // Packing the PNG takes seconds; making the PNG downloads its tiles.
+        install_assets.step.dependOn(if (exists(b, heights_png)) pack_step else &b.addFail("assets/heights.bin is missing. Make it with: zig build heights").step);
+    }
     b.getInstallStep().dependOn(&install_assets.step);
 
     const run = b.addRunArtifact(exe);
@@ -104,7 +132,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/heights_file.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,

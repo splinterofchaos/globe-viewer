@@ -114,7 +114,8 @@ The gear drops down five sections; click one to open it.
   and which kinds of place are found (see "Searching for a place" below).
 - **Config**: zoom speed, hiding the gear and the search button until the
   cursor nears their corner ("Hide UI"), spinning and its half-life,
-  starting where you left off, a frames-per-second readout, capping the
+  starting where you left off, the opening flight's length, a
+  frames-per-second readout, capping the
   frame rate at the display's refresh rate, reset, and the "Sources and
   licences" dialogue (credits, provenance and licence texts; see "Credits"
   below).
@@ -128,12 +129,23 @@ Changes are saved as you make them, in `settings.json` next to the program
 (`zig-out/bin/settings.json`), and loaded at the next start. The file is
 plain JSON and can be edited by hand; delete it to go back to the defaults.
 
+The signed distance fields of the country names' glyphs take most of a
+second to make, so each name font's atlas is kept in a `cache` folder next
+to the program (about 4 MB a font) and loaded at the next start. The folder
+can be deleted at any time; it is made again.
+
+The app opens with a flight: the globe comes in from far off to the view
+it starts at, while the names and the height map's fine levels arrive.
+The cities wait for it to land.
+"Opening flight time" under Config sets its length; 0 starts at the view,
+as does a view given with `--view`.
+
 ## Running it on another computer
 
 Copy `globe.exe` and the `assets` folder (together, about 170 MB) from
 `zig-out/bin`; nothing needs installing. It needs 64-bit Windows 10 or 11
 and a graphics card that does Direct3D 11. Leave out `settings.json` (your
-own settings) and `globe.pdb` (debugging information). The attribution and
+own settings), the `cache` folder and `globe.pdb` (debugging information). The attribution and
 licence notices that binary redistribution requires travel with those two:
 `globe.exe` embeds SOURCES.md and the licence texts (shown by "Sources and
 licences"), and the fonts' licence is in `assets/fonts`. Build it with
@@ -165,10 +177,12 @@ what makes them. In a fresh copy of the project:
 - The cities (`assets/cities.tsv`) are made from Natural Earth's populated
   places, also in `data/ne`, by the first build; `zig build cities` does it
   again. It needs Python.
-- The height map (`assets/heights.png`) has to be asked for once, with
-  `zig build heights`. It downloads the Terrain Tiles it is made from
-  (about 210 MB, into `data/terrain-tiles`) and needs Python with numpy and
-  Pillow. Until it is there, the build stops and says so.
+- The height map (`assets/heights.bin`, about 360 MB) has to be asked for
+  once, with `zig build heights`. It downloads the Terrain Tiles it is made
+  from (about 210 MB, into `data/terrain-tiles`), stitches them into
+  `data/heights.png` and packs that for the app; it needs Python with numpy
+  and Pillow. Until it is there, the build stops and says so.
+  `zig build pack-heights` packs the PNG again without the download.
 
 Other steps: `zig build test` runs the unit tests.
 
@@ -225,6 +239,8 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/cursor_model.zig` | the cursors the app draws itself, as triangle meshes: a flag on a pole, a paper boat, a crab; how they turn to the pointer's course |
 | `src/cloth.zig` | the flag's cloth: a mass-spring grid stepped by Verlet integration |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
+| `src/heights_file.zig` | the height map's file: its mipmap chains ready for the GPU, coarse levels first |
+| `src/d3d11_texture.c` | a Direct3D texture filled a band of rows at a time, for the height map |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, in capitals if asked |
@@ -239,7 +255,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `tools/bake.zig`, `tools/endonyms.zig`, `tools/region_endonyms.zig` | turns Natural Earth data into `assets/world_*.bin` and `assets/regions.bin`; the table of the countries' endonyms; the join of the regions' endonyms |
 | `tools/fetch_region_endonyms.py` | fetches the regions' endonyms from Wikidata into `data/wikidata/region_endonyms.tsv` |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
-| `tools/bake_heights.py` | turns elevation tiles into `assets/heights.png` |
+| `tools/bake_heights.py`, `tools/pack_heights.zig` | turns elevation tiles into `data/heights.png`; packs that into `assets/heights.bin` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
 
@@ -259,8 +275,13 @@ Each frame the land is drawn first and the sea after it, so that the depth
 buffer keeps the sea from being worked out where land already covers it:
 lighting a pixel is the costly part of the frame.
 
-The terrain is one surface, described by `assets/heights.png`: the height
-of the land and the depth of the sea floor, one metre per step. The tiles
+The terrain is one surface, described by `assets/heights.bin`: the height
+of the land and the depth of the sea floor, one metre per step. The file
+holds the mipmap chains as the GPU takes them, so nothing is decoded at
+the start; its coarse levels (a few megabytes) are read before the first
+frame and the rest by a second thread, and then copied to the GPU a few
+megabytes a frame, so that no frame waits for it: for the first two
+thirds of a second the terrain is at the coarse levels' detail. The tiles
 it is made from stop at 85.05° of latitude; `tools/bake_heights.py` fills
 each polar cap beyond with a smooth surface that meets the measured ground
 at the cap's edge in height and slope. It is used for two things, the shape
@@ -635,8 +656,9 @@ the Natural Earth files are; bake again after it. The script's one table,
 (Canada, Belarus), and its report lists every region that keeps its
 English name, with the reason.
 
-`zig build heights` rebuilds the height map with `tools/bake_heights.py`;
-how it is made is described at the top of that file.
+`zig build heights` rebuilds the height map with `tools/bake_heights.py`
+(how it is made is described at the top of that file) and packs it with
+`tools/pack_heights.zig`.
 
 ## Credits
 

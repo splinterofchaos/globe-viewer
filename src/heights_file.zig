@@ -1,0 +1,211 @@
+//! assets/heights.bin: the height map as the app reads it, which is as the
+//! GPU takes it. `zig build heights` makes it (tools/pack_heights.zig) from
+//! the PNG that tools/bake_heights.py writes, so that starting the app
+//! costs neither the two seconds of inflating that PNG nor the building of
+//! the mipmap chains.
+//!
+//! The file is in three parts after its head, in the order the app wants
+//! them:
+//!
+//!   1. the highest-ground chain (highest_ground.zig), which is small;
+//!   2. the coarse levels of the heights' chain, from `coarse_level` on;
+//!   3. the fine levels, 0 up to `coarse_level`.
+//!
+//! The first two are a few megabytes and are read before the first frame,
+//! which therefore has the terrain's shape, light and shadows at the
+//! detail of level `coarse_level`. The third is hundreds of megabytes and
+//! comes in from another thread. Every value is a little-endian u16.
+
+const std = @import("std");
+const mipmap = @import("mipmap.zig");
+const highest_ground = @import("highest_ground.zig");
+const Allocator = std.mem.Allocator;
+const Chain = mipmap.Chain(u16);
+
+/// The level of the heights that the coarse part starts at, and that the
+/// highest-ground chain is made from: the finest that shadows are worked
+/// out from.
+pub const coarse_level = 3;
+
+pub const Head = extern struct {
+    magic: [8]u8 = file_magic,
+    /// The size of level 0 of the heights, and how many levels there are.
+    width: u32,
+    height: u32,
+    num_levels: u32,
+    coarse_level: u32 = coarse_level,
+    highest_num_levels: u32,
+    reserved: u32 = 0,
+
+    const file_magic = "GlobeHt1".*;
+
+    pub fn isValid(head: Head) bool {
+        return std.mem.eql(u8, &head.magic, &file_magic) and head.coarse_level < head.num_levels and
+            head.width > 0 and head.height > 0 and head.highest_num_levels > 0;
+    }
+
+    /// The size of a level of the heights.
+    pub fn levelSize(head: Head, level: u32) [2]u32 {
+        var size = [2]u32{ head.width, head.height };
+        for (0..level) |_| size = .{ @max(1, size[0] / 2), @max(1, size[1] / 2) };
+        return size;
+    }
+
+    /// How many pixels the levels from `first` up to `end` hold together.
+    fn pixelsIn(head: Head, first: u32, end: u32) usize {
+        var count: usize = 0;
+        for (first..end) |level| {
+            const size = head.levelSize(@intCast(level));
+            count += @as(usize, size[0]) * size[1];
+        }
+        return count;
+    }
+
+    /// Where each part is in the file, and how long, in bytes.
+    pub fn parts(head: Head) Parts {
+        const coarse_size = head.levelSize(head.coarse_level);
+        var highest_pixels: usize = 0;
+        var size = coarse_size;
+        for (0..head.highest_num_levels) |_| {
+            highest_pixels += @as(usize, size[0]) * size[1];
+            size = .{ @max(1, size[0] / 2), @max(1, size[1] / 2) };
+        }
+        const highest: Part = .{ .at = @sizeOf(Head), .len = highest_pixels * 2 };
+        const coarse: Part = .{ .at = highest.at + highest.len, .len = head.pixelsIn(head.coarse_level, head.num_levels) * 2 };
+        const fine: Part = .{ .at = coarse.at + coarse.len, .len = head.pixelsIn(0, head.coarse_level) * 2 };
+        return .{ .highest = highest, .coarse = coarse, .fine = fine };
+    }
+};
+
+pub const Part = struct { at: u64, len: usize };
+pub const Parts = struct {
+    highest: Part,
+    coarse: Part,
+    fine: Part,
+
+    pub fn fileSize(parts: Parts) u64 {
+        return parts.fine.at + parts.fine.len;
+    }
+};
+
+/// The file's bytes for a height map's chain and the highest-ground chain
+/// made from level `coarse_level` of it.
+pub fn pack(gpa: Allocator, heights: Chain, highest: Chain) ![]u8 {
+    const head: Head = .{ .width = heights.size[0], .height = heights.size[1], .num_levels = heights.num_levels, .highest_num_levels = highest.num_levels };
+    if (!head.isValid()) return error.HeightMapTooSmall;
+    const parts = head.parts();
+    const fine_pixels = parts.fine.len / 2;
+    std.debug.assert(highest.pixels.len * 2 == parts.highest.len and heights.pixels.len == fine_pixels + parts.coarse.len / 2);
+
+    const bytes = try gpa.alloc(u8, @intCast(parts.fileSize()));
+    @memcpy(bytes[0..@sizeOf(Head)], std.mem.asBytes(&head));
+    @memcpy(bytes[@intCast(parts.highest.at)..][0..parts.highest.len], std.mem.sliceAsBytes(highest.pixels));
+    @memcpy(bytes[@intCast(parts.coarse.at)..][0..parts.coarse.len], std.mem.sliceAsBytes(heights.pixels[fine_pixels..]));
+    @memcpy(bytes[@intCast(parts.fine.at)..][0..parts.fine.len], std.mem.sliceAsBytes(heights.pixels[0..fine_pixels]));
+    return bytes;
+}
+
+/// The file's bytes for a height map given as its pixels, `size[0]` to a row.
+pub fn packPixels(gpa: Allocator, pixels: []const u16, size: [2]u32) ![]u8 {
+    const heights = try mipmap.build(u16, 1, gpa, pixels, size, .average);
+    defer heights.deinit(gpa);
+    // A height map too small to have that level is of no use anyway.
+    if (heights.num_levels <= coarse_level) return error.HeightMapTooSmall;
+    const start = heights.level(coarse_level);
+    const highest = try highest_ground.build(gpa, start.pixels, start.size);
+    defer highest.deinit(gpa);
+    return pack(gpa, heights, highest);
+}
+
+/// What is read before the first frame.
+pub const Coarse = struct {
+    head: Head,
+    /// The heights from level `head.coarse_level` on.
+    heights: Chain,
+    highest: Chain,
+
+    pub fn deinit(coarse: Coarse, gpa: Allocator) void {
+        coarse.heights.deinit(gpa);
+        coarse.highest.deinit(gpa);
+    }
+};
+
+pub fn readCoarse(gpa: Allocator, io: std.Io, file: std.Io.File) !Coarse {
+    var head: Head = undefined;
+    try readAt(io, file, std.mem.asBytes(&head), 0);
+    if (!head.isValid()) return error.NotAHeightsFile;
+    const parts = head.parts();
+    if (try file.length(io) != parts.fileSize()) return error.NotAHeightsFile;
+
+    const highest = try gpa.alloc(u16, parts.highest.len / 2);
+    errdefer gpa.free(highest);
+    try readAt(io, file, std.mem.sliceAsBytes(highest), parts.highest.at);
+    const heights = try gpa.alloc(u16, parts.coarse.len / 2);
+    errdefer gpa.free(heights);
+    try readAt(io, file, std.mem.sliceAsBytes(heights), parts.coarse.at);
+
+    const coarse_size = head.levelSize(head.coarse_level);
+    return .{
+        .head = head,
+        .heights = .{ .pixels = heights, .size = coarse_size, .num_levels = head.num_levels - head.coarse_level, .channels = 1 },
+        .highest = .{ .pixels = highest, .size = coarse_size, .num_levels = head.highest_num_levels, .channels = 1 },
+    };
+}
+
+/// The whole chain of the heights: the fine levels from the file, and the
+/// coarse ones as they were read before.
+pub fn readWhole(gpa: Allocator, io: std.Io, file: std.Io.File, coarse: Coarse) !Chain {
+    const parts = coarse.head.parts();
+    const fine_pixels = parts.fine.len / 2;
+    const pixels = try gpa.alloc(u16, fine_pixels + coarse.heights.pixels.len);
+    errdefer gpa.free(pixels);
+    try readAt(io, file, std.mem.sliceAsBytes(pixels[0..fine_pixels]), parts.fine.at);
+    @memcpy(pixels[fine_pixels..], coarse.heights.pixels);
+    return .{ .pixels = pixels, .size = .{ coarse.head.width, coarse.head.height }, .num_levels = coarse.head.num_levels, .channels = 1 };
+}
+
+fn readAt(io: std.Io, file: std.Io.File, buffer: []u8, offset: u64) !void {
+    if (try file.readPositionalAll(io, buffer, offset) != buffer.len) return error.NotAHeightsFile;
+}
+
+test "the parts lie end to end, coarse levels before fine" {
+    const head: Head = .{ .width = 64, .height = 32, .num_levels = 7, .highest_num_levels = 4 };
+    try std.testing.expect(head.isValid());
+    try std.testing.expectEqual([2]u32{ 8, 4 }, head.levelSize(3));
+    const parts = head.parts();
+    // 8x4, 4x2, 2x1, 1x1 of highest ground, then the same of the heights.
+    try std.testing.expectEqual(Part{ .at = 32, .len = (32 + 8 + 2 + 1) * 2 }, parts.highest);
+    try std.testing.expectEqual(Part{ .at = 32 + 86, .len = (32 + 8 + 2 + 1) * 2 }, parts.coarse);
+    try std.testing.expectEqual(Part{ .at = 32 + 172, .len = (64 * 32 + 32 * 16 + 16 * 8) * 2 }, parts.fine);
+    try std.testing.expectEqual(@as(u64, 32 + 172 + 5376), parts.fileSize());
+}
+
+test "a packed chain comes back level for level" {
+    const gpa = std.testing.allocator;
+    var base: [64 * 32]u16 = undefined;
+    for (&base, 0..) |*pixel, i| pixel.* = @intCast((i * 37) % 60000);
+    const heights = try mipmap.build(u16, 1, gpa, &base, .{ 64, 32 }, .average);
+    defer heights.deinit(gpa);
+    const start = heights.level(coarse_level);
+    const highest = try mipmap.build(u16, 1, gpa, start.pixels, start.size, .highest);
+    defer highest.deinit(gpa);
+
+    const bytes = try pack(gpa, heights, highest);
+    defer gpa.free(bytes);
+    const head = std.mem.bytesToValue(Head, bytes[0..@sizeOf(Head)]);
+    try std.testing.expect(head.isValid());
+    const parts = head.parts();
+    try std.testing.expectEqual(bytes.len, parts.fileSize());
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(highest.pixels), bytes[@intCast(parts.highest.at)..][0..parts.highest.len]);
+    // The coarse part begins with level 3 and the fine part with level 0.
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(start.pixels), bytes[@intCast(parts.coarse.at)..][0 .. start.pixels.len * 2]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&base), bytes[@intCast(parts.fine.at)..][0 .. base.len * 2]);
+}
+
+test "a file with another head is refused" {
+    var head: Head = .{ .width = 64, .height = 32, .num_levels = 7, .highest_num_levels = 4 };
+    head.magic[0] = 'X';
+    try std.testing.expect(!head.isValid());
+    const too_small: Head = .{ .width = 4, .height = 2, .num_levels = 3, .highest_num_levels = 1 };
+    try std.testing.expect(!too_small.isValid());
+}

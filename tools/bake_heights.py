@@ -1,4 +1,4 @@
-"""Builds assets/heights.png, the height map the globe's shape and lighting are made from.
+"""Builds data/heights.png, the height map the globe's shape and lighting are made from.
 
 Source: the "Terrain Tiles" open data set (Mapzen/Tilezen's blend of SRTM,
 GMTED, ETOPO1 and others; land heights and sea-floor depths), in its
@@ -17,8 +17,10 @@ not fetched again, so a run that was interrupted picks up where it stopped.
 
 The tiles are in the web Mercator projection; this stitches them together
 and re-spaces the rows into the equirectangular projection the globe uses.
-Output: assets/heights.png, a 16-bit greyscale PNG, twice as wide as tall,
+Output: data/heights.png, a 16-bit greyscale PNG, twice as wide as tall,
 in which each step is one metre and `OFFSET` (below) means sea level.
+`zig build heights` then packs it into assets/heights.bin, the file the app
+reads (tools/pack_heights.zig).
 
 Web Mercator's square ends at 85.0511 degrees of latitude, and so do the
 tiles. Inside the two polar caps beyond it the height map is not measured
@@ -42,7 +44,7 @@ from PIL import Image
 SOURCE = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{x}/{y}.png"
 ZOOM = 6
 TILE_FOLDER = "data/terrain-tiles"
-OUTPUT = "assets/heights.png"
+OUTPUT = "data/heights.png"
 DOWNLOADS_AT_ONCE = 16
 
 TILE = 256

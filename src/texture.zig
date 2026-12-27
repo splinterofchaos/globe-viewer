@@ -2,6 +2,7 @@
 //! atlases, and the height map.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sg = @import("sokol").gfx;
 const highest_ground = @import("highest_ground.zig");
 const mipmap = @import("mipmap.zig");
@@ -9,7 +10,6 @@ const Allocator = std.mem.Allocator;
 
 // stb_image, compiled from src/stb.c
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u8;
-extern fn stbi_load_16_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels_in_file: *c_int, desired_channels: c_int) ?[*]u16;
 extern fn stbi_image_free(pixels: ?*anyopaque) void;
 
 pub const Texture = struct {
@@ -130,56 +130,86 @@ fn resize(gpa: Allocator, source: []const u8, source_size: [2]u32, dest_size: [2
     return dest;
 }
 
-/// The two textures made from the height map.
+/// The two textures made from the height map (heights_file.zig).
 pub const HeightTextures = struct {
     /// Land heights and sea depths.
     heights: Texture,
     /// The highest ground round about each place; see highest_ground.zig.
     highest_ground: Texture,
+    /// How many of the height map's finest levels `heights` is without:
+    /// its level 0 is the map's level `missing_levels`. Not 0 while only
+    /// the coarse part of the file has been read.
+    missing_levels: u32 = 0,
 };
 
-/// A decoded height map with its mipmap chain, ready to upload. Decoding is
-/// kept apart from uploading because it is slow enough (a second or two)
-/// to be worth doing on another thread, while the GPU may only be talked
-/// to from the main one.
-pub const Heights = struct {
+/// A chain of heights as a texture. Main thread only.
+pub fn fromHeights(chain: mipmap.Chain(u16)) Texture {
+    return upload(u16, chain, .R16);
+}
+
+/// A chain of heights on its way to the GPU a band of rows at a time, over
+/// many frames: handing hundreds of megabytes to the driver in one call
+/// takes a tenth of a second, a stall in the middle of whatever is moving.
+/// Only Direct3D is asked this way; elsewhere there is nothing to begin
+/// (`begin` gives null, and `fromHeights` does the whole job at once).
+/// Main thread only.
+pub const HeightsUpload = struct {
+    native: *anyopaque,
+    context: *const anyopaque,
     chain: mipmap.Chain(u16),
-    /// The highest ground round about each place, for cast shadows; see
-    /// highest_ground.zig. It is made from mip level `highest_first_level`
-    /// of the heights, the finest that shadows are worked out from.
-    highest: mipmap.Chain(u16),
+    /// The level being copied, and how many of its rows have been.
+    level: u32 = 0,
+    row: u32 = 0,
 
-    /// Matches HIGHEST_FIRST_LEVEL in shaders.glsl.
-    pub const highest_first_level = 3;
+    extern fn globe_d3d11_r16_texture(device: *const anyopaque, width: u32, height: u32, num_levels: u32) ?*anyopaque;
+    extern fn globe_d3d11_write_rows(context: *const anyopaque, texture: *anyopaque, level: u32, y: u32, rows: u32, width: u32, pixels: [*]const u16) void;
+    extern fn globe_d3d11_release(texture: *anyopaque) void;
 
-    /// Decodes a 16-bit greyscale PNG. Safe to call from any thread.
-    pub fn decode(gpa: Allocator, file_bytes: []const u8) !Heights {
-        var width: c_int = 0;
-        var height: c_int = 0;
-        var channels_in_file: c_int = 0;
-        const decoded = stbi_load_16_from_memory(file_bytes.ptr, @intCast(file_bytes.len), &width, &height, &channels_in_file, 1) orelse
-            return error.UnsupportedImage;
-        defer stbi_image_free(decoded);
-        const size = [2]u32{ @intCast(width), @intCast(height) };
-
-        const chain = try mipmap.build(u16, 1, gpa, decoded[0 .. @as(usize, size[0]) * size[1]], size, .average);
-        errdefer chain.deinit(gpa);
-        // A height map too small to have that level is of no use anyway.
-        if (chain.num_levels <= highest_first_level) return error.HeightMapTooSmall;
-        const start = chain.level(highest_first_level);
-        return .{ .chain = chain, .highest = try highest_ground.build(gpa, start.pixels, start.size) };
+    /// `direct3d` is sokol's device and its immediate context, both null
+    /// with another backend. `chain` has to outlive the upload.
+    pub fn begin(direct3d: anytype, chain: mipmap.Chain(u16)) ?HeightsUpload {
+        if (builtin.os.tag != .windows) return null;
+        const device = direct3d.device orelse return null;
+        const context = direct3d.device_context orelse return null;
+        const native = globe_d3d11_r16_texture(device, chain.size[0], chain.size[1], chain.num_levels) orelse return null;
+        return .{ .native = native, .context = context, .chain = chain };
     }
 
-    /// Main thread only.
-    pub fn toTextures(heights: Heights) HeightTextures {
+    /// Copies some `bytes` more. True once the whole chain is copied.
+    pub fn step(upload_: *HeightsUpload, bytes: usize) bool {
+        var left = bytes;
+        while (upload_.level < upload_.chain.num_levels) {
+            const level = upload_.chain.level(upload_.level);
+            const row_bytes = @as(usize, level.size[0]) * 2;
+            const rows: u32 = @intCast(@min(@max(left / row_bytes, 1), level.size[1] - upload_.row));
+            const from = level.pixels[@as(usize, upload_.row) * level.size[0] ..];
+            globe_d3d11_write_rows(upload_.context, upload_.native, upload_.level, upload_.row, rows, level.size[0], from.ptr);
+            upload_.row += rows;
+            if (upload_.row == level.size[1]) {
+                upload_.level += 1;
+                upload_.row = 0;
+            }
+            left -|= rows * row_bytes;
+            if (left == 0) break;
+        }
+        return upload_.level == upload_.chain.num_levels;
+    }
+
+    /// Gives the texture to sokol, which keeps it.
+    pub fn toTexture(upload_: HeightsUpload) Texture {
+        defer globe_d3d11_release(upload_.native);
+        const image = sg.makeImage(.{
+            .width = @intCast(upload_.chain.size[0]),
+            .height = @intCast(upload_.chain.size[1]),
+            .num_mipmaps = @intCast(upload_.chain.num_levels),
+            .pixel_format = .R16,
+            .d3d11_texture = upload_.native,
+        });
         return .{
-            .heights = upload(u16, heights.chain, .R16),
-            .highest_ground = upload(u16, heights.highest, .R16),
+            .image = image,
+            .view = sg.makeView(.{ .texture = .{ .image = image } }),
+            .width = upload_.chain.size[0],
+            .height = upload_.chain.size[1],
         };
-    }
-
-    pub fn deinit(heights: Heights, gpa: Allocator) void {
-        heights.chain.deinit(gpa);
-        heights.highest.deinit(gpa);
     }
 };
