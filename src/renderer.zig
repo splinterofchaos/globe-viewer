@@ -753,7 +753,7 @@ pub const Renderer = struct {
         // dimmed and greyed (`look`). The entered country, the sea and
         // the lakes keep the globe's brightness and colour (`full_look`).
         const regions = frame.settings.regions;
-        const entered: ?Entered = if (frame.entered) |e| (if (regions.show and e.amount > 0) e else null) else null;
+        const entered: ?Entered = if (frame.entered) |e| (if (e.amount > 0) e else null) else null;
         const entered_amount: f32 = if (entered) |e| e.amount else 0;
         const full_brightness = narrow(render.brightness);
         const rest = std.math.lerp(1, narrow(regions.other_land_brightness), entered_amount);
@@ -898,7 +898,7 @@ pub const Renderer = struct {
             // place of the country's: two meshes of the same ground would
             // each show through the other.
             const country = if (entered) |e| countryIn(mesh.world, e.code) else null;
-            const region_indices: ?sg.Buffer = if (entered) |e| (if (regions.colors and country != null) e.regions.entered.?.indices else null) else null;
+            const region_indices: ?sg.Buffer = if (entered) |e| (if (country != null) e.regions.entered.?.indices else null) else null;
             const all = mesh.country_indices;
             if (region_indices != null) {
                 // Every country's triangles but its own: what lies between its runs.
@@ -1049,10 +1049,10 @@ pub const Renderer = struct {
 
             // The borders between the regions of the country that has been
             // entered, undimmed.
-            if (entered) |e| if (regions.borders) if (e.regions.entered.?.lines) |lines| {
+            if (entered) |e| if (e.regions.entered.?.lines) |lines| {
                 bindings.vertex_buffers[1] = lines;
                 var color = dimmed(style.region_border, full_brightness);
-                color[3] *= narrow(regions.border_strength) * e.amount;
+                color[3] *= e.amount;
                 params.colors[@intFromEnum(LineStyle.region_border)] = color;
                 sg.applyBindings(bindings);
                 sg.applyUniforms(shd.UB_line_vs_params, sg.asRange(&params));

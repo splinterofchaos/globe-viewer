@@ -585,7 +585,7 @@ const country_fills = fills: {
 fn syncNames() void {
     if (!takeNamesLaidOutApart()) return;
     const wanted = app.settings.names;
-    const regions_wanted = app.settings.regions.show and app.settings.regions.names;
+    const regions_wanted = app.settings.regions.names;
     if (app.names_shown) |shown| if (shown.sameAs(wanted) and regions_wanted == app.region_names_shown) return;
     app.names_shown = wanted;
     app.region_names_shown = regions_wanted;
@@ -715,6 +715,14 @@ fn loadNameFont(name: []const u8) !SdfFont {
         // Its glyphs' distance fields are kept from one run to the next.
         const kept = try std.fmt.allocPrint(app.arena, "{s}.sdf", .{font.name});
         return SdfFont.init(app.gpa, app.io, font.path, app.fallback_fonts, try std.fs.path.join(app.arena, &.{ app.exe_dir, "cache", kept }));
+    }
+    // A font that this computer lacks: one that every Windows has, and
+    // failing that the app's own.
+    for ([_][]const u8{ fonts_zig.windows_fallback_name, fonts_zig.default_name }) |instead| {
+        if (std.mem.eql(u8, name, instead)) continue;
+        for (app.fonts) |font| {
+            if (std.mem.eql(u8, font.name, instead)) return loadNameFont(instead);
+        }
     }
     return error.FontNotFound;
 }
@@ -1107,7 +1115,7 @@ fn onFrame() callconv(.c) void {
         .oceans = search.oceans,
         .seas = search.seas,
         .lakes = search.lakes,
-        .regions = search.regions and app.settings.regions.show,
+        .regions = search.regions,
         .cities = search.cities and app.settings.cities.show,
         .endonyms = search.endonyms,
     }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
@@ -1325,7 +1333,6 @@ const click_slack = 4;
 fn clickGlobe() void {
     const was = app.entered;
     app.entered = null;
-    if (!app.settings.regions.show) return;
     const point = app.camera.pick(cursor() orelse return, aspect()) orelse return;
     const lon_lat = camera_zig.toLonLatDegrees(point);
     const world = app.meshes[1].world;
@@ -1338,7 +1345,7 @@ fn clickGlobe() void {
 /// Brings the country that is drawn as entered toward the one the user
 /// has entered: what was entered fades out, then what is fades in.
 fn updateEntered(dt: f32) void {
-    const wanted: ?[4]u8 = if (app.settings.regions.show) app.entered else null;
+    const wanted: ?[4]u8 = app.entered;
     const same = if (wanted) |code| (if (app.entered_shown) |shown| std.mem.eql(u8, &code, &shown) else false) else app.entered_shown == null;
     const step = if (style.enter_time > 0) dt / style.enter_time else 1;
     if (same) {
@@ -1489,7 +1496,7 @@ fn update(dt: f64) void {
             app.hovered = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
             // In the country that has been entered, the region is named too.
             const regions = app.settings.regions;
-            if (app.hovered) |hit| if (app.entered_shown) |code| if (regions.show and regions.in_name_tag) {
+            if (app.hovered) |hit| if (app.entered_shown) |code| if (regions.in_name_tag) {
                 const feature = world.features[hit.feature];
                 if (feature.kind == .country and std.mem.eql(u8, &feature.code, &code)) {
                     app.hovered_region = picking.pickRegion(app.regions, code, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
@@ -1564,7 +1571,7 @@ fn drawCities(dt: f32) void {
 /// The country that is drawn as entered, for the renderer; null while none is.
 fn enteredFrame() ?renderer_zig.Entered {
     const code = app.entered_shown orelse return null;
-    if (!app.settings.regions.show or app.entered_amount <= 0) return null;
+    if (app.entered_amount <= 0) return null;
     var name_owner: f32 = -1;
     for (app.countries) |country| {
         if (std.mem.eql(u8, &country.code, &code)) name_owner = country.owner;

@@ -19,6 +19,8 @@ pub const Font = struct {
 
 /// The font the app ships with, and the one used when a chosen font is missing.
 pub const default_name = "NotoSans-Medium";
+/// A font that every Windows has, used before that one when a chosen font is missing.
+pub const windows_fallback_name = "Times New Roman";
 
 const windows_folder = "C:\\Windows\\Fonts";
 const windows_fonts = [_][2][]const u8{

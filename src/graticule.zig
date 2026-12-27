@@ -104,21 +104,21 @@ test "the dashed circles are switched singly and are more opaque than the grid" 
 }
 
 test "the equator is a line of the grid until it is given a size or a colour" {
-    try std.testing.expectEqual(@as(f32, 1), parameters(.{}, 0.1, 1).named[0]);
+    try std.testing.expectEqual(@as(f32, 1), parameters(.{ .equator_size = 1 }, 0.1, 1).named[0]);
     try std.testing.expectEqual(@as(f32, 3), parameters(.{ .equator_size = 3 }, 0.1, 1).named[0]);
     try std.testing.expectEqual(@as(f32, style.equator_size_max), parameters(.{ .equator_size = 99 }, 0.1, 1).named[0]);
 
     // The designed colours differ over water and land, and the equator has the grid's.
     inline for (.{ false, true }) |over_land| {
-        const designed = colors(.{ .over_land = true }, over_land);
+        const designed = colors(.{ .show = true, .over_land = true, .strength = 0.5, .equator_color = null }, over_land);
         const of_style = if (over_land) style.graticule_over_land else style.graticule;
         try std.testing.expectEqual(of_style, designed.lines);
         try std.testing.expectEqual(of_style[0..3].*, designed.equator[0..3].*);
     }
-    const red = colors(.{ .equator_color = .{ 1, 0, 0 } }, false);
+    const red = colors(.{ .show = true, .strength = 0.5, .equator_color = .{ 1, 0, 0 } }, false);
     try std.testing.expectEqual(style.graticule, red.lines);
     try std.testing.expectEqual([3]f32{ 1, 0, 0 }, red.equator[0..3].*);
-    const green = colors(.{ .color = .{ 0, 1, 0 }, .over_land = true }, true);
+    const green = colors(.{ .show = true, .strength = 0.5, .color = .{ 0, 1, 0 }, .equator_color = null, .over_land = true }, true);
     try std.testing.expectEqual([4]f32{ 0, 1, 0, style.graticule_over_land[3] }, green.lines);
     try std.testing.expectEqual([3]f32{ 0, 1, 0 }, green.equator[0..3].*);
 }
@@ -133,10 +133,10 @@ test "the dash period is a length on screen" {
 }
 
 test "the layer is drawn where its switches say" {
-    try std.testing.expectEqual(style.graticule[3], opacity(.{}, false));
-    try std.testing.expectEqual(@as(f32, 0), opacity(.{}, true));
-    try std.testing.expectEqual(style.graticule_over_land[3], opacity(.{ .over_land = true }, true));
+    try std.testing.expectEqual(style.graticule[3], opacity(.{ .show = true, .over_land = false, .strength = 0.5 }, false));
+    try std.testing.expectEqual(@as(f32, 0), opacity(.{ .show = true, .over_land = false, .strength = 0.5 }, true));
+    try std.testing.expectEqual(style.graticule_over_land[3], opacity(.{ .show = true, .over_land = true, .strength = 0.5 }, true));
     try std.testing.expectEqual(@as(f32, 0), opacity(.{ .show = false, .over_land = true }, true));
-    try std.testing.expectEqual(@as(f32, 0), opacity(.{ .show = false }, false));
-    try std.testing.expectEqual(@as(f32, 0), opacity(.{ .strength = 0 }, false));
+    try std.testing.expectEqual(@as(f32, 0), opacity(.{ .show = false, .over_land = false }, false));
+    try std.testing.expectEqual(@as(f32, 0), opacity(.{ .show = true, .over_land = false, .strength = 0 }, false));
 }

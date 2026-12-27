@@ -77,17 +77,16 @@ The gear drops down five sections; click one to open it.
   - **Map**: a slider from the satellite map (NASA's Blue Marble, with the
     borders and names over it) to the political one, which between the two
     washes the countries' colours (and an entered country's regions') over
-    the picture that strongly; borders and coastlines; and, for the
-    political map, the map picture if one was dropped on the window.
-  - **Names**: whether countries have their names on them, and the display
-    name: English, or endonyms (each country's name in its own language,
-    and each region's in its country's).
+    the picture that strongly; borders and coastlines; whether countries
+    have their names on them, and the display name: English, or endonyms
+    (each country's name in its own language, and each region's in its
+    country's); and, for the political map, the map picture if one was
+    dropped on the window.
   - **Calligraphy**: all capitals ("ALLCAPS"), opacity, halo and smallest size of the
     names, how each is fitted to its country (see "Country names" below),
     and their font.
-  - **Regions**: whether a click enters a country; how bright and how
-    coloured the other countries stay beside it; whether its regions are
-    coloured, have borders and names; how much of its opacity the country's
+  - **Regions**: how bright and how
+    coloured the other countries stay beside it; whether its regions have names; how much of its opacity the country's
     own name keeps behind theirs.
   - **Cities**: markers and names, how names share the map with country
     names, and whether cities wait until a country is entered.

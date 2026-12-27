@@ -7,6 +7,9 @@
 //!
 //! To add a setting: give it a field and a default here, a control in
 //! menu.zig, and use the value wherever it applies.
+//!
+//! The defaults are what a build with no settings file starts from: a
+//! release on someone else's computer, and a build in another checkout.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -29,15 +32,15 @@ pub const Settings = struct {
     /// How the globe is drawn. The numbers are multipliers: 1 is "as designed".
     /// (They are f64 only so that 0.85 is written to the file as 0.85.)
     pub const Render = struct {
-        brightness: f64 = 0.85,
-        color_strength: f64 = 1.0,
+        brightness: f64 = 0.95,
+        color_strength: f64 = 1.1,
         /// What the globe is covered with, between a picture of the Earth
         /// from space (0: satellite_file.zig) and the political map (1).
         /// Between the two the countries' colours, and an entered
         /// country's regions', are washed over the picture that strongly.
         political: f64 = 1,
         borders: bool = true,
-        border_width: f64 = 1.0,
+        border_width: f64 = 1.39,
         /// Light the terrain from the height map (assets/heights.bin): one
         /// light shines on the raised land and the sunken sea floor, which
         /// shows the slopes of the mountains in detail and makes them cast
@@ -47,23 +50,23 @@ pub const Settings = struct {
         /// globe's centre as the camera sees it (x toward the right of the
         /// screen, y toward the top, z toward the camera), and its height
         /// above the globe's surface in globe radii.
-        lamp_direction: [3]f64 = .{ -0.5, 0.5, 0.7071 },
-        lamp_height: f64 = 10,
+        lamp_direction: [3]f64 = .{ 0.1902, 0.4083, 0.8928 },
+        lamp_height: f64 = 0.75,
         /// How strong the light and shade are: 0 leaves the map in flat
         /// colours, 1 leaves whatever the lamp does not reach black. (The
         /// rest of the light is ambient light, which comes from everywhere
         /// and so reaches into the shadows.)
-        lighting_intensity: f64 = 0.5,
+        lighting_intensity: f64 = 0.33,
         /// How many times taller than life the land stands out from the
         /// globe, and how many times deeper the sea floor is sunk into it;
         /// 0 leaves that part of the globe perfectly smooth.
-        land_height: f64 = 25,
+        land_height: f64 = 22,
         /// Show the sea floor: sunk, and lit like the land. When off,
         /// the sea is plain flat water.
-        sea_floor: bool = true,
-        sea_depth: f64 = 25,
+        sea_floor: bool = false,
+        sea_depth: f64 = 22,
         /// The haze at the globe's edge and the glow around it.
-        glow: f64 = 0.5,
+        glow: f64 = 1,
         /// An image wrapped around the globe in place of the plain sea; empty for none.
         map_image: []const u8 = "",
     };
@@ -73,7 +76,7 @@ pub const Settings = struct {
     pub const Names = struct {
         show: bool = true,
         /// One of the fonts that fonts.zig finds, by name.
-        font: []const u8 = "NotoSans-Medium",
+        font: []const u8 = "Bookman Old Style",
         capitals: bool = true,
         /// Which of a country's names is written, and of a region's. An
         /// endonym (its name in the country's own language: "日本" for
@@ -83,57 +86,57 @@ pub const Settings = struct {
         /// How opaque the glyphs are, and how opaque the halo under them
         /// (a soft patch of the country's own colour, which covers the
         /// shading of the mountains there).
-        strength: f64 = 0.8,
-        halo: f64 = 0.7,
+        strength: f64 = 1,
+        halo: f64 = 0.33,
         /// Names whose cap height would be less than this many
         /// pixels are left out until you zoom in.
-        smallest: f64 = 9,
+        smallest: f64 = 12,
         /// Lay the names on the terrain itself, so that they follow every
         /// rise and are hidden by mountains in front of them. When off,
         /// they lie on a smoothed version of it and are drawn over everything.
-        drape: bool = false,
+        drape: bool = true,
 
         /// How much the baseline (the path through the country's medial
         /// axis that its name is written along) is smoothed: the distance
         /// over which each of its points is averaged with its neighbours,
         /// as a share of the path's length.
-        smoothing: f64 = 0.12,
+        smoothing: f64 = 0.08,
         /// How far the baseline's ends, which run out into the country's
         /// corners, are cut back before the line is carried straight on to
         /// the border: up to this many times the country's width at the
         /// cut. 0 leaves the ends as they are.
-        end_trim: f64 = 1.5,
+        end_trim: f64 = 2.25,
         /// The most a baseline may change direction from one end of a name
         /// to the other, in degrees: altogether, and for each gap between
         /// the name's grapheme clusters (so "MALI", with three gaps, may turn three
         /// times the second figure).
-        max_turn: f64 = 45,
-        max_turn_per_cluster: f64 = 10,
+        max_turn: f64 = 142,
+        max_turn_per_cluster: f64 = 11,
         /// The steepest a name may be tilted away from level (along the
         /// parallel of latitude), in degrees. 90 allows any direction.
-        max_tilt: f64 = 90,
+        max_tilt: f64 = 64,
         /// Where the baseline bends, a name's bounds may be no taller than
         /// this many times the radius of the bend. Less keeps tall glyphs
         /// off tight bends, where they would be squeezed on the inside and
         /// stretched on the outside.
-        bend_limit: f64 = 0.5,
+        bend_limit: f64 = 0.51,
         /// How far the text bounds may cross the border, as a share of the
         /// radius of the largest circle that fits inside the country.
-        overlap: f64 = 0.1,
+        overlap: f64 = 0.13,
         /// The share of the text bounds' height that is left empty.
-        margin: f64 = 0.35,
+        margin: f64 = 0.15,
         /// The greatest cap height, as a share of the diameter of
         /// the largest circle that fits inside the country.
-        tallest: f64 = 0.3,
+        tallest: f64 = 0.45,
         /// How much a long name counts for against a tall one when the
         /// text bounds are chosen: at 0 the cap height is as great as it
         /// can be, wherever that is; at 1 the name spans as much of the
         /// baseline as it can, however small that makes it.
-        span_weight: f64 = 0.5,
+        span_weight: f64 = 0.72,
         /// The most tracking (space added between two grapheme clusters)
         /// to make a name span its text bounds, in cap heights. 0 adds
         /// none.
-        max_tracking: f64 = 1.5,
+        max_tracking: f64 = 0.54,
         /// The most lines a name may be broken into (line_breaks.zig). 1
         /// keeps every name on one line.
         max_lines: f64 = 3,
@@ -143,12 +146,12 @@ pub const Settings = struct {
         /// cap height, so 0.2 adds a line only where that makes the
         /// glyphs a fifth taller. 0 breaks a name wherever that scores at
         /// all better.
-        line_break_penalty: f64 = 0.2,
+        line_break_penalty: f64 = 0.16,
         /// The clear space between two lines of a name, in cap heights.
         line_gap: f64 = 0.35,
         /// The steepest a name of several lines may be tilted away from
         /// level, in degrees (and never steeper than `max_tilt`).
-        max_block_tilt: f64 = 30,
+        max_block_tilt: f64 = 56,
         /// Draw the medial axes, baselines and text bounds themselves, to
         /// see what the settings above are doing.
         show_fit: bool = false,
@@ -171,14 +174,6 @@ pub const Settings = struct {
     /// are shown and the land of the other countries is dimmed and greyed,
     /// until a click anywhere else.
     pub const Regions = struct {
-        /// Whether a click enters a country at all.
-        show: bool = true,
-        /// Whether each region is painted in a colour of its own.
-        colors: bool = true,
-        /// The lines between the regions.
-        borders: bool = true,
-        /// How strongly those lines are drawn, 0 to 1.
-        border_strength: f64 = 1,
         names: bool = true,
         /// How much of its opacity the country's own name keeps once the
         /// names of its regions are readable.
@@ -192,12 +187,18 @@ pub const Settings = struct {
         in_name_tag: bool = true,
     };
 
-    /// PROTOTYPE (branch cities-test). City markers and names; cities.zig.
+    /// City markers and names; cities.zig.
     pub const Cities = struct {
         show: bool = true,
-        /// What a city's name does about the country names it shares the
-        /// map with.
-        country_names: CountryNames = .avoid,
+        /// Whether a city is shown where it overlaps a country's or a
+        /// region's name. When off, a city whose marker lies on such a
+        /// name's glyphs is left out, and a city's name moves to a side of
+        /// its marker that is clear, or is left out if none is. A capital
+        /// is shown in any case.
+        over_country_names: bool = true,
+        /// Whether a city is shown where its name or marker overlaps
+        /// another city's.
+        over_other_cities: bool = false,
         /// Places appear this many zoom levels sooner than Natural Earth's
         /// cartographers rank them (or later, below zero).
         sooner: f64 = 0,
@@ -205,50 +206,39 @@ pub const Settings = struct {
         least_population: Population = .any,
         /// Whether cities are left out until a country is entered. Once one
         /// is, only its cities are shown in any case.
-        only_in_entered_country: bool = false,
-        capital_mark: Mark = .square,
+        only_in_entered_country: bool = true,
+        capital_mark: Mark = .star,
         /// The scale of the markers; 1 is "as designed".
         marker_size: f64 = 1,
         /// Markers of four sizes, by population: under 100,000, under a
         /// million, under five million, and more.
         size_by_population: bool = true,
         /// How opaque the light edge round a name's glyphs is.
-        halo: f64 = 0.3,
+        halo: f64 = 0.08,
 
-        pub const CountryNames = enum {
-            /// Drawn over them.
-            over,
-            /// A name keeps off their ink; a capital that cannot is written
-            /// where it covers the least.
-            avoid,
-            /// And a place whose marker lies on their ink is left out,
-            /// unless it is a capital.
-            avoid_markers_too,
-        };
         pub const Population = enum { any, hundred_thousand, half_million, million, five_million };
         pub const Mark = enum { square, star, ring };
     };
 
     /// The graticule: meridians and parallels at a fixed spacing, and the
-    /// five named circles of latitude (graticule.zig). The defaults are the
-    /// grid that the sea alone had before the land could have it.
+    /// five named circles of latitude (graticule.zig).
     pub const Graticule = struct {
-        show: bool = true,
+        show: bool = false,
         /// Whether it is drawn over the countries too. Seas and lakes
         /// have it wherever it is shown.
-        over_land: bool = false,
+        over_land: bool = true,
         /// The angle between adjacent meridians, and between adjacent parallels.
         spacing: Spacing = .deg_15,
         /// The opacity of the lines, 0 to 1, as a share of the designed one.
-        strength: f64 = 0.5,
+        strength: f64 = 0.37,
         /// The lines' colour (red, green and blue as sRGB, 0 to 1). Null
         /// for the designed colours: white over water, and the colour of
         /// the borders over land.
         color: ?[3]f64 = null,
         /// The equator's width, in widths of a line of the grid.
-        equator_size: f64 = 1,
+        equator_size: f64 = 6.35,
         /// The equator's colour; null for that of the grid's lines.
-        equator_color: ?[3]f64 = null,
+        equator_color: ?[3]f64 = .{ 0.8833, 0, 0 },
         /// The other named circles are dashed, and drawn wider and more
         /// opaque than the grid's lines. The Tropics of Cancer and
         /// Capricorn.
@@ -281,18 +271,18 @@ pub const Settings = struct {
         /// floor when that is shown.
         model: bool = true,
         /// The scale of that model; at 1 a flag is 18 logical pixels high.
-        size: f64 = 1,
+        size: f64 = 4,
         /// The speed of the wind that the flag's cloth flies in, as a
         /// multiple of the designed one. At 0 the flag hangs.
         wind: f64 = 1,
         /// How fast the boat and the crab come round to the pointer's
         /// course, as a multiple of the designed rates. At 0 they keep
         /// the way they face.
-        turn_speed: f64 = 1,
+        turn_speed: f64 = 1.5,
         /// How many pixels the pointer has to travel before the boat and
         /// the crab take its new course: less follows every small motion,
         /// more steadies them.
-        turn_travel: f64 = 6,
+        turn_travel: f64 = 2,
         /// The cursor casts a shadow in the lamp's light ("Terrain
         /// lighting"), from where its hot spot touches the map.
         shadow: bool = true,
@@ -300,19 +290,19 @@ pub const Settings = struct {
         /// many times as tall: stretched from its hot spot along its body
         /// and no wider. At 3 the shadow is that of a flag on a pole three
         /// times the height of the one drawn.
-        shadow_height: f64 = 1,
+        shadow_height: f64 = 4,
         /// The models are drawn by oblique projection: what lies on the
         /// map is drawn where it lies, and a height h is drawn
         /// h * cos(slant) up the screen, slant in degrees. (At 90 they
         /// are seen from straight overhead.) The cut-out that casts the
         /// shadow of the system's cursor rises off the map at this angle.
-        slant: f64 = 35,
+        slant: f64 = 0,
     };
 
     /// The tooltip at the cursor, which names the country, sea or lake
     /// under it.
     pub const Tooltip = struct {
-        enabled: bool = true,
+        enabled: bool = false,
         /// Its second line: a country's continent, a sea's ocean.
         second_line: bool = true,
     };
@@ -451,6 +441,13 @@ fn bringUpToDate(arena: Allocator, root: *std.json.ObjectMap) !void {
         const setting = try group.value_ptr.object.getOrPut(arena, to[1]);
         if (!setting.found_existing) setting.value_ptr.* = entry.value;
     }
+    // The cities' switch about country names was a choice of three.
+    if (root.getPtr("cities")) |cities| if (cities.* == .object) {
+        if (cities.object.get("country_names")) |choice| if (choice == .string) {
+            const over = try cities.object.getOrPut(arena, "over_country_names");
+            if (!over.found_existing) over.value_ptr.* = .{ .bool = std.mem.eql(u8, choice.string, "over") };
+        };
+    };
     // "endonyms" was a switch before "display_name" had its two values.
     const names = root.getPtr("names") orelse return;
     if (names.* != .object) return;
@@ -492,10 +489,11 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     const partial = try parse(arena,
         \\{"render":{"grid":0,"cursor_tilt":50,"picture_cursor":false},"gone":1,
         \\ "names":{"max_turn_per_letter":15,"max_spacing":2,"endonyms":true},
-        \\ "filter":{"name_tag":false,"lakes":false}}
+        \\ "filter":{"name_tag":false,"lakes":false},"cities":{"country_names":"avoid"}}
     );
     // Settings saved under their old names and in their old groups are still read.
     try std.testing.expect(!partial.cursor.model);
+    try std.testing.expect(!partial.cities.over_country_names);
     try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
     try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
     try std.testing.expectEqual(Settings.Names.DisplayName.endonym, partial.names.display_name);

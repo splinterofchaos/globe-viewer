@@ -267,7 +267,7 @@ pub fn draw(
     const zoom: f32 = @floatCast(Camera.zoomAt(camera.altitude(), size[1] / dpi_scale) + settings.sooner);
 
     const pixels_per_radian = size[1] / @as(f32, @floatCast(2 * half_fov));
-    const ink: Ink = if (settings.country_names == .over)
+    const ink: Ink = if (settings.over_country_names)
         .{ .cells = &.{}, .across = 0, .down = 0, .cell = 1 }
     else
         findInk(arena, projection, names, pixels_per_radian, 4 * dpi_scale) catch return;
@@ -318,12 +318,15 @@ pub fn draw(
             .{ .x = at[0] - width / 2, .y = at[1] + radius + gap * 0.5, .w = width, .h = line },
         };
 
+        // What the settings have a city's name keep clear of.
+        const crowded = !settings.over_other_cities;
+        const keep_off_names = !settings.over_country_names;
         var side: ?u2 = null;
         if (wanted) {
             // A marker on a glyph: how many cells of it, before that counts.
             const marker_ink = ink.covered(marker);
-            if (settings.country_names == .avoid_markers_too and city.kind != .capital and marker_ink > @as(usize, if (was_shown) 1 else 0)) wanted = false;
-            if (overlaps(taken[0..num_taken], marker)) wanted = false;
+            if (keep_off_names and city.kind != .capital and marker_ink > @as(usize, if (was_shown) 1 else 0)) wanted = false;
+            if (crowded and overlaps(taken[0..num_taken], marker)) wanted = false;
         }
         if (wanted) {
             // Last frame's side first, and with some ink allowed it, so
@@ -331,13 +334,13 @@ pub fn draw(
             if (state.side) |last| {
                 const cells = @max(sides[last].w * sides[last].h / (ink.cell * ink.cell), 1);
                 const allowed: usize = @intFromFloat(cells * 0.06);
-                if (!overlaps(taken[0..num_taken], sides[last]) and ink.covered(sides[last]) <= allowed) side = last;
+                if (!(crowded and overlaps(taken[0..num_taken], sides[last])) and (!keep_off_names or ink.covered(sides[last]) <= allowed)) side = last;
             }
             if (side == null) {
                 var least_ink: usize = std.math.maxInt(usize);
                 for (sides, 0..) |box, i| {
-                    if (overlaps(taken[0..num_taken], box)) continue;
-                    const covered = ink.covered(box);
+                    if (crowded and overlaps(taken[0..num_taken], box)) continue;
+                    const covered = if (keep_off_names) ink.covered(box) else 0;
                     if (covered == 0) {
                         side = @intCast(i);
                         break;
@@ -400,7 +403,8 @@ fn markerRadius(city: City, by_population: bool) f32 {
     return base * class;
 }
 
-fn drawMarker(canvas: *Canvas, at: [2]f32, radius: f32, kind: Kind, capital_mark: Settings.Mark, dpi_scale: f32, opacity: f32) void {
+/// A city's marker, `radius` in framebuffer pixels.
+pub fn drawMarker(canvas: *Canvas, at: [2]f32, radius: f32, kind: Kind, capital_mark: Settings.Mark, dpi_scale: f32, opacity: f32) void {
     const light = faded(paper, opacity);
     const dark = faded(text_color, opacity);
     const edge = 1.3 * dpi_scale;

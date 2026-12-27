@@ -17,6 +17,7 @@ const Settings = @import("settings.zig").Settings;
 const Font = @import("fonts.zig").Font;
 const Camera = @import("camera.zig").Camera;
 const documents = @import("documents.zig");
+const cities_zig = @import("cities.zig");
 const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 const Point = canvas_zig.Point;
@@ -26,15 +27,15 @@ const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { map, names, regions, cities, calligraphy, terrain, graticule, graphics };
+const Group = enum { map, regions, cities, calligraphy, terrain, graticule, graphics };
 const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Map", "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Graticule", "Graphics" };
+const group_titles = [group_count][]const u8{ "Map", "Regions", "Cities", "Calligraphy", "Terrain", "Graticule", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
 pub const margin = 12;
 pub const gear_size = 40;
-pub const panel_width = 330;
+pub const panel_width = 390;
 const header_height = 46;
 const padding = 16;
 /// Higher is snappier; see `ui.ease`.
@@ -250,8 +251,7 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
     for (groups, 0..) |*state, i| {
         if (!column.beginSubsection(group_titles[i], state)) continue;
         switch (@as(Group, @enumFromInt(i))) {
-            .map => mapGroup(column, render),
-            .names => namesGroup(column, names),
+            .map => mapGroup(column, render, names),
             .regions => regionsGroup(column, &settings.regions),
             .cities => citiesGroup(column, &settings.cities),
             .calligraphy => calligraphyGroup(column, names, fonts),
@@ -263,55 +263,40 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
     }
 }
 
-/// Which names are on the map.
-fn namesGroup(column: *ui.Column, names: *Settings.Names) void {
-    column.toggle("Country names", &names.show);
-    column.dropdownEnum("Display name", &.{
-        .{ .label = "English" },
-        .{ .label = "Endonyms", .hint = "Names in own language" },
-    }, &names.display_name);
-    if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
+/// The capital's marker of that number among `Settings.Cities.Mark`, as it is on the map.
+fn drawCapitalMark(canvas: *Canvas, index: usize, centre: Point, scale: f32) void {
+    cities_zig.drawMarker(canvas, centre, 4.5 * scale, .capital, @enumFromInt(index), scale, 1);
 }
 
 /// The states and provinces of each country.
 fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
-    column.toggle("Enter a country by clicking it", &regions.show);
-    if (!regions.show) return;
-    column.number("Brightness of other countries", &regions.other_land_brightness, .{ .max = 1, .unit = .percent });
-    column.number("Colour strength of other countries", &regions.other_land_color_strength, .{ .max = 1, .unit = .percent });
-    column.toggle("Colour each region", &regions.colors);
-    column.toggle("Borders", &regions.borders);
-    if (regions.borders) column.number("Border strength", &regions.border_strength, .{ .max = 1, .unit = .percent });
+    column.number("Brightness of unselected countries", &regions.other_land_brightness, .{ .max = 1, .unit = .percent });
+    column.number("Colour strength of unselected countries", &regions.other_land_color_strength, .{ .max = 1, .unit = .percent });
     column.toggle("Names", &regions.names);
     if (regions.names) column.number("Country name behind them", &regions.country_name_opacity, .{ .max = 1, .unit = .percent });
     column.toggle("Name the region in the tooltip", &regions.in_name_tag);
-    column.note("A region is a first-level administrative division: a state, a province, an oblast. A click on a country shows its regions; a click anywhere else, or Escape, leaves it (a click on another country does not enter that one).");
 }
 
 /// PROTOTYPE (branch cities-test): city markers and names; see cities.zig.
 fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.toggle("Cities", &cities.show);
-    column.toggle("Only in the country entered", &cities.only_in_entered_country);
-    column.dropdownEnum("Over country names", &.{
-        .{ .label = "Draw over them" },
-        .{ .label = "Avoid their glyphs", .hint = "A city name moves off the glyphs; one that cannot is left out, unless it is a capital" },
-        .{ .label = "Avoid, markers too", .hint = "Also leaves out a city whose marker lies on a glyph, unless it is a capital" },
-    }, &cities.country_names);
+    var mark: usize = @intFromEnum(cities.capital_mark);
+    column.pictureChoice("Capital marker", @typeInfo(Settings.Cities.Mark).@"enum".fields.len, &mark, drawCapitalMark);
+    cities.capital_mark = @enumFromInt(mark);
+    column.toggle("Only display in selected region", &cities.only_in_entered_country);
     column.number("Show sooner (zoom levels)", &cities.sooner, .{ .min = -3, .max = 3, .unit = .count });
-    column.dropdownEnum("Least population", &.{
+    column.dropdownEnum("Minimum population", &.{
         .{ .label = "Any" },
         .{ .label = "100,000" },
         .{ .label = "500,000" },
         .{ .label = "1 million" },
         .{ .label = "5 million" },
     }, &cities.least_population);
+    column.heading("Include even if overlapping");
+    column.toggle("country name", &cities.over_country_names);
+    column.toggle("another city", &cities.over_other_cities);
     column.divider();
 
-    column.dropdownEnum("Capital marker", &.{
-        .{ .label = "Square" },
-        .{ .label = "Star" },
-        .{ .label = "Ring", .hint = "A ring round a dot" },
-    }, &cities.capital_mark);
     column.number("Marker size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
     column.toggle("Marker size by population", &cities.size_by_population);
     column.number("Halo", &cities.halo, .{});
@@ -370,9 +355,17 @@ fn terrainGroup(column: *ui.Column, render: *Settings.Render) void {
 }
 
 /// What the countries are painted with.
-fn mapGroup(column: *ui.Column, render: *Settings.Render) void {
+fn mapGroup(column: *ui.Column, render: *Settings.Render, names: *Settings.Names) void {
     column.slider("Satellite", "Political", &render.political);
     column.toggle("Borders and coastlines", &render.borders);
+    column.toggle("Country names", &names.show);
+    if (names.show) {
+        column.dropdownEnum("Display name", &.{
+            .{ .label = "English" },
+            .{ .label = "Endonyms", .hint = "Names in own language" },
+        }, &names.display_name);
+        if (names.display_name == .endonym) column.note("English is kept where no font here has the glyphs.");
+    }
     // The rest is the political map's.
     if (render.political < 1) return;
     if (render.map_image.len == 0) {

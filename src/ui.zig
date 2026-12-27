@@ -967,6 +967,32 @@ pub const Column = struct {
         _ = c.take(6);
     }
 
+    /// A row of pictures, one of which is chosen; clicking another chooses
+    /// it. `draw` draws picture `index` about `centre`, `scale` being the
+    /// framebuffer pixels to a logical one.
+    pub fn pictureChoice(c: *Column, label: []const u8, count: usize, chosen: *usize, draw: *const fn (canvas: *Canvas, index: usize, centre: Point, scale: f32) void) void {
+        const row = c.take(row_height);
+        const s = c.scale;
+        c.canvas.textInRow(row, label, style.menu_text);
+        const box_width = 34 * s;
+        const box_height = @min(26 * s, row.h);
+        for (0..count) |i| {
+            const box: Rect = .{
+                .x = row.right() - box_width * @as(f32, @floatFromInt(count - i)),
+                .y = row.y + (row.h - box_height) / 2,
+                .w = box_width - 4 * s,
+                .h = box_height,
+            };
+            const hovered = c.hovers(box);
+            if (hovered and c.input.pressed and chosen.* != i) {
+                chosen.* = i;
+                c.changed = true;
+            }
+            c.canvas.roundedRect(box, 5 * s, if (chosen.* == i) style.menu_accent else if (hovered) style.menu_track else style.menu_background);
+            draw(c.canvas, i, .{ box.x + box.w / 2, box.y + box.h / 2 }, s);
+        }
+    }
+
     /// Returns true on the frame the button is clicked.
     pub fn button(c: *Column, label: []const u8) bool {
         const row = c.take(button_height + 10);
@@ -988,6 +1014,12 @@ pub const Column = struct {
     }
 
     /// A thin line between groups of controls.
+    /// A line and, under it, the title of the controls that follow.
+    pub fn heading(c: *Column, title: []const u8) void {
+        c.divider();
+        c.canvas.textInRow(c.take(line_height), title, style.menu_text_dim);
+    }
+
     pub fn divider(c: *Column) void {
         const row = c.take(17);
         c.canvas.rect(.{ .x = row.x, .y = row.y + row.h / 2, .w = row.w, .h = @max(1, @round(c.scale)) }, style.menu_line);

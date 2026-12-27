@@ -1791,7 +1791,7 @@ test "the lines of a block are written one above the other, the first on top" {
     // 6 by 4 hundredths of a radian, on the equator.
     var country = try testCountry(arena_state.allocator(), &.{ .{ -0.03, -0.02 }, .{ 0.03, -0.02 }, .{ 0.03, 0.02 }, .{ -0.03, 0.02 } });
     country.name = "AAAAAAAA BBBBBBBB";
-    const names: Names = .{ .overlap = 0, .margin = 0, .line_gap = 0.5, .max_tracking = 0 };
+    const names: Names = .{ .overlap = 0, .margin = 0, .line_gap = 0.5, .max_tracking = 0, .tallest = 0.3, .span_weight = 0.5, .max_tilt = 90, .max_block_tilt = 30, .line_break_penalty = 0.2, .drape = false };
     var block: Block = .{};
     const set = setName(country, names, font, &block).?;
     const cap_height = set.want.capHeight(set.placement.?.length(), set.placement.?.height());
