@@ -330,6 +330,10 @@ pub const Settings = struct {
         remember_view: bool = true,
         /// Whether to show frames per second in the top-right corner.
         show_fps: bool = false,
+        /// Whether to draw no more than one frame for each refresh of the
+        /// display, should the swap chain's vertical sync let more
+        /// through (frame_pacing.zig).
+        cap_frame_rate: bool = true,
     };
 
     pub const View = struct {

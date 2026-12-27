@@ -28,6 +28,8 @@
 //!                  licence texts (documents.zig), parsed by markdown.zig
 //!                  and broken into rows by word_wrap.zig
 //!   spin.zig       the spin the globe keeps when a drag is released
+//!   frame_pacing.zig  one frame a refresh of the display, where the swap
+//!                  chain's vertical sync does not see to it
 //!   settings.zig   what the menu changes, and the file it is kept in
 //!   style.zig      colours and line widths
 //!   math.zig       vectors and matrices
@@ -65,6 +67,7 @@ const SearchBox = @import("search_box.zig").SearchBox;
 const places_zig = @import("places.zig");
 const flight_zig = @import("flight.zig");
 const spin_zig = @import("spin.zig");
+const frame_pacing = @import("frame_pacing.zig");
 const ime = @import("ime.zig");
 const text_field = @import("text_field.zig");
 const sources_zig = @import("sources.zig");
@@ -188,6 +191,8 @@ const App = struct {
     /// Timestamped camera orientations of the drag in progress; the
     /// release velocity is taken from them.
     drag_velocity: spin_zig.DragVelocity = .{},
+    /// Holds the app to one frame per display refresh (frame_pacing.zig).
+    pacer: frame_pacing.Pacer = .{},
 
     /// What the cursor is on, for the name tag.
     hovered: ?picking.Hit = null,
@@ -850,6 +855,7 @@ fn overMenu() bool {
 // Each frame
 
 fn onFrame() callconv(.c) void {
+    app.pacer.begin(stm.sec(stm.now()));
     const dt = sapp.frameDuration();
     app.clock += dt;
     finishLoadingHeights();
@@ -938,6 +944,10 @@ fn onFrame() callconv(.c) void {
         .font = &app.font,
         .cursor = cursor_drawn,
     });
+
+    // Everything is drawn; sokol presents it when this returns.
+    if (app.settings.config.cap_frame_rate and app.pacer.tooSoon(stm.sec(stm.now()))) frame_pacing.waitForRefresh();
+    app.pacer.end(stm.sec(stm.now()));
 }
 
 /// What the cursor looks like. Over the globe the app draws its own in

@@ -101,9 +101,10 @@ The gear drops down five sections; click one to open it.
   and which kinds of place are found (see "Searching for a place" below).
 - **Config**: zoom speed, hiding the gear and the search button until the
   cursor nears their corner ("Hide UI"), spinning and its half-life,
-  starting where you left off, a frames-per-second readout, reset, and
-  the "Sources and licences" dialogue (credits, provenance and licence
-  texts; see "Credits" below).
+  starting where you left off, a frames-per-second readout, capping the
+  frame rate at the display's refresh rate, reset, and the "Sources and
+  licences" dialogue (credits, provenance and licence texts; see "Credits"
+  below).
 
 Every number is a drag field: drag left or right anywhere on its row to
 lower or raise it (faster the larger the number is), or click its box and
@@ -198,6 +199,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
 | `src/spin.zig` | the angular velocity the globe keeps when a drag is released, and its decay |
+| `src/frame_pacing.zig` | one frame a refresh of the display, where the swap chain's vertical sync lets more through |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
 | `src/regions.zig` | the names of the entered country's states and provinces, laid out a few in each frame |

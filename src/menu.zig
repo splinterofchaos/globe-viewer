@@ -471,6 +471,7 @@ fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bo
     if (settings.config.spin) column.number("Spin half-life", &settings.config.spin_half_life, .{ .max = 5, .unit = .seconds });
     column.toggle("Start where I left off", &settings.config.remember_view);
     column.toggle("Show frames per second", &settings.config.show_fps);
+    column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);
     column.divider();
     if (column.button("Reset all settings")) {
         const view = settings.last_view;
