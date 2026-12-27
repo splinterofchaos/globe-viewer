@@ -17,8 +17,10 @@ from a height map.
   the name tag at the cursor names the region too. A click anywhere else,
   or `Esc`, leaves it; a click on another country only leaves, and a second
   click enters that one.
-- Over the globe the cursor is a picture: the flag of the country it points
-  at, a paper boat on water, a crab on the sea floor.
+- Over the globe the cursor is a model standing on the map: the flag of the
+  country it points at, flying from a pole; a paper boat on water, its bow
+  to the way the pointer is going; a crab on the sea floor, walking
+  sideways.
 - The **gear** in the top-left corner opens the settings.
 - Type a name in the **search box** beside the gear and the globe turns to
   that country, state or province, city, continent, sea, ocean or lake (and
@@ -87,9 +89,10 @@ The gear drops down five sections; click one to open it.
     switch; with it, how intense the lighting is, and a ball with a lamp on
     it for placing the light), line width, grid lines, glow.
 - **Cursor**: whether the app draws the cursor itself over the globe (a
-  flag, a paper boat or a crab) and at what size; whether the cursor casts
-  a shadow, how many times taller the shadow makes it out to be, and the
-  cursor's tilt off the map.
+  flag, a paper boat or a crab), at what size, how hard the wind blows on
+  the flag, and how fast the boat and the crab turn to the pointer's
+  course; the slant at which the cursor is seen off the map; whether the cursor casts a
+  shadow, and how many times taller the shadow makes it out to be.
 - **Tooltip**: the name tag at the cursor: on or off, and its second line.
 - **Search**: how the camera flies to a place that was searched for (how
   long it takes, how high it climbs on the way, what becomes of the zoom),
@@ -199,7 +202,8 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/delaunay.cpp` | C entry point to CDT's Delaunay triangulation, for the above |
 | `src/lamp.zig` | where the lamp that lights the terrain is, and how the menu's ball moves it |
 | `src/cursor_shape.zig` | the mouse cursor's silhouette, read from Windows, for the shadow it casts |
-| `src/cursor_picture.zig` | the cursors the app draws itself: a flag on a pole, a paper boat, a crab |
+| `src/cursor_model.zig` | the cursors the app draws itself, as triangle meshes: a flag on a pole, a paper boat, a crab; how they turn to the pointer's course |
+| `src/cloth.zig` | the flag's cloth: a mass-spring grid stepped by Verlet integration |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
@@ -282,34 +286,77 @@ lamp the map is in exactly its own colours; further round the globe the
 light falls more aslant, which is dimmer and throws longer shadows; and
 where the lamp has set below the horizon there is only the ambient light.
 
-The mouse cursor stands in the same light ("Cast a shadow"). It is taken
-for a flat cut-out whose tip touches the map and whose body rises off it
-at the "Tilt off the map" angle, and which from the eye looks exactly
-like the cursor that is drawn. Its shadow is planar shadow casting
-(`cursor_light` in `shaders.glsl`): the line from each pixel's ground
-toward the lamp is met with the cut-out's plane, and the crossing point is
-looked up in the cursor's bitmap by projective texture mapping from the
-eye. The bitmap is whatever cursor is showing, read from Windows
-(`cursor_shape.zig`). A lamp that lies in the cut-out's plane sees it
-edge-on, and the shadow thins to a line, as a sheet of paper's would.
-"Shadow exaggeration" makes the cut-out taller, the cursor as drawn
-staying the size it is: the cut-out is stretched from its hot spot along
-its body and is no wider, so at 3 the shadow is that of a flag on a pole
-three times as high, and it still starts at the foot of the pole that is
-drawn. The lookup then stretches the bitmap, so a cursor that the app
-draws is rasterised a second time as tall as the cut-out (up to eight
-times its design height) for the shadow to be cast from.
-
 Over the globe the system's cursor is hidden and the app draws its own
-("Picture cursor"), chosen by a point-in-polygon test under the pointer:
-the flag of the country there, on a pole whose foot is the hot spot; a
-paper boat on a sea or lake; a crab when "Sea floor" is on. The pictures
-are rasterised on the CPU at their on-screen size (`cursor_picture.zig`):
-the flag is a PNG from `assets/flags`, box-filtered down, and the pole,
-boat and crab are vector shapes filled with 4x4 supersampling. The result
-is drawn as one textured rectangle at the pointer, and its alpha channel
-is the silhouette its shadow is cast from, exactly as for the system's
-cursor. A country with no flag file keeps the system's cursor.
+("Model cursor"), chosen by a point-in-polygon test under the pointer: the
+flag of the country there, a paper boat on a sea or lake, a crab when "Sea
+floor" is on. Each is a triangle mesh rebuilt every frame on the CPU
+(`cursor_model.zig`) in *cursor space*: the origin is the ground under the
+hot spot, x and y run across and up the screen, z runs along the view ray
+toward the eye, and the unit is a pixel. A model keeps its size on the
+screen whatever the zoom, so it is drawn by parallel projection along z,
+over the globe and its names, and lit by the lamp with Lambert's law. A
+country with no flag file keeps the system's cursor.
+
+- **The flag** is cloth (`cloth.zig`): a 13 by 9 grid of point masses
+  joined by structural, shear and flexion distance constraints, stepped by
+  Verlet integration at 120 Hz or finer and relaxed six times a step
+  (Gauss-Seidel). The hoist is pinned to an upright pole. Each triangle is pushed along its normal in
+  proportion to its area and to the air's velocity relative to it along
+  that normal, with a little skin friction. The air is a wind along the
+  map toward the right of the screen ("Wind" scales it), gusting, plus a
+  wave that travels out from the pole and stands in for vortex shedding.
+  The pole is carried through that air as the pointer moves over the
+  globe, so the flag trails behind a moving pointer. The cloth collides
+  with the map's plane and with nothing else. Its texture is the flag's
+  PNG from `assets/flags`.
+- **The boat** turns its bow to the pointer's course, and **the crab**
+  turns to stand across it, taking whichever of the two ways is nearer, so
+  that it walks back the way it came without turning round. The course is
+  the pointer's velocity relative to the globe, low-pass filtered (a mouse
+  moves by whole pixels): the globe turning under a still pointer counts,
+  and dragging the globe does not. Each frame a model turns through a
+  share 1 - exp(-rate * dt) of the angle left, where the rate is 28 a
+  second for the boat and 9 for the crab, times "Turn speed". The boat
+  lies on the water; the crab's legs cycle with the distance it has
+  walked.
+
+Projected along z, a model that stands on the map would be seen from
+straight above: a pole as a dot, the boat as its plan. So the projection
+is oblique ("Slant off the map"): the vertex shader moves each vertex
+along the map, toward the top of the screen, by its height above the map
+times the cosine of the slant, and then projects along z. What lies on
+the map is drawn where it lies, and heights are drawn up the screen (at
+90 degrees not at all, which is the view from overhead). The
+models are not themselves turned or leaned: they are lit, and they cast
+their shadow, as they stand.
+
+The cursor stands in the lamp's light ("Cast a shadow"). Its shadow is
+shadow mapping (`cursor_light` in `shaders.glsl`): each frame the mesh is
+drawn once more as the lamp sees it, by parallel projection along the
+lamp's rays, into a 128-pixel RG16F texture that holds the cursor's
+coverage of each ray and the height at which it covers it. The land and
+sea shaders find their pixel's ground in that texture, and the ground is
+shaded where the cursor is on its ray and above it. The edge is softened
+by percentage-closer soft shadows: 25 samples estimate the cursor's mean
+height above the ground, and 32 more over a disc of the width that height
+gives (at the rate the mountains' shadows soften) give the shade. Both
+sets are a Vogel spiral.
+
+The system's cursor is in the same scene when it is the one showing: a
+quad textured with its silhouette, read from Windows (`cursor_shape.zig`),
+whose tip touches the map and whose body rises off it at the slant's angle, and
+which from the eye looks exactly like the cursor the system draws. Only
+its shadow is drawn.
+
+"Shadow exaggeration" casts the shadow from the mesh made taller, the
+cursor as drawn staying the size it is: in the lamp's pass the vertices
+are stretched from the hot spot along the model's height (the pole, the
+mast, the crab's vertical, the arrow's body), and no wider. At 3 the
+shadow is that of a flag on a pole three times as high, and it still
+starts at the foot of the pole that is drawn. The shadow map's axes are
+laid along and across that height as the lamp sees it, so the stretch
+lengthens one side of the map and a pole stays as many of its pixels
+wide.
 
 The flags are not in the repository. `zig build flags` fetches them: the
 file each country's Wikidata item names as its flag image, as Wikimedia

@@ -406,12 +406,20 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.number("Glow around the globe", &render.glow, .{});
 }
 
-/// The cursor over the globe: its sprite, and the shadow that the terrain's
+/// The cursor over the globe: its model, and the shadow that the terrain's
 /// lamp makes it cast.
 fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool) void {
-    column.toggle("Picture cursor", &cursor.picture);
-    column.note("Over the globe the cursor is a sprite: a country's flag, a paper boat on water, a crab on the sea floor.");
-    if (cursor.picture) column.number("Size", &cursor.size, .{ .min = 0.5, .max = 4, .unit = .times });
+    column.toggle("Model cursor", &cursor.model);
+    column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
+    if (cursor.model) {
+        column.number("Size", &cursor.size, .{ .min = 0.5, .max = 4, .unit = .times });
+        column.number("Wind", &cursor.wind, .{ .max = 3, .unit = .times });
+        column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
+    }
+    const casts = cursor.shadow and terrain_lighting;
+    // The oblique projection's angle above the map, which is also the
+    // elevation of the cut-out that casts the system cursor's shadow.
+    if (cursor.model or casts) column.number("Slant off the map", &cursor.slant, .{ .max = 90, .unit = .degrees });
     column.divider();
     column.toggle("Cast a shadow", &cursor.shadow);
     if (!terrain_lighting) {
@@ -419,7 +427,6 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     } else if (cursor.shadow) {
         // The occluder is the cursor made taller, from its hot spot.
         column.number("Shadow exaggeration (height)", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
-        column.number("Tilt off the map", &cursor.tilt, .{ .max = 80, .unit = .degrees });
     }
 }
 

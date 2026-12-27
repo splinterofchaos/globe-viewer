@@ -225,25 +225,36 @@ pub const Settings = struct {
         pub const Mark = enum { square, star, ring };
     };
 
-    /// The mouse cursor over the globe: its sprite and the shadow it casts.
+    /// The mouse cursor over the globe: its model and the shadow it casts.
     pub const Cursor = struct {
-        /// The app draws the cursor itself, in place of the system's: the
-        /// flag of the country pointed at, a paper boat on water, a crab
-        /// on the sea floor when that is shown.
-        picture: bool = true,
-        /// The scale of that sprite; at 1 a flag is 18 logical pixels high.
+        /// The app draws the cursor itself, in place of the system's, as a
+        /// model standing on the map (cursor_model.zig): the flag of the
+        /// country pointed at, a paper boat on water, a crab on the sea
+        /// floor when that is shown.
+        model: bool = true,
+        /// The scale of that model; at 1 a flag is 18 logical pixels high.
         size: f64 = 1,
+        /// The speed of the wind that the flag's cloth flies in, as a
+        /// multiple of the designed one. At 0 the flag hangs.
+        wind: f64 = 1,
+        /// How fast the boat and the crab come round to the pointer's
+        /// course, as a multiple of the designed rates. At 0 they keep
+        /// the way they face.
+        turn_speed: f64 = 1,
         /// The cursor casts a shadow in the lamp's light ("Terrain
-        /// lighting"), as a cut-out whose hot spot touches the map.
+        /// lighting"), from where its hot spot touches the map.
         shadow: bool = true,
         /// The occluder that casts the shadow is the cursor made this
         /// many times as tall: stretched from its hot spot along its body
         /// and no wider. At 3 the shadow is that of a flag on a pole three
         /// times the height of the one drawn.
         shadow_height: f64 = 1,
-        /// The cut-out rises off the map at this many degrees. (0 would
-        /// lay it flat on the map, with its shadow under it.)
-        tilt: f64 = 35,
+        /// The models are drawn by oblique projection: what lies on the
+        /// map is drawn where it lies, and a height h is drawn
+        /// h * cos(slant) up the screen, slant in degrees. (At 90 they
+        /// are seen from straight overhead.) The cut-out that casts the
+        /// shadow of the system's cursor rises off the map at this angle.
+        slant: f64 = 35,
     };
 
     /// The tooltip at the cursor, which names the country, sea or lake
@@ -349,6 +360,8 @@ const moved = [_][2][2][]const u8{
     .{ .{ "render", "picture_cursor_size" }, .{ "cursor", "size" } },
     .{ .{ "render", "cursor_shadow" }, .{ "cursor", "shadow" } },
     .{ .{ "render", "cursor_tilt" }, .{ "cursor", "tilt" } },
+    .{ .{ "cursor", "picture" }, .{ "cursor", "model" } },
+    .{ .{ "cursor", "tilt" }, .{ "cursor", "slant" } },
 };
 
 fn parse(arena: Allocator, json: []const u8) !Settings {
@@ -408,17 +421,18 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
 
     const partial = try parse(arena,
-        \\{"render":{"grid":0,"cursor_tilt":50},"gone":1,
+        \\{"render":{"grid":0,"cursor_tilt":50,"picture_cursor":false},"gone":1,
         \\ "names":{"max_turn_per_letter":15,"max_spacing":2,"endonyms":true},
         \\ "filter":{"name_tag":false,"lakes":false}}
     );
     // Settings saved under their old names and in their old groups are still read.
+    try std.testing.expect(!partial.cursor.model);
     try std.testing.expectEqual(@as(f64, 15), partial.names.max_turn_per_cluster);
     try std.testing.expectEqual(@as(f64, 2), partial.names.max_tracking);
     try std.testing.expectEqual(Settings.Names.DisplayName.endonym, partial.names.display_name);
     try std.testing.expect(!partial.tooltip.enabled);
     try std.testing.expect(partial.tooltip.second_line);
-    try std.testing.expectEqual(@as(f64, 50), partial.cursor.tilt);
+    try std.testing.expectEqual(@as(f64, 50), partial.cursor.slant);
     try std.testing.expectEqual(@as(f64, 0), partial.render.grid);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
 }

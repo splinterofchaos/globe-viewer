@@ -49,7 +49,8 @@ const text = @import("text.zig");
 const style = @import("style.zig");
 const canvas_zig = @import("canvas.zig");
 const cursor_shape = @import("cursor_shape.zig");
-const cursor_picture = @import("cursor_picture.zig");
+const cursor_model = @import("cursor_model.zig");
+const lamp_zig = @import("lamp.zig");
 const ui = @import("ui.zig");
 const settings_zig = @import("settings.zig");
 const labels = @import("labels.zig");
@@ -87,6 +88,10 @@ const Options = struct {
     view: ?[3]f64 = null,
     /// Testing aid: pretend the cursor always sits at this position (0..1 across and down the window).
     fixed_cursor: ?[2]f64 = null,
+    /// Testing aid: the pretended cursor goes round a circle about that
+    /// position: its radius as a share of the window's height, and the
+    /// seconds a turn takes (negative for the other way round).
+    cursor_circle: ?[2]f64 = null,
 };
 
 const App = struct {
@@ -189,14 +194,18 @@ const App = struct {
     /// The region of the hovered country that the cursor is on, as an
     /// index into the regions file, if that country has been entered.
     hovered_region: ?u32 = null,
-    /// The cursor that the renderer has, for drawing it and casting its
-    /// shadow, and the scale its picture was drawn at.
+    /// The cursor that was last wanted, and what came of it: the model the
+    /// app draws in place of the system's cursor, or else the silhouette
+    /// of the system's cursor, for its shadow (neither, if that could not
+    /// be read). The renderer has the texture that goes with it.
     cursor_look: CursorLook = .{ .system = 0 },
-    cursor_scale: f32 = 0,
-    cursor_occluder_scale: f32 = 0,
-    /// Whether that cursor has a picture, which the app draws in place of
-    /// the system's cursor.
-    cursor_drawn: bool = false,
+    cursor_model: ?cursor_model.Look = null,
+    cursor_silhouette: ?cursor_model.Silhouette = null,
+    /// The model's motion from frame to frame, and its triangles.
+    cursor_actor: cursor_model.Actor = .{},
+    cursor_mesh: cursor_model.Mesh = .{},
+    /// Seconds since the app started.
+    clock: f64 = 0,
     /// For the frames-per-second readout: what has been counted since the
     /// number on screen was last refreshed.
     frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
@@ -253,6 +262,9 @@ fn parseOptions(args: []const [:0]const u8) !Options {
         } else if (std.mem.eql(u8, arg, "--cursor") and has_value) {
             i += 1;
             options.fixed_cursor = try parseNumbers(2, args[i]);
+        } else if (std.mem.eql(u8, arg, "--cursor-circle") and has_value) {
+            i += 1;
+            options.cursor_circle = try parseNumbers(2, args[i]);
         } else {
             fatal("Usage: globe [--map image.png|jpg] [--view lon,lat,altitude]\n\nUnrecognised argument: {s}", .{arg});
         }
@@ -288,6 +300,7 @@ fn start() !void {
     app.settings = settings_zig.load(app.io, app.arena, app.settings_path);
 
     app.renderer = try Renderer.init(app.gpa);
+    app.cursor_mesh = try .init(app.gpa);
 
     inline for (.{ "world_50m.bin", "world_10m.bin" }, &app.meshes) |file_name, *mesh| {
         const bytes = try readAsset(file_name);
@@ -802,7 +815,15 @@ fn aspect() f64 {
 /// The cursor in framebuffer pixels from the top-left corner, or null when
 /// it is outside the window.
 fn mousePixels() ?[2]f32 {
-    if (app.options.fixed_cursor) |fixed| return .{ @floatCast(fixed[0] * sapp.widthf()), @floatCast(fixed[1] * sapp.heightf()) };
+    if (app.options.fixed_cursor) |fixed| {
+        var at = [2]f64{ fixed[0] * sapp.widthf(), fixed[1] * sapp.heightf() };
+        if (app.options.cursor_circle) |circle| {
+            const angle = std.math.tau * app.clock / circle[1];
+            at[0] += circle[0] * sapp.heightf() * @cos(angle);
+            at[1] -= circle[0] * sapp.heightf() * @sin(angle);
+        }
+        return .{ @floatCast(at[0]), @floatCast(at[1]) };
+    }
     const mouse = app.mouse orelse return null;
     return .{ @floatCast(mouse[0]), @floatCast(mouse[1]) };
 }
@@ -829,6 +850,7 @@ fn overMenu() bool {
 
 fn onFrame() callconv(.c) void {
     const dt = sapp.frameDuration();
+    app.clock += dt;
     finishLoadingHeights();
     syncMapImage();
     update(dt);
@@ -899,7 +921,7 @@ fn onFrame() callconv(.c) void {
 
     syncNames();
     layOutRegionNames();
-    syncCursorShape();
+    const cursor_drawn = syncCursor(dt);
     app.font.upload();
     const entered = enteredFrame();
     app.renderer.draw(.{
@@ -913,12 +935,12 @@ fn onFrame() callconv(.c) void {
         .dpi_scale = sapp.dpiScale(),
         .canvas = &app.canvas,
         .font = &app.font,
-        .pointer = pointerOnGlobe(),
+        .cursor = cursor_drawn,
     });
 }
 
 /// What the cursor looks like. Over the globe the app draws its own in
-/// place of the system's (the "Picture cursor" setting): a country's flag,
+/// place of the system's (the "Model cursor" setting): a country's flag,
 /// a paper boat on water, a crab on the sea floor.
 const CursorLook = union(enum) {
     /// The system's cursor, as `cursor_shape.showing` identifies it.
@@ -935,7 +957,7 @@ fn wantedCursor() CursorLook {
     // guide then: with no real mouse over it, it is still the hourglass
     // that Windows gives a program as it starts.)
     const system: CursorLook = .{ .system = if (app.options.fixed_cursor != null) cursor_shape.systemArrow() else cursor_shape.showing() };
-    if (!app.settings.cursor.picture or overMenu()) return system;
+    if (!app.settings.cursor.model or overMenu()) return system;
     const at = cursor() orelse return system;
     const point = app.camera.pick(at, aspect()) orelse return system;
 
@@ -953,61 +975,97 @@ fn wantedCursor() CursorLook {
     };
 }
 
-/// Keeps the renderer's cursor the one for what the mouse is on, and the
-/// system's cursor hidden while the app draws its own.
-fn syncCursorShape() void {
+/// Keeps the cursor the one for what the mouse is on: moves its model on
+/// by `dt` seconds and builds it for the renderer, and hides the system's
+/// cursor while the app draws its own. Null while the mouse is not on
+/// the globe.
+fn syncCursor(dt: f64) ?renderer_zig.Cursor {
     const wanted = wantedCursor();
-    const settings = app.settings.cursor;
-    const scale = sapp.dpiScale() * @as(f32, @floatCast(std.math.clamp(settings.size, 0.5, 4)));
-    // An exaggerated shadow ("Shadow exaggeration") is cast from the
-    // sprite rasterised as tall as the occluder, up to
-    // `most_occluder_scale`; the renderer stretches the bitmap the rest of
-    // the way.
-    const casts = settings.shadow and app.settings.render.terrain_lighting;
-    const taller: f32 = if (casts) @floatCast(std.math.clamp(settings.shadow_height, 1, 100)) else 1;
-    const occluder_scale = @max(@min(scale * taller, most_occluder_scale), scale);
-    const same = std.meta.eql(wanted, app.cursor_look) and (wanted == .system or (scale == app.cursor_scale and occluder_scale == app.cursor_occluder_scale));
-    if (!same) {
+    if (!std.meta.eql(wanted, app.cursor_look)) {
         app.cursor_look = wanted;
-        app.cursor_scale = scale;
-        app.cursor_occluder_scale = occluder_scale;
-        const shape = cursorShape(wanted, .{ scale, scale });
-        defer if (shape) |made| made.deinit(app.gpa);
-        app.cursor_drawn = if (shape) |made| made.picture != null else false;
-        const occluder = if (app.cursor_drawn and occluder_scale != scale) cursorShape(wanted, .{ scale, occluder_scale }) else null;
-        defer if (occluder) |made| made.deinit(app.gpa);
-        app.renderer.setCursorShape(app.gpa, shape, if (occluder) |made| .{ .shape = made, .height = occluder_scale / scale } else null) catch {
-            app.cursor_drawn = false;
+        setCursorLook(wanted);
+    }
+    const pointer = pointerOnGlobe();
+    sapp.showMouse(app.cursor_model == null or pointer == null);
+    const at = pointer orelse {
+        app.cursor_actor.forget();
+        return null;
+    };
+
+    const settings = app.settings.cursor;
+    const render = app.settings.render;
+    const space = cursor_model.Space.at(app.camera, .{ at[0], at[1] }, .{ sapp.widthf(), sapp.heightf() }, lamp_zig.position(render.lamp_direction, render.lamp_height));
+    if (app.cursor_model) |look| {
+        const place = app.camera.pick(cursor().?, aspect()) orelse return null;
+        const options: cursor_model.Options = .{
+            .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 4),
+            .wind = std.math.clamp(settings.wind, 0, 10),
+            .turn = std.math.clamp(settings.turn_speed, 0, 20),
+        };
+        app.cursor_actor.update(look, space, place, dt, options);
+        app.cursor_actor.build(&app.cursor_mesh, look, space, options);
+        return .{
+            .pointer = at,
+            .space = space,
+            .vertices = app.cursor_mesh.vertices.items,
+            .tall = space.up,
+            .oblique = .at(space, settings.slant),
+            .drawn = true,
         };
     }
-    sapp.showMouse(!app.cursor_drawn);
+    // The system's cursor: a cut-out, for its shadow.
+    app.cursor_actor.forget();
+    const silhouette = app.cursor_silhouette orelse return null;
+    const tall = cursor_model.cutOut(&app.cursor_mesh, silhouette, space, settings.slant) orelse return null;
+    return .{ .pointer = at, .space = space, .vertices = app.cursor_mesh.vertices.items, .tall = tall, .drawn = false };
 }
 
-/// The tallest a sprite is rasterised for its shadow to be cast from, in
-/// framebuffer pixels per logical pixel of its design: a flag's bitmap is
-/// then 1024 pixels across.
-const most_occluder_scale = 8;
-
-/// The bitmaps of a cursor at `scale` framebuffer pixels per logical
-/// pixel, across and down.
-fn cursorShape(look: CursorLook, scale: [2]f32) ?cursor_shape.Shape {
-    return switch (look) {
-        .system => |showing| cursor_shape.read(app.gpa, showing) catch null,
-        // A country whose flag is not in the assets keeps the system's cursor.
-        .flag => |code| flagCursor(code, scale) catch cursor_shape.read(app.gpa, cursor_shape.showing()) catch null,
-        .boat => cursor_picture.paperBoat(app.gpa, scale) catch null,
-        .crab => cursor_picture.crab(app.gpa, scale) catch null,
+/// Makes ready what a look of the cursor needs: the model's texture, or
+/// the system cursor's silhouette.
+fn setCursorLook(wanted: CursorLook) void {
+    app.cursor_model = null;
+    app.cursor_silhouette = null;
+    switch (wanted) {
+        .boat, .crab => {
+            app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
+            app.cursor_model = if (wanted == .boat) .boat else .crab;
+            return;
+        },
+        .flag => |code| if (loadFlag(code)) |aspect_ratio| {
+            app.cursor_model = .{ .flag = aspect_ratio };
+            return;
+        } else |_| {},
+        .system => {},
+    }
+    // The system's cursor, which a country whose flag is not in the
+    // assets keeps too. Its silhouette goes into the alpha channel of a
+    // white texture.
+    app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
+    const showing = switch (wanted) {
+        .system => |showing| showing,
+        else => cursor_shape.showing(),
     };
+    const shape = cursor_shape.read(app.gpa, showing) catch return;
+    defer shape.deinit(app.gpa);
+    const rgba = app.gpa.alloc(u8, shape.coverage.len * 4) catch return;
+    defer app.gpa.free(rgba);
+    for (shape.coverage, 0..) |covered, pixel| rgba[pixel * 4 ..][0..4].* = .{ 255, 255, 255, covered };
+    app.renderer.setCursorPicture(app.gpa, rgba, .{ shape.side, shape.side }) catch return;
+    app.cursor_silhouette = .{ .side = @floatFromInt(shape.side), .hot_spot = .{ shape.hot_spot[0], shape.hot_spot[1] }, .body = .{ shape.body[0], shape.body[1] } };
 }
 
-/// A country's flag on its pole, from the flag's file in the assets.
-fn flagCursor(code: [4]u8, scale: [2]f32) !cursor_shape.Shape {
+/// Hands the renderer a country's flag, from the flag's file in the
+/// assets, as the texture of the cursor's model. Returns how many times
+/// as wide as it is tall the flag is.
+fn loadFlag(code: [4]u8) !f64 {
     var name: [24]u8 = undefined;
     const bytes = try readAsset(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
     defer app.gpa.free(bytes);
     const flag = try texture.decode(app.gpa, bytes);
     defer flag.deinit(app.gpa);
-    return cursor_picture.flag(app.gpa, flag.rgba, flag.size, scale);
+    cursor_model.edgeFlag(flag.rgba, flag.size);
+    try app.renderer.setCursorPicture(app.gpa, flag.rgba, flag.size);
+    return @as(f64, @floatFromInt(flag.size[0])) / @as(f64, @floatFromInt(flag.size[1]));
 }
 
 /// The cursor in framebuffer pixels while it points at the globe: not at

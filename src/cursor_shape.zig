@@ -1,5 +1,6 @@
-//! The mouse cursor's silhouette, for the shadow it casts on the globe
-//! (`cursor_light` in shaders.glsl).
+//! The system cursor's silhouette, for the shadow it casts on the globe:
+//! the texture of the cut-out that stands in for it (`cutOut` in
+//! cursor_model.zig).
 //!
 //! The cursor is the operating system's, so its bitmap is asked of the
 //! system. Cursors come as colour with alpha, as colour with a 1-bit mask,
@@ -10,9 +11,6 @@
 //!
 //! Only Windows has an implementation; elsewhere the system's cursor has
 //! no silhouette, and so no shadow.
-//!
-//! A cursor the app draws itself (cursor_picture.zig) is the same thing
-//! with colours: its alpha channel is its coverage.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -24,24 +22,18 @@ pub const Shape = struct {
     /// Coverage, one byte a pixel, of a square `side` pixels across with
     /// the cursor's bitmap in its middle. The square is at least twice the
     /// bitmap's size and a power of two, so that every mip level of it has
-    /// a transparent margin for the shadow's penumbra to fade into.
+    /// a transparent margin.
     coverage: []u8,
     side: u32,
     /// The hot spot (the pixel that does the pointing), in the square.
     hot_spot: [2]f32,
     /// The direction across the screen, y down, from the hot spot along
-    /// the cursor's body: toward the centroid of the system cursor's
-    /// coverage, and straight up for a cursor the app draws, which stands
-    /// upright on its hot spot. The cursor's height is measured this way.
+    /// the cursor's body: toward the centroid of its coverage. The
+    /// cursor's height is measured this way.
     body: [2]f32,
-    /// The colours of a cursor the app draws in place of the system's:
-    /// RGBA with straight alpha over the same square. Null for the
-    /// system's own cursor, which the system draws.
-    picture: ?[]u8 = null,
 
     pub fn deinit(shape: Shape, gpa: Allocator) void {
         gpa.free(shape.coverage);
-        if (shape.picture) |picture| gpa.free(picture);
     }
 };
 
@@ -116,27 +108,6 @@ fn fromRenders(gpa: Allocator, on_black: []const u8, on_white: []const u8, size:
         value.* = @intCast(255 - std.math.clamp(shows_through, 0, 255));
     }
     return fromCoverage(gpa, covered, size, .{ @floatFromInt(hot_spot[0]), @floatFromInt(hot_spot[1]) });
-}
-
-/// A cursor drawn by the app: `rgba` is its bitmap of `size`, with straight
-/// alpha, and `hot_spot` the pixel of it that points.
-pub fn fromPicture(gpa: Allocator, rgba: []const u8, size: [2]u32, hot_spot: [2]f32) !Shape {
-    const covered = try gpa.alloc(u8, @as(usize, size[0]) * size[1]);
-    defer gpa.free(covered);
-    for (covered, 0..) |*value, pixel| value.* = rgba[pixel * 4 + 3];
-    var shape = try fromCoverage(gpa, covered, size, hot_spot);
-    errdefer shape.deinit(gpa);
-
-    const picture = try gpa.alloc(u8, @as(usize, shape.side) * shape.side * 4);
-    @memset(picture, 0);
-    const margin = marginOf(shape.side, size);
-    for (0..size[1]) |y| {
-        const row = rgba[y * size[0] * 4 ..][0 .. size[0] * 4];
-        @memcpy(picture[((y + margin[1]) * shape.side + margin[0]) * 4 ..][0..row.len], row);
-    }
-    shape.picture = picture;
-    shape.body = .{ 0, -1 };
-    return shape;
 }
 
 /// Where a bitmap of `size` starts in the square it is centred in.
@@ -257,16 +228,4 @@ test "a cursor with its hot spot in the middle hangs down and to the right" {
     defer shape.deinit(testing.allocator);
     try testing.expectApproxEqAbs(shape.body[0], shape.body[1], 1e-6);
     try testing.expect(shape.body[0] > 0);
-}
-
-test "a drawn cursor keeps its colours over the same square as its coverage" {
-    // Two pixels side by side: opaque red, then half-covering green.
-    const rgba = [_]u8{ 255, 0, 0, 255, 0, 255, 0, 128 };
-    const shape = try fromPicture(testing.allocator, &rgba, .{ 2, 1 }, .{ 0, 0 });
-    defer shape.deinit(testing.allocator);
-
-    try testing.expectEqual(@as(u32, 4), shape.side);
-    try testing.expectEqualSlices(u8, &.{ 0, 255, 128, 0 }, shape.coverage[1 * 4 ..][0..4]);
-    try testing.expectEqualSlices(u8, &rgba, shape.picture.?[(1 * 4 + 1) * 4 ..][0..8]);
-    try testing.expectEqual([2]f32{ 1, 1 }, shape.hot_spot);
 }

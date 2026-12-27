@@ -37,7 +37,8 @@ Some changes from the Wikidata set were made:
 Over land the cursor is the flag of the country it points at. Each flag is
 the file that the country's Wikidata item names as its flag image
 (property P41), rendered as a PNG by Wikimedia Commons
-(<https://commons.wikimedia.org>) and scaled down to the cursor's size.
+(<https://commons.wikimedia.org>) and used as the picture on the flag's
+cloth.
 
 Of the 242 flags, 239 are in the public domain or under CC0; the others
 are under CC BY 2.5, CC BY-SA 3.0 and Oman's Open Government Licence. The
@@ -49,7 +50,7 @@ them Palestine, Western Sahara and Antarctica. The cursor stays the
 system's over those.
 
 The flagpole, the paper boat shown over water and the crab shown on the
-sea floor are drawn by the program itself.
+sea floor are models made by the program itself.
 
 ## Height data
 
@@ -231,19 +232,38 @@ Line Breaking Algorithm.
 
 Slopes are shaded by Lambert's cosine law. Cast shadows are ray marched
 through the height field, skipping empty space with the maximum mipmap of
-Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams. The mouse
-cursor's shadow is looked up by projective texture mapping, after Segal
-and others.
+Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams (1983).
+The mouse cursor's shadow is cast by shadow mapping, after Williams
+(1978), and its edge is softened by Fernando's percentage-closer soft
+shadows, sampled along Vogel's spiral.
 
+- Fernando, R. (2005). *Percentage-closer soft shadows*. ACM SIGGRAPH 2005
+  Sketches. <https://doi.org/10.1145/1187112.1187153>
 - Lambert, J.H. (1760). *Photometria*.
-- Segal, M., Korobkin, C., van Widenfelt, R., Foran, J., and Haeberli, P.
-  (1992). *Fast shadows and lighting effects using texture mapping*.
-  SIGGRAPH '92. <https://doi.org/10.1145/133994.134071>
 - Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
   fast, accurate, and scalable dynamic height field rendering*. Symposium
   on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>
+- Vogel, H. (1979). *A better way to construct the sunflower head*.
+  Mathematical Biosciences 44(3-4), 179-189.
+  <https://doi.org/10.1016/0025-5564(79)90080-4>
+- Williams, L. (1978). *Casting curved shadows on curved surfaces*.
+  SIGGRAPH '78. <https://doi.org/10.1145/800248.807402>
 - Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.
   <https://doi.org/10.1145/800059.801126>
+
+### Flag cloth
+
+The flag is simulated cloth: a grid of point masses with the structural,
+shear and flexion links of Provot's mass-spring model, moved by Verlet
+integration and held together by relaxing the links, which is Jakobsen's
+scheme.
+
+- Jakobsen, T. (2001). *Advanced Character Physics*. Game Developers
+  Conference 2001.
+  <https://www.gamedeveloper.com/programming/advanced-character-physics>
+- Provot, X. (1995). *Deformation Constraints in a Mass-Spring Model to
+  Describe Rigid Cloth Behavior*. Graphics Interface '95, 147-154.
+  <https://doi.org/10.20380/GI1995.17>
 
 ### Picking
 

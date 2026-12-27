@@ -2,14 +2,18 @@
 // sokol-shdc over this file to produce shader code for Direct3D, Metal,
 // OpenGL, WebGL and WebGPU, plus a Zig module describing them.
 //
-// Six programs:
-//   sphere  the globe's base (ocean, optional base map image, graticule) and
-//           the sky around it, drawn as one full-screen triangle
-//   seabed  the sunken sea floor, a mesh
-//   fill    country and lake triangles lying on the sphere
-//   line    borders and coastlines, drawn as screen-space quads
-//   label   the country names lying on the globe (see labels.zig)
-//   text    text and flat shapes drawn over the globe (see canvas.zig)
+// Eight programs:
+//   sphere         the globe's base (ocean, optional base map image,
+//                  graticule) and the sky around it, drawn as one
+//                  full-screen triangle
+//   seabed         the sunken sea floor, a mesh
+//   fill           country and lake triangles lying on the sphere
+//   line           borders and coastlines, drawn as screen-space quads
+//   label          the country names lying on the globe (see labels.zig)
+//   text           text and flat shapes drawn over the globe (see canvas.zig)
+//   cursor         the cursor's model, standing on the map (cursor_model.zig)
+//   cursor_shadow  the same model as the lamp sees it, into the shadow map
+//                  that cursor_light() reads
 //
 // The sphere, seabed and fill programs light what they draw with the same
 // function, terrain_light(); see the terrain_lighting block.
@@ -35,6 +39,10 @@ vec2 sphere_uv(vec3 point) {
 
 // The same finish for everything drawn on the globe, so the layers match.
 @block surface_shading
+// The colour of the ambient light. The direct light is its opposite, a
+// little warm, so that the two together are white.
+const vec3 AMBIENT_COLOR = vec3(0.90, 0.98, 1.16);
+
 // The "Brightness" and "Colour strength" settings applied to a colour.
 // look: x = brightness, y = colour strength (0 is grey, 1 is as painted).
 vec3 tone(vec3 color, vec4 look) {
@@ -146,18 +154,15 @@ bool behind_globe(vec3 point, vec3 camera) {
 // The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
 // Photometria.
 //
-// A program that includes this block first includes the globe block and
-// defines
+// A program that includes this block first includes the globe and
+// surface_shading blocks and defines
 //     float terrain_height(vec2 uv, float level)
 //     float terrain_highest(vec2 uv, float level)
-//     float cursor_coverage(vec2 at, float level)
+//     vec2 cursor_occluder(vec2 at)
 // to read its heights texture, its highest-ground texture and the cursor's
-// silhouette, and has among its uniforms camera_position and the five
+// shadow map, and has among its uniforms camera_position and the five
 // cursor_ vectors that cursor_light() describes.
 @block terrain_lighting
-// The colour of the ambient light. The direct light is its opposite, a
-// little warm, so that the two together are white.
-const vec3 AMBIENT_COLOR = vec3(0.90, 0.98, 1.16);
 // The most looks at the ground one pixel's shadow ray may take.
 const int SHADOW_STEPS = 128;
 // The highest the land goes above sea level, in units of the heights texture.
@@ -325,30 +330,64 @@ float height_over_pole(vec2 uv, float level, float pixel) {
 // How much of the lamp's beam the mouse cursor lets through to `point` of
 // the unit sphere: 1 clear of its shadow, 0 in the middle of it.
 //
-// The cursor is taken for a flat cut-out standing on the map: its hot spot
-// (the tip of the arrow) touches the ground it points at, and the rest of
-// it rises off the map, the higher the further from the tip. Seen from the
-// eye it is exactly the cursor that is drawn, or that cursor made taller
-// from its hot spot (the "Shadow exaggeration" setting). The cut-out lies in
-// a plane (the renderer's cursorShadow() chooses it), so this is
-// planar shadow casting: the line from the ground toward the lamp is met
-// with that plane, and the cursor's bitmap says whether the cut-out is
-// there. (That lookup is projective texture mapping, with the eye as the
-// projector.) Reference: Segal, M., Korobkin, C., van Widenfelt, R., Foran,
-// J., and Haeberli, P. (1992). Fast shadows and lighting effects using
-// texture mapping. SIGGRAPH '92. https://doi.org/10.1145/133994.134071
+// The cursor is a thing standing on the map with its hot spot on the
+// ground: a model that the app draws (cursor_model.zig), or the system's
+// cursor taken for a flat cut-out. Its shadow is found by shadow mapping.
+// Each frame the cursor_shadow program draws the cursor as the lamp sees
+// it, into a small texture: the shadow map, which holds for each of the
+// lamp's rays how much of the ray the cursor covers and how high up the
+// ray it does. The lamp is far away next to the cursor's size, so its rays
+// through the cursor are taken for parallel. Ground is in the shadow where
+// the ray from it toward the lamp is covered higher up than the ground is.
 //
-// cursor_ray:   xyz = the view ray through the hot spot; w = the distance
-//               from the cut-out, per unit distance from the eye, at which
-//               the penumbra is a pixel of the cursor's bitmap wide for
-//               each unit of softness (the renderer's cursorShadow() has
-//               what goes into it), or 0 while the cursor casts no shadow
-// cursor_plane: xyz = the normal of the cut-out's plane; w = how far the
-//               sea floor is sunk where the cursor is (terrain.y of the
-//               sphere program), so that every program finds the same tip
-// cursor_u, cursor_v, cursor_w: where a point of the world is seen in the
-//               cursor's bitmap, as homogeneous texture coordinates
+// The shadow's edge is soft, as the mountains' are, by percentage-closer
+// soft shadows: a first set of samples around the ground's place in the
+// map finds how high the cursor is above it on average, the penumbra is
+// as wide as that height makes it, and a second set of samples over a
+// disc that wide gives the share of it the cursor covers. Both sets are
+// Vogel's spiral, which fills a disc evenly with any number of points.
+//
+// References:
+//   Williams, L. (1978). Casting curved shadows on curved surfaces.
+//   SIGGRAPH '78. https://doi.org/10.1145/800248.807402
+//   Fernando, R. (2005). Percentage-closer soft shadows. ACM SIGGRAPH 2005
+//   Sketches. https://doi.org/10.1145/1187112.1187153
+//   Vogel, H. (1979). A better way to construct the sunflower head.
+//   Mathematical Biosciences 44(3-4), 179-189.
+//   https://doi.org/10.1016/0025-5564(79)90080-4
+//
+// The cursor keeps its size on the screen, so lengths here are in pixels
+// as they are at the tip (the point of the ground under the hot spot),
+// and the map is laid out in "cursor space" (cursor_model.zig).
+//
+// cursor_ray:    xyz = the view ray through the hot spot; w = the angle a
+//                pixel subtends, so that a pixel at the tip is its distance
+//                from the eye times this; 0 while the cursor casts no shadow
+// cursor_ground: x = how far the sea floor is sunk where the cursor is
+//                (terrain.y of the sphere program), so that every program
+//                finds the same tip; y = the penumbra's width as a share of
+//                what the cursor's height above the ground would make it
+//                (less than 1 for an exaggerated shadow); z = the widest
+//                the penumbra gets, in pixels; w = how much higher than the
+//                ground the cursor must be to shade it, in pixels
+// cursor_u, cursor_v: a point's place in the shadow map is (u.xyz . p +
+//                u.w, v.xyz . p + v.w), where p is the point's offset from
+//                the tip in pixels, in the world's axes
+// cursor_w:      the same for the point's height toward the lamp, in pixels
+//                above the lowest the map holds
 // `uv` is sphere_uv(point); `light` points toward the lamp.
+const int CURSOR_SEARCH_SAMPLES = 24;
+const int CURSOR_SHADOW_SAMPLES = 32;
+// The side of the shadow map in pixels; matches `shadow_map_size` in
+// renderer.zig.
+const float CURSOR_SHADOW_MAP_SIZE = 128.0;
+
+// The nth of `count` points of Vogel's spiral in the unit disc.
+vec2 vogel_disc(int nth, int count) {
+    float turn = float(nth) * 2.39996323; // the golden angle
+    return sqrt((float(nth) + 0.5) / float(count)) * vec2(cos(turn), sin(turn));
+}
+
 float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
     if (cursor_ray.w <= 0.0) return 1.0;
 
@@ -358,31 +397,50 @@ float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
     vec3 eye = camera_position.xyz;
     float along = -dot(eye, cursor_ray.xyz);
     float miss_squared = dot(eye, eye) - along * along;
-    vec4 ground_at_tip = vec4(terrain.x, cursor_plane.w, 0.0, 0.0);
+    vec4 ground_at_tip = vec4(terrain.x, cursor_ground.x, 0.0, 0.0);
     vec3 tip = eye + (along - sqrt(max(1.0 - miss_squared, 0.0))) * cursor_ray.xyz;
     for (int i = 0; i < 2; i++) {
         float radius = ground_radius(terrain_height(sphere_uv(normalize(tip)), terrain.z), ground_at_tip);
         tip = eye + (along - sqrt(max(radius * radius - miss_squared, 0.0))) * cursor_ray.xyz;
     }
 
-    // Where the line from the ground toward the lamp crosses the plane.
+    // The ground's place in the shadow map, and its height toward the lamp.
     vec3 ground = point * ground_radius(terrain_height(uv, terrain.z), terrain);
-    float facing = dot(light, cursor_plane.xyz);
-    if (abs(facing) < 1e-4) return 1.0;
-    float reach = dot(tip - ground, cursor_plane.xyz) / facing;
-    if (reach <= 0.0) return 1.0;
-    vec4 crossing = vec4(ground + reach * light, 1.0);
-    float depth = dot(cursor_w, crossing);
-    if (depth <= 0.0) return 1.0;
-    vec2 at = vec2(dot(cursor_u, crossing), dot(cursor_v, crossing)) / depth;
+    vec3 from_tip = (ground - tip) / (distance(tip, eye) * cursor_ray.w);
+    vec2 at = vec2(dot(cursor_u.xyz, from_tip) + cursor_u.w, dot(cursor_v.xyz, from_tip) + cursor_v.w);
     if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) return 1.0;
+    float clear_above = dot(cursor_w.xyz, from_tip) + cursor_w.w + cursor_ground.w;
+    // The map's size in pixels of the screen need not be the same both ways.
+    vec2 per_pixel = vec2(length(cursor_u.xyz), length(cursor_v.xyz));
 
-    // The penumbra widens with the distance from the cut-out to the ground,
-    // at the rate the mountains' shadows do. A mip level of the bitmap
-    // whose pixels are that wide is the silhouette blurred by that much.
+    // How high above the ground the cursor is, among the rays that could
+    // be in the penumbra. The map's red is how much of a ray is covered;
+    // its green is the height times that, so that the two stay in step
+    // where the GPU blends neighbouring pixels of the map.
+    float found = 0.0;
+    float height = 0.0;
+    for (int i = -1; i < CURSOR_SEARCH_SAMPLES; i++) {
+        // The first sample is the ground's own ray.
+        vec2 aside = i < 0 ? vec2(0.0) : vogel_disc(i, CURSOR_SEARCH_SAMPLES) * cursor_ground.z * per_pixel;
+        vec2 occluder = cursor_occluder(at + aside);
+        if (occluder.x > 0.02 && occluder.y > clear_above * occluder.x) {
+            found += 1.0;
+            height += occluder.y / occluder.x - clear_above;
+        }
+    }
+    if (found == 0.0) return 1.0;
+
+    // The penumbra widens with that height at the rate the mountains'
+    // shadows do, and is never narrower than the map's own pixels.
     float soft = max(SHADOW_SOFTNESS * dot(point, light), SHADOW_NARROWEST);
-    float penumbra = soft * reach / (depth * cursor_ray.w); // in pixels of the bitmap
-    return 1.0 - cursor_coverage(at, log2(max(penumbra, 1.0)));
+    float narrowest = 1.5 / (CURSOR_SHADOW_MAP_SIZE * min(per_pixel.x, per_pixel.y));
+    float penumbra = clamp(soft * (height / found) * cursor_ground.y, narrowest, max(cursor_ground.z, narrowest));
+    float covered = 0.0;
+    for (int i = 0; i < CURSOR_SHADOW_SAMPLES; i++) {
+        vec2 occluder = cursor_occluder(at + vogel_disc(i, CURSOR_SHADOW_SAMPLES) * penumbra * per_pixel);
+        if (occluder.y > clear_above * occluder.x) covered += occluder.x;
+    }
+    return 1.0 - covered / float(CURSOR_SHADOW_SAMPLES);
 }
 
 // The light arriving at `point` of the unit sphere, as a colour to multiply
@@ -462,7 +520,7 @@ layout(binding=0) uniform sphere_params {
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
     vec4 heights_size;    // see terrain_light()
     vec4 cursor_ray;      // these five: see cursor_light()
-    vec4 cursor_plane;
+    vec4 cursor_ground;
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
@@ -470,7 +528,7 @@ layout(binding=0) uniform sphere_params {
 layout(binding=0) uniform texture2D base_map;
 layout(binding=1) uniform texture2D heights;        // land heights and sea depths
 layout(binding=2) uniform texture2D highest_ground; // see highest_ground.zig
-layout(binding=4) uniform texture2D cursor_shape;   // see cursor_shape.zig
+layout(binding=4) uniform texture2D cursor_shadow_map; // see cursor_light()
 layout(binding=0) uniform sampler map_sampler;
 layout(binding=2) uniform sampler cursor_sampler;
 
@@ -480,8 +538,8 @@ float terrain_height(vec2 uv, float level) {
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(highest_ground, map_sampler), uv, level).r;
 }
-float cursor_coverage(vec2 at, float level) {
-    return textureLod(sampler2D(cursor_shape, cursor_sampler), at, level).r;
+vec2 cursor_occluder(vec2 at) {
+    return textureLod(sampler2D(cursor_shadow_map, cursor_sampler), at, 0.0).rg;
 }
 @end
 
@@ -711,7 +769,7 @@ layout(binding=1) uniform fill_fs_params {
     vec4 terrain;      // see terrain_light()
     vec4 heights_size; // see terrain_light()
     vec4 cursor_ray;   // these five: see cursor_light()
-    vec4 cursor_plane;
+    vec4 cursor_ground;
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
@@ -721,7 +779,7 @@ layout(binding=1) uniform fill_fs_params {
 };
 layout(binding=0) uniform texture2D land_heights;
 layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
-layout(binding=4) uniform texture2D land_cursor_shape;   // see cursor_shape.zig
+layout(binding=4) uniform texture2D land_cursor_shadow_map; // see cursor_light()
 layout(binding=0) uniform sampler land_sampler;
 layout(binding=2) uniform sampler land_cursor_sampler;
 
@@ -731,8 +789,8 @@ float terrain_height(vec2 uv, float level) {
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(land_highest_ground, land_sampler), uv, level).r;
 }
-float cursor_coverage(vec2 at, float level) {
-    return textureLod(sampler2D(land_cursor_shape, land_cursor_sampler), at, level).r;
+vec2 cursor_occluder(vec2 at) {
+    return textureLod(sampler2D(land_cursor_shadow_map, land_cursor_sampler), at, 0.0).rg;
 }
 @include_block terrain_lighting
 
@@ -999,33 +1057,145 @@ void main() {
 @program text text_vs text_fs
 
 // ---------------------------------------------------------------------------
-// The cursor, when the app draws it (cursor_picture.zig): one textured
-// rectangle, pixel for pixel.
+// cursor
+//
+// The cursor's model (cursor_model.zig): triangles in cursor space, whose
+// origin is the pointer's hot spot, whose x and y run across and up the
+// screen, and whose unit is a pixel. The model keeps its size on the
+// screen, so it is drawn by parallel projection along z. It is lit by the
+// lamp as the terrain is (Lambert's cosine law over the ambient light),
+// without the terrain's cast shadows.
 
-@vs sprite_vs
-layout(binding=0) uniform sprite_vs_params {
+@vs cursor_vs
+layout(binding=0) uniform cursor_vs_params {
     vec4 viewport; // xy = size in pixels
-    vec4 area;     // xy = top-left corner in pixels, zw = size
+    // xy = the middle of the hot spot's pixel, from the top-left corner;
+    // z = depth per pixel toward the eye
+    vec4 pointer;
+    // The oblique projection: a vertex is moved by `shear` (along the map)
+    // for each pixel of its height along `up` (the map's normal), and is
+    // then projected along z. Both in cursor space.
+    vec4 up;
+    vec4 shear;
 };
-in vec2 corner; // x = 0..1 across, y = -1..1 down (the line program's quad)
+in vec3 position;
+in vec3 normal;
+in vec2 texcoord0;
+in vec4 color0;
+out vec3 surface_normal;
 out vec2 uv;
+out vec4 color;
 
 void main() {
-    uv = vec2(corner.x, corner.y * 0.5 + 0.5);
-    vec2 clip = (area.xy + uv * area.zw) / viewport.xy * 2.0 - 1.0;
-    gl_Position = vec4(clip.x, -clip.y, 0.5, 1.0);
+    vec3 drawn = position + dot(position, up.xyz) * shear.xyz;
+    vec2 clip = (pointer.xy + vec2(drawn.x, -drawn.y)) / viewport.xy * 2.0 - 1.0;
+    // The nearest tenth of the depth range, which the globe never reaches:
+    // the model hides its own far side and nothing hides the model.
+    gl_Position = vec4(clip.x, -clip.y, clamp(0.05 - drawn.z * pointer.z, 0.0, 0.1), 1.0);
+    surface_normal = normal;
+    uv = texcoord0;
+    color = color0;
 }
 @end
 
-@fs sprite_fs
-layout(binding=0) uniform texture2D sprite_picture;
-layout(binding=0) uniform sampler sprite_sampler;
+@fs cursor_fs
+@include_block surface_shading
+
+layout(binding=1) uniform cursor_fs_params {
+    vec4 cursor_light_toward; // xyz = toward the lamp, in cursor space; w = the ambient light's share
+    vec4 cursor_look;         // see tone()
+    vec4 cursor_toward_eye;   // xyz = the direction the model is seen from, in cursor space
+};
+layout(binding=0) uniform texture2D cursor_picture; // the flag
+layout(binding=0) uniform sampler cursor_picture_sampler;
+in vec3 surface_normal;
 in vec2 uv;
+in vec4 color;
+out vec4 frag_color;
+
+// The share of the light on its far side that a sheet of cloth or paper
+// passes to the near one.
+#define SHEET_TRANSMITTANCE 0.6
+
+void main() {
+    // A vertex with no place in the texture (uv below zero) is plainly
+    // its own colour.
+    vec4 picture = texture(sampler2D(cursor_picture, cursor_picture_sampler), uv);
+    bool textured = uv.x >= 0.0;
+    vec4 paint = textured ? color * picture : color;
+
+    // Thin things (cloth, paper) are one sheet seen from both sides: the
+    // normal is the one for the side that faces the eye.
+    vec3 normal = normalize(surface_normal);
+    if (dot(normal, cursor_toward_eye.xyz) < 0.0) normal = -normal;
+    float facing = dot(normal, cursor_light_toward.xyz);
+    // A sheet lit from behind lets some of the light through: the cloth
+    // (whatever is textured) and paper (uv of -2).
+    bool sheet = textured || uv.x < -1.5;
+    float direct = facing > 0.0 ? facing : (sheet ? -SHEET_TRANSMITTANCE * facing : 0.0);
+    vec3 ambient = AMBIENT_COLOR * cursor_light_toward.w;
+    vec3 lit = ambient + (vec3(1.0) - ambient) * direct;
+    frag_color = vec4(tone(paint.rgb * lit, cursor_look), paint.a);
+}
+@end
+
+@program cursor cursor_vs cursor_fs
+
+// ---------------------------------------------------------------------------
+// cursor_shadow
+//
+// The same triangles as the lamp sees them, drawn into the shadow map that
+// cursor_light() reads: red is how much of the lamp's ray the cursor
+// covers, and green is that times the height at which it does. Where the
+// cursor is on a ray more than once the map keeps the highest (the
+// pipeline blends by taking the maximum).
+
+@vs cursor_shadow_vs
+layout(binding=0) uniform cursor_shadow_vs_params {
+    // A point's place in the map is (across.xyz . p + across.w,
+    // along.xyz . p + along.w), and its height toward the lamp
+    // toward.xyz . p + toward.w, for p in cursor space.
+    vec4 across;
+    vec4 along;
+    vec4 toward;
+    // xyz = the direction the cursor is tall in; w = how many times its
+    // height is added to it ("Shadow exaggeration" less one)
+    vec4 taller;
+    // x = -1 where the first row of a texture is the top of what is drawn
+    // into it, +1 where it is the bottom
+    vec4 target;
+};
+in vec3 position;
+in vec2 texcoord0;
+in vec4 color0;
+out vec2 uv;
+out float height;
+out float opacity;
+
+void main() {
+    vec3 p = position + taller.w * dot(taller.xyz, position) * taller.xyz;
+    vec2 at = vec2(dot(across.xyz, p) + across.w, dot(along.xyz, p) + along.w);
+    gl_Position = vec4(at.x * 2.0 - 1.0, (at.y * 2.0 - 1.0) * target.x, 0.5, 1.0);
+    uv = texcoord0;
+    height = dot(toward.xyz, p) + toward.w;
+    opacity = color0.a;
+}
+@end
+
+@fs cursor_shadow_fs
+layout(binding=0) uniform texture2D caster_picture; // the flag, or the system cursor's silhouette
+layout(binding=0) uniform sampler caster_sampler;
+in vec2 uv;
+in float height;
+in float opacity;
 out vec4 frag_color;
 
 void main() {
-    frag_color = texture(sampler2D(sprite_picture, sprite_sampler), uv);
+    float picture = texture(sampler2D(caster_picture, caster_sampler), uv).a;
+    float cover = opacity * (uv.x >= 0.0 ? picture : 1.0);
+    if (cover < 0.02) discard;
+    frag_color = vec4(cover, cover * height, 0.0, 1.0);
 }
 @end
 
-@program sprite sprite_vs sprite_fs
+@program cursor_shadow cursor_shadow_vs cursor_shadow_fs
