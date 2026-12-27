@@ -36,7 +36,6 @@ pub const Settings = struct {
         /// Between the two the countries' colours, and an entered
         /// country's regions', are washed over the picture that strongly.
         political: f64 = 1,
-        country_colors: bool = true,
         borders: bool = true,
         border_width: f64 = 1.0,
         /// Light the terrain from the height map (assets/heights.bin): one

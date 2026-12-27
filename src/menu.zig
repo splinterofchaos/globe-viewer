@@ -375,7 +375,6 @@ fn mapGroup(column: *ui.Column, render: *Settings.Render) void {
     column.toggle("Borders and coastlines", &render.borders);
     // The rest is the political map's.
     if (render.political < 1) return;
-    column.toggle("Country colours", &render.country_colors);
     if (render.map_image.len == 0) {
         column.note("To wrap a map picture around the globe, drop its file on the window.");
     } else {
@@ -383,7 +382,6 @@ fn mapGroup(column: *ui.Column, render: *Settings.Render) void {
         column.note(std.fmt.bufPrint(&line, "Map picture: {s}", .{std.fs.path.basename(render.map_image)}) catch "Map picture");
         if (column.button("Back to the built-in map")) {
             render.map_image = "";
-            render.country_colors = true;
             render.borders = true;
             column.changed = true;
         }

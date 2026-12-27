@@ -529,14 +529,13 @@ fn loadCoarseSatellite() !void {
 
 /// Makes an image file the map: it is wrapped around the globe in place of
 /// the plain sea, and remembered in the settings. The image is assumed to
-/// be a finished map, so the built-in country colours and borders are
-/// switched off; the menu can bring them back.
+/// be a finished map, so it takes the place of the countries' colours,
+/// and the borders are switched off; the menu can bring those back.
 fn useMapImage(path: []const u8) void {
     // Remember the full path, so it still works when the app is started from elsewhere.
     const full_path: []const u8 = std.Io.Dir.cwd().realPathFileAlloc(app.io, path, app.arena) catch
         (app.arena.dupe(u8, path) catch return);
     app.settings.render.map_image = full_path;
-    app.settings.render.country_colors = false;
     app.settings.render.borders = false;
     app.unsaved_for = 0;
 }
@@ -708,7 +707,6 @@ fn syncMapImage() void {
         std.log.err("could not load {s}: {s}", .{ wanted, @errorName(err) });
         // Fall back to the built-in map.
         app.settings.render.map_image = "";
-        app.settings.render.country_colors = true;
         app.settings.render.borders = true;
         app.loaded_map_image = "";
         break :failed null;
@@ -843,7 +841,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             } else sapp.requestQuit(),
             .F11 => sapp.toggleFullscreen(),
             .SLASH => app.search.focus(true),
-            .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true) else flip(&app.settings.render.country_colors),
+            .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
             .B => flip(&app.settings.render.borders),
             .T => flip(&app.settings.render.terrain_lighting),
             .HOME, .R => {

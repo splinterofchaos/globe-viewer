@@ -35,7 +35,6 @@ from a height map.
 | Key | |
 | --- | --- |
 | `T` | terrain lighting on/off |
-| `F` | country colours on/off |
 | `B` | borders and coastlines on/off |
 | `R` or `Home` | back to the starting view |
 | `/` or `Ctrl`+`F` | type in the search box |
@@ -76,8 +75,7 @@ The gear drops down five sections; click one to open it.
     borders and names over it) to the political one, which between the two
     washes the countries' colours (and an entered country's regions') over
     the picture that strongly; borders and coastlines; and, for the
-    political map, country colours and the map picture if one was dropped
-    on the window.
+    political map, the map picture if one was dropped on the window.
   - **Names**: whether countries have their names on them, and the display
     name: English, or endonyms (each country's name in its own language,
     and each region's in its country's).
@@ -217,8 +215,8 @@ zig build run -- --map path/to/map.jpg
 
 or drop the image file onto the window. The picture replaces the country
 colours and is remembered in the settings; Map (under Display) has a button
-to go back to the built-in map, and switches to put the built-in colours
-and borders on top of the picture.
+to go back to the built-in map, and a switch to put the borders on top of
+the picture.
 
 Maps drawn in other projections (Robinson, Equal Earth, Winkel Tripel: most
 printed wall maps) have to be re-projected first or they will not line up.

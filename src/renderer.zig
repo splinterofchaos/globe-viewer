@@ -730,7 +730,8 @@ pub const Renderer = struct {
         // colours, and of a map picture of the user's.
         const satellite = render.political < 1 and r.satellite != null;
         const picture = if (satellite) r.satellite else r.base_map;
-        const country_colors = render.country_colors and !satellite;
+        // A map picture of the user's takes the countries' colours' place.
+        const country_colors = r.base_map == null and !satellite;
         // Over the satellite picture the countries' colours are a wash,
         // and the land is still theirs to dim and to divide into regions.
         const tiles = if (satellite) r.satellite_tiles else null;
