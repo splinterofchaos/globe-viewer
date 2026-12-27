@@ -157,6 +157,10 @@ pub const menu_button_hover = rgb(0x38435A);
 pub const menu_scroll_track = withAlpha(rgb(0xFFFFFF), 0.06);
 pub const menu_scroll_thumb = withAlpha(rgb(0xFFFFFF), 0.28);
 
+/// How fast the keys turn the globe: in radians a second for each globe
+/// radius of the camera's altitude, up to one radius.
+pub const key_turn_speed = 0.6;
+
 // The "Sources and licences" dialogue (sources.zig). Its other colours are
 // the menu's.
 /// Dims the window behind the dialogue.

@@ -76,6 +76,7 @@ const frame_pacing = @import("frame_pacing.zig");
 const ime = @import("ime.zig");
 const text_field = @import("text_field.zig");
 const sources_zig = @import("sources.zig");
+const Shortcuts = @import("shortcuts.zig").Shortcuts;
 const markdown = @import("markdown.zig");
 
 const Camera = camera_zig.Camera;
@@ -141,6 +142,11 @@ const App = struct {
     /// Everything that can be searched for, and the box its name is typed in.
     places: []const places_zig.Place = &.{},
     search: SearchBox = .{},
+    /// The keyboard button and its list of shortcuts.
+    shortcuts: Shortcuts = .{},
+    /// Which of the keys that turn the globe are down: west, east, north,
+    /// south.
+    turning: [4]bool = @splat(false),
     /// The regions file (assets/regions.bin): states and provinces.
     regions: wf.World = undefined,
     region_mesh: renderer_zig.RegionMesh = undefined,
@@ -808,19 +814,22 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         // editor, which may also make it the fullwidth form.
         .CHAR => if (app.menu.number_entry.editing != null) {
             app.menu.number_entry.insert(event.char_code);
-        } else if (event.char_code == '+' or event.char_code == 0xFF0B) {
-            if (!app.plus_key_pasted and (app.search.focused or !app.sources.open)) pasteIntoSearch();
+        } else if (app.plus_key_pasted and (event.char_code == '+' or event.char_code == 0xFF0B)) {
             app.plus_key_pasted = false;
-        } else if (app.search.focused) app.search.insert(event.char_code),
+        } else if (app.search.focused) {
+            app.search.insert(event.char_code);
+        } else if (event.char_code == '+' or event.char_code == 0xFF0B) {
+            if (!app.sources.open) pasteIntoSearch();
+        },
         // Sent by sokol on Ctrl+V.
         .CLIPBOARD_PASTED => if (app.menu.number_entry.editing != null) {
             app.menu.number_entry.paste(sapp.getClipboardString());
-        } else if (app.search.focused) pasteIntoSearch(),
+        } else if (app.search.focused or !app.sources.open) pasteIntoSearch(),
         // "+", vim's name for the clipboard's register, pastes: no place
         // has one in its name. It is taken from the key press, whose
         // character sokol gives by the keyboard layout (ToUnicode); the
         // WM_CHAR that follows is then skipped.
-        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (isPlusKey(event) and (app.search.focused or !app.sources.open)) {
+        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (isPlusKey(event) and !app.search.focused and !app.sources.open) {
             if (!event.key_repeat) pasteIntoSearch();
             app.plus_key_pasted = true;
         } else if (app.search.focused) searchKey(event) else if (app.sources.open) switch (event.key_code) {
@@ -834,8 +843,9 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             .F11 => sapp.toggleFullscreen(),
             else => {},
         } else switch (event.key_code) {
-            .ESCAPE => if (app.menu.open) {
+            .ESCAPE => if (app.menu.open or app.shortcuts.open) {
                 app.menu.open = false;
+                app.shortcuts.open = false;
             } else if (app.entered != null) {
                 app.entered = null;
             } else sapp.requestQuit(),
@@ -843,16 +853,23 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             .SLASH => app.search.focus(true),
             .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
             .B => flip(&app.settings.render.borders),
+            .A, .LEFT => app.turning[0] = true,
+            .D, .RIGHT => app.turning[1] = true,
+            .W, .UP => app.turning[2] = true,
+            .S, .DOWN => app.turning[3] = true,
             .T => flip(&app.settings.render.terrain_lighting),
-            .HOME, .R => {
-                app.camera = .{};
-                app.target_altitude = app.camera.altitude();
-                app.zoom_anchor = null;
-                app.spin = .{ 0, 0 };
-                app.flight = null;
-            },
             else => {},
         },
+        // Whatever has the keyboard by now: a key that turns the globe is
+        // up, and with the window out of focus its release is not heard of.
+        .KEY_UP => switch (event.key_code) {
+            .A, .LEFT => app.turning[0] = false,
+            .D, .RIGHT => app.turning[1] = false,
+            .W, .UP => app.turning[2] = false,
+            .S, .DOWN => app.turning[3] = false,
+            else => {},
+        },
+        .UNFOCUSED => app.turning = @splat(false),
         .FILES_DROPPED => useMapImage(sapp.getDroppedFilePath(0)),
         else => {},
     }
@@ -1006,7 +1023,7 @@ fn overMenu() bool {
     if (app.sources.open or app.sources.held != null) return true;
     if (app.menu.held != null) return true;
     const mouse = mousePixels() orelse return false;
-    return app.menu.covers(mouse) or app.search.covers(mouse);
+    return app.menu.covers(mouse) or app.search.covers(mouse) or app.shortcuts.covers(mouse);
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,11 +1055,15 @@ fn onFrame() callconv(.c) void {
     // Nor is anything under the sources dialogue.
     const under_dialogue: ui.Input = .{ .down = app.input.down };
     if (app.sources.open) menu_input = under_dialogue;
-    const controls_wanted = !app.settings.config.hide_ui or app.menu.open or app.menu.held != null or
+    const controls_wanted = !app.settings.config.hide_ui or app.menu.open or app.menu.held != null or app.shortcuts.open or
         app.search.isOpen() or menu_zig.nearControls(app.input.mouse, sapp.dpiScale());
     ui.ease(&app.controls_reveal, if (controls_wanted) 1 else 0, menu_zig.animation_speed, @floatCast(dt));
     app.menu.reveal = app.controls_reveal;
     app.search.reveal = app.controls_reveal;
+    app.shortcuts.reveal = app.controls_reveal;
+    // The menu and the list of shortcuts open in the same place, so one
+    // at a time: whichever was opened last.
+    const menu_was_open = app.menu.open;
     const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.fonts);
     // An input method editor is only wanted while a name is being typed.
     ime.setEnabled(app.search.focused);
@@ -1059,6 +1080,10 @@ fn onFrame() callconv(.c) void {
         .endonyms = search.endonyms,
     }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
     if (found) |place| flyTo(app.places[place]);
+    if (app.menu.open and !menu_was_open) app.shortcuts.open = false;
+    const shortcuts_were_open = app.shortcuts.open;
+    app.shortcuts.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.search.bar_area.right());
+    if (app.shortcuts.open and !shortcuts_were_open) app.menu.open = false;
     const composing_area = app.search.composing_area;
     ime.setTextArea(composing_area.x, composing_area.y, composing_area.w, composing_area.h);
 
@@ -1395,6 +1420,19 @@ fn update(dt: f64) void {
         }
     } else {
         app.zoom_anchor = null;
+    }
+
+    // The keys that turn the globe, while it has the keyboard: at a speed
+    // that crosses the same share of the view at any altitude.
+    const turn_east = @as(f64, @floatFromInt(@intFromBool(app.turning[1]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[0])));
+    const turn_north = @as(f64, @floatFromInt(@intFromBool(app.turning[2]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[3])));
+    const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null;
+    if (globe_has_keys and app.grabbed == null and (turn_east != 0 or turn_north != 0)) {
+        callOffFlight();
+        app.spin = .{ 0, 0 };
+        app.zoom_anchor = null;
+        const speed = style.key_turn_speed * @min(camera.altitude(), 1) * dt;
+        camera.orbitBy(turn_east * speed / @max(@cos(camera.lat), 0.2), turn_north * speed);
     }
 
     // While dragging, record where the globe has been turned to; the

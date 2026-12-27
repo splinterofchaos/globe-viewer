@@ -32,14 +32,16 @@ from a height map.
   typed in its own language, with an input method editor (IME) where that
   is how the language is typed: 日本 finds Japan.
 
+- The **keyboard** button beside those two lists the keys below.
+
 | Key | |
 | --- | --- |
+| `W` `A` `S` `D` or the arrow keys | turn the globe |
+| `F11` | full screen |
+| `/` or `Ctrl`+`F` | type in the search box |
+| `+` or `Ctrl`+`V` | paste the clipboard into the search box (`+` is vim's `"+` register) |
 | `T` | terrain lighting on/off |
 | `B` | borders and coastlines on/off |
-| `R` or `Home` | back to the starting view |
-| `/` or `Ctrl`+`F` | type in the search box |
-| `+` | paste the clipboard into the search box (vim's `"+` register) |
-| `F11` | full screen |
 | `Esc` | close the sources dialogue, else the settings, else leave the country that was entered, else quit |
 
 While a name is being typed the keys belong to the search box: `Enter` goes
@@ -54,7 +56,7 @@ single-line edit control:
 | `Ctrl`+`A` | select all |
 | `Ctrl`+`C` or `Ctrl`+`Insert` | copy the selection |
 | `Ctrl`+`X` or `Shift`+`Delete` | cut the selection |
-| `Ctrl`+`V`, `Shift`+`Insert` or `+` | paste in place of the selection |
+| `Ctrl`+`V` or `Shift`+`Insert` | paste in place of the selection |
 | `Ctrl`+`Z` | undo |
 | `Ctrl`+`Y` or `Ctrl`+`Shift`+`Z` | redo |
 | click, `Shift`+click, drag | put the caret, extend the selection, select |
@@ -238,6 +240,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/markdown.zig` | parser for the CommonMark subset SOURCES.md is written in |
 | `src/word_wrap.zig` | greedy line breaking, for the dialogue and the menu's notes |
 | `src/search_box.zig` | the search box and its list of matches |
+| `src/shortcuts.zig` | the keyboard button and the list of shortcuts it opens |
 | `src/text_field.zig` | the search box's text as a single-line edit control: caret, selection, word boundaries, undo |
 | `src/ime.zig` | typing into it with an input method editor (IME), as Japanese is typed |
 | `src/places.zig` | which places a typed name fits, and where on the globe a place is |
