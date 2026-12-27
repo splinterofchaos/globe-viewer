@@ -1019,6 +1019,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .pointer = at,
             .space = space,
             .vertices = app.cursor_mesh.vertices.items,
+            .model_count = app.cursor_mesh.modelCount(),
             .tall = space.up,
             .oblique = .at(space, settings.slant),
             .drawn = true,
@@ -1028,7 +1029,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
     app.cursor_actor.forget();
     const silhouette = app.cursor_silhouette orelse return null;
     const tall = cursor_model.cutOut(&app.cursor_mesh, silhouette, space, settings.slant) orelse return null;
-    return .{ .pointer = at, .space = space, .vertices = app.cursor_mesh.vertices.items, .tall = tall, .drawn = false };
+    return .{ .pointer = at, .space = space, .vertices = app.cursor_mesh.vertices.items, .model_count = app.cursor_mesh.modelCount(), .tall = tall, .drawn = false };
 }
 
 /// Makes ready what a look of the cursor needs: the model's texture, or

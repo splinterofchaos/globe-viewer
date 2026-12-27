@@ -272,8 +272,12 @@ pub const Cursor = struct {
     pointer: [2]f32,
     /// Cursor space there, which the model is built in.
     space: cursor_model.Space,
-    /// The model's triangles.
+    /// The model's triangles, `model_count` vertices of them; any after
+    /// those are the map's surface where the model is sunk in it (the
+    /// water about the boat's hull): an occluder, drawn to the depth
+    /// buffer alone, which hides what of the model is under the map.
     vertices: []const cursor_model.Vertex,
+    model_count: usize,
     /// The direction, in cursor space, in which the model is tall: its
     /// shadow is that of the model stretched this way ("Shadow
     /// exaggeration").
@@ -356,6 +360,7 @@ pub const Renderer = struct {
     draped_label_pipeline: sg.Pipeline,
     canvas_pipeline: sg.Pipeline,
     cursor_pipeline: sg.Pipeline,
+    cursor_surface_pipeline: sg.Pipeline,
     cursor_shadow_pipeline: sg.Pipeline,
 
     screen_triangle: sg.Buffer,
@@ -479,6 +484,10 @@ pub const Renderer = struct {
         cursor.layout.attrs[shd.ATTR_cursor_texcoord0] = .{ .format = .FLOAT2, .offset = @offsetOf(Vertex, "uv") };
         cursor.layout.attrs[shd.ATTR_cursor_color0] = .{ .format = .UBYTE4N, .offset = @offsetOf(Vertex, "color") };
         cursor.depth = .{ .compare = .LESS_EQUAL, .write_enabled = true };
+        // The map's surface about a model sunk in it: depth alone.
+        var cursor_surface = cursor;
+        cursor_surface.alpha_to_coverage_enabled = false;
+        cursor_surface.colors[0].write_mask = .NONE;
 
         // The shadow map keeps, of everything drawn to one of its pixels,
         // the greatest: the most covered and the highest.
@@ -528,6 +537,7 @@ pub const Renderer = struct {
             .draped_label_pipeline = sg.makePipeline(draped_label),
             .canvas_pipeline = sg.makePipeline(canvas),
             .cursor_pipeline = sg.makePipeline(cursor),
+            .cursor_surface_pipeline = sg.makePipeline(cursor_surface),
             .cursor_shadow_pipeline = sg.makePipeline(cursor_shadow),
             .cursor_vertices = sg.makeBuffer(.{
                 .usage = .{ .vertex_buffer = true, .write_transient = true },
@@ -746,11 +756,14 @@ pub const Renderer = struct {
         // and this one. Its shadow is the lamp's, so it has one only while
         // the lamp lights the terrain.
         var cursor_vertex_count: u32 = 0;
+        var cursor_surface_count: u32 = 0;
         var cursor: CursorShadow = .{};
         if (frame.cursor) |model| {
             const whole_triangles = @min(model.vertices.len, cursor_model.Mesh.most_vertices) / 3 * 3;
-            if (whole_triangles > 0 and (model.drawn or (lit and frame.settings.cursor.shadow))) {
-                cursor_vertex_count = @intCast(whole_triangles);
+            const model_triangles = @min(model.model_count, whole_triangles) / 3 * 3;
+            if (model_triangles > 0 and (model.drawn or (lit and frame.settings.cursor.shadow))) {
+                cursor_vertex_count = @intCast(model_triangles);
+                cursor_surface_count = @intCast(whole_triangles - model_triangles);
                 sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(model.vertices[0..whole_triangles]) }, .dst = .{ .buffer = r.cursor_vertices } });
                 if (lit and frame.settings.cursor.shadow) cursor = r.castCursorShadow(frame, model, cursor_vertex_count, sink_scale);
             }
@@ -1030,7 +1043,7 @@ pub const Renderer = struct {
         // whether or not the terrain is.
         if (frame.cursor) |model| if (model.drawn and cursor_vertex_count > 0) {
             var deepest: f32 = 1;
-            for (model.vertices[0..cursor_vertex_count]) |vertex| {
+            for (model.vertices[0 .. cursor_vertex_count + cursor_surface_count]) |vertex| {
                 const position: math.Vec3 = .{ vertex.position[0], vertex.position[1], vertex.position[2] };
                 deepest = @max(deepest, @as(f32, @floatCast(@abs(position[2] + math.dot(position, model.space.up) * model.oblique.shear[2]))));
             }
@@ -1049,11 +1062,16 @@ pub const Renderer = struct {
                 .cursor_look = full_look,
                 .cursor_toward_eye = math.toFloat4(model.oblique.toward_eye, 0),
             };
-            sg.applyPipeline(r.cursor_pipeline);
-            sg.applyBindings(bindings);
-            sg.applyUniforms(shd.UB_cursor_vs_params, sg.asRange(&vs_params));
-            sg.applyUniforms(shd.UB_cursor_fs_params, sg.asRange(&fs_params));
-            sg.draw(0, cursor_vertex_count, 1);
+            // The map's surface first, into the depth buffer, and then
+            // what of the model it does not hide.
+            for ([_]sg.Pipeline{ r.cursor_surface_pipeline, r.cursor_pipeline }, [_][2]u32{ .{ cursor_vertex_count, cursor_surface_count }, .{ 0, cursor_vertex_count } }) |pipeline, range| {
+                if (range[1] == 0) continue;
+                sg.applyPipeline(pipeline);
+                sg.applyBindings(bindings);
+                sg.applyUniforms(shd.UB_cursor_vs_params, sg.asRange(&vs_params));
+                sg.applyUniforms(shd.UB_cursor_fs_params, sg.asRange(&fs_params));
+                sg.draw(range[0], range[1], 1);
+            }
         };
 
         // 6. The canvas, one layer (clip rectangle) at a time.

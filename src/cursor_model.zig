@@ -8,7 +8,9 @@
 //!     The wind blows along the map toward the right of the screen, and
 //!     the pole is carried through the air as the pointer moves over the
 //!     globe;
-//!   - the boat lies on the water, and its bow turns to the pointer's
+//!   - the boat floats in the water, heaving, with the foot of its hull
+//!     under the surface (which is an occluder with the hull's waterplane
+//!     cut out of it: `addMapSurface`), and its bow turns to the pointer's
 //!     course over the globe;
 //!   - the crab turns to stand across that course, and walks sideways.
 //!
@@ -57,6 +59,10 @@ pub const Vertex = extern struct {
 
     pub const untextured = [2]f32{ -1, -1 };
     pub const paper = [2]f32{ -2, -2 };
+
+    fn at(vertex: Vertex) Vec3 {
+        return .{ vertex.position[0], vertex.position[1], vertex.position[2] };
+    }
 };
 
 /// Cursor space for one place of the pointer.
@@ -136,8 +142,16 @@ fn turned(from: Vec3, toward: Vec3, about: Vec3, share: f64) Vec3 {
 /// A triangle list being built. Shapes are given in a local frame (`pose`)
 /// and stored in cursor space.
 pub const Mesh = struct {
+    /// The model's triangles, and after them the map's surface where the
+    /// model is sunk in it (`surface_from`).
     vertices: std.ArrayList(Vertex) = .empty,
     pose: Pose = .{},
+    /// Where in `vertices` the map's surface begins, if the model has one:
+    /// the water about the boat's hull. It is an occluder, not part of the
+    /// model: the renderer draws it to the depth buffer alone, before the
+    /// model, where it hides what of the model is under the map; it casts
+    /// no shadow.
+    surface_from: ?usize = null,
 
     /// What a mesh holds at most; any more triangles are left out.
     pub const most_vertices = 3 * 3000;
@@ -171,6 +185,12 @@ pub const Mesh = struct {
     fn clear(mesh: *Mesh) void {
         mesh.vertices.clearRetainingCapacity();
         mesh.pose = .{};
+        mesh.surface_from = null;
+    }
+
+    /// How many of `vertices`, from the first, are the model's.
+    pub fn modelCount(mesh: Mesh) usize {
+        return mesh.surface_from orelse mesh.vertices.items.len;
     }
 
     /// One triangle with a normal at each corner.
@@ -289,6 +309,15 @@ const crab_turn_rate = 9.0;
 /// pixels a second or faster.
 const bow_trim = 5.0;
 const fastest_trim = 260.0;
+/// The boat's draught: how far under the water its keel is, at the middle
+/// of its heave and at the heave's two ends. In the boat's own units, of
+/// which its hull is 7.5 high amidships.
+const draught = 3.0;
+const heave = 1.3;
+/// How far from the middle of the boat's waterplane the water's surface
+/// (`addMapSurface`) reaches, in the boat's units: past all of the hull,
+/// which is 36 long.
+const water_reach = 40.0;
 /// How far the crab walks for one cycle of its legs.
 const stride_length = 9.0;
 
@@ -329,20 +358,6 @@ pub const Oblique = struct {
         return .{ .shear = shear, .toward_eye = math.normalize(z - math.scale(shear, math.dot(z, space.up))) };
     }
 };
-
-/// Moves a model along the map's normal until its lowest point is on the
-/// map: a boat that rolls and pitches would otherwise dip under it.
-fn restOnMap(mesh: *Mesh, up: Vec3) void {
-    var lowest = std.math.inf(f64);
-    for (mesh.vertices.items) |vertex| {
-        lowest = @min(lowest, math.dot(Vec3{ vertex.position[0], vertex.position[1], vertex.position[2] }, up));
-    }
-    if (!std.math.isFinite(lowest)) return;
-    const lift = math.toFloat3(math.scale(up, -lowest));
-    for (mesh.vertices.items) |*vertex| {
-        for (&vertex.position, lift) |*component, by| component.* += by;
-    }
-}
 
 fn flagPose(space: Space, aspect: f64) Flag {
     const pole = space.up;
@@ -444,7 +459,7 @@ pub const Actor = struct {
     }
 
     /// Builds the model as `update` left it, standing on the map: it is
-    /// tall along `space.up`.
+    /// tall along `space.up`, and the map is the plane through the origin.
     pub fn build(actor: *const Actor, mesh: *Mesh, look: Look, space: Space, options: Options) void {
         mesh.clear();
         switch (look) {
@@ -456,33 +471,33 @@ pub const Actor = struct {
                 if (actor.cloth) |*cloth| addCloth(mesh, cloth);
             },
             .boat => {
-                // Upright on the water: its mast is the map's normal and
+                // Upright in the water: its mast is the map's normal and
                 // its bow is its heading.
                 const mast = space.up;
                 const bow = alongSurface(mast, space.fromWorld(actor.heading orelse space.x));
                 const port = math.cross(mast, bow);
-                // It rocks on the water: a roll about the bow, then a
-                // pitch about the beam, and a little heave. Under way its
-                // bow rides higher, which is also what tells bow from
-                // stern: the boat is the same at both ends.
+                // It rocks in the water: a roll about the bow, then a
+                // pitch about the beam, and a heave about its draught, the
+                // keel always under the surface. Under way its bow rides
+                // higher, which is also what tells bow from stern: the
+                // boat is the same at both ends.
                 const under_way = @min(math.length(actor.velocity) / fastest_trim, 1);
                 const roll = std.math.degreesToRadians(5.0) * @sin(1.7 * actor.time);
                 const pitch = std.math.degreesToRadians(3.0) * @sin(1.1 * actor.time + 0.6) + std.math.degreesToRadians(bow_trim) * under_way;
                 const rolled_port = math.scale(port, @cos(roll)) + math.scale(mast, @sin(roll));
                 const rolled_mast = math.cross(bow, rolled_port);
                 const pitched_bow = math.scale(bow, @cos(pitch)) + math.scale(rolled_mast, @sin(pitch));
+                const keel_height = heave * @sin(1.3 * actor.time) - draught;
                 mesh.pose = .{
+                    .origin = math.scale(mast, options.scale * keel_height),
                     .x = pitched_bow,
                     .y = rolled_port,
                     .z = math.cross(pitched_bow, rolled_port),
                     .scale = options.scale,
                 };
-                addPaperBoat(mesh);
-                restOnMap(mesh, space.up);
-                const heave: Vec3 = math.scale(space.up, options.scale * (0.4 + 0.4 * @sin(1.3 * actor.time)));
-                for (mesh.vertices.items) |*vertex| {
-                    for (&vertex.position, math.toFloat3(heave)) |*component, by| component.* += by;
-                }
+                const hull_count = addPaperBoat(mesh);
+                mesh.pose = .{};
+                addMapSurface(mesh, mesh.vertices.items[0..hull_count], mast, water_reach * options.scale);
             },
             .crab => {
                 const up = space.up;
@@ -547,11 +562,13 @@ fn addCloth(mesh: *Mesh, cloth: *const cloth_zig.Cloth) void {
 /// the middle of it. x is toward the bow, y to port, z up; the origin is
 /// under the middle of the keel. Its sides are steeper than the oblique
 /// projection's line of sight at the default slant, so that the near
-/// side of the hull is seen from outside.
-fn addPaperBoat(mesh: *Mesh) void {
+/// side of the hull is seen from outside. The hull's triangles go into the
+/// mesh first; returned is how many vertices they are.
+fn addPaperBoat(mesh: *Mesh) usize {
     const paper: Color = .{ 252, 252, 247, 255 };
     const fold: Color = .{ 226, 231, 240, 255 };
 
+    const first = mesh.vertices.items.len;
     const bow: Vec3 = .{ 18, 0, 11 };
     const stern: Vec3 = .{ -18, 0, 11 };
     const keel_fore: Vec3 = .{ 9, 0, 0 };
@@ -561,11 +578,77 @@ fn addPaperBoat(mesh: *Mesh) void {
         mesh.triangle(bow, beam, keel_fore, paper);
         mesh.triangle(beam, keel_aft, keel_fore, paper);
         mesh.triangle(beam, stern, keel_aft, paper);
-        // The peak: a tent over the middle of the keel.
+    }
+    const hull_count = mesh.vertices.items.len - first;
+    // The peak: a tent over the middle of the keel, inside the hull.
+    for ([_]f64{ 1, -1 }) |side| {
         const apex: Vec3 = .{ 0, 0, 20 };
         const skirt: Vec3 = .{ 0, 1.7 * side, 3 };
         mesh.triangle(apex, .{ 9, 0, 3 }, skirt, fold);
         mesh.triangle(apex, skirt, .{ -9, 0, 3 }, fold);
+    }
+    return hull_count;
+}
+
+/// The map's surface about a hull that is sunk in it, appended to the mesh
+/// as its occluder (`Mesh.surface_from`): the plane through the origin
+/// with normal `up`, out to `reach` from the middle of the hull's
+/// waterplane, less that waterplane (the hull's section by the plane).
+/// Seen through it are the hull's inside and whatever stands in it; hidden
+/// by it is the hull's outside below the waterline.
+///
+/// `hull` is the hull's triangles in cursor space. The waterplane has to
+/// be star-shaped about its middle, which the section of a convex hull is.
+fn addMapSurface(mesh: *Mesh, hull: []const Vertex, up: Vec3, reach: f64) void {
+    mesh.surface_from = mesh.vertices.items.len;
+
+    // The waterline: the segment in which each triangle of the hull
+    // crosses the plane. An edge that two triangles share is crossed at
+    // one and the same point, because the crossing is worked out from the
+    // lower end whichever triangle it is met in.
+    var waterline: [32][2]Vec3 = undefined;
+    var count: usize = 0;
+    var middle: Vec3 = .{ 0, 0, 0 };
+    var corner: usize = 0;
+    while (corner + 3 <= hull.len and count < waterline.len) : (corner += 3) {
+        var crossings: [2]Vec3 = undefined;
+        var found: usize = 0;
+        for (0..3) |k| {
+            var low = hull[corner + k].at();
+            var high = hull[corner + (k + 1) % 3].at();
+            if (math.dot(low, up) > math.dot(high, up)) std.mem.swap(Vec3, &low, &high);
+            const below = -math.dot(low, up);
+            const above = math.dot(high, up);
+            if (below <= 0 or above < 0 or found == 2) continue;
+            crossings[found] = low + math.scale(high - low, below / (below + above));
+            found += 1;
+        }
+        if (found < 2) continue;
+        waterline[count] = crossings;
+        count += 1;
+        middle += crossings[0] + crossings[1];
+    }
+    if (count == 0) return;
+    middle = math.scale(middle, 0.5 / @as(f64, @floatFromInt(count)));
+
+    // From each piece of the waterline outward, a quadrilateral to the
+    // circle of radius `reach`. The pieces are short, so that the chords
+    // of that circle stay near it.
+    const pieces = 8;
+    const plain: [3][2]f32 = @splat(Vertex.untextured);
+    const color: Color = .{ 0, 0, 0, 255 };
+    for (waterline[0..count]) |segment| {
+        for (0..pieces) |piece| {
+            var near: [2]Vec3 = undefined;
+            var far: [2]Vec3 = undefined;
+            for (&near, &far, 0..) |*on_line, *on_circle, end| {
+                const share = @as(f64, @floatFromInt(piece + end)) / pieces;
+                on_line.* = segment[0] + math.scale(segment[1] - segment[0], share);
+                on_circle.* = middle + math.scale(alongSurface(up, on_line.* - middle), reach);
+            }
+            mesh.smoothTriangle(.{ near[0], near[1], far[1] }, @splat(up), plain, color);
+            mesh.smoothTriangle(.{ near[0], far[1], far[0] }, @splat(up), plain, color);
+        }
     }
 }
 
@@ -681,10 +764,10 @@ fn expectVec(expected: Vec3, actual: Vec3, tolerance: f64) !void {
 }
 
 /// The lowest and highest any vertex stands above the map.
-fn heights(mesh: *const Mesh, up: Vec3) [2]f64 {
+fn heights(vertices: []const Vertex, up: Vec3) [2]f64 {
     var range = [2]f64{ std.math.inf(f64), -std.math.inf(f64) };
-    for (mesh.vertices.items) |vertex| {
-        const height = math.dot(Vec3{ vertex.position[0], vertex.position[1], vertex.position[2] }, up);
+    for (vertices) |vertex| {
+        const height = math.dot(vertex.at(), up);
         range = .{ @min(range[0], height), @max(range[1], height) };
     }
     return range;
@@ -722,7 +805,7 @@ test "the flag's pole stands upright on the hot spot" {
     actor.build(&mesh, look, overhead, options);
 
     // Nothing is under the map, and the finial is the highest thing.
-    const range = heights(&mesh, overhead.up);
+    const range = heights(mesh.vertices.items, overhead.up);
     try testing.expect(range[0] > -2 * pole_radius * 2);
     try testing.expectApproxEqAbs(2 * (pole_length + 0.7 * finial_radius + finial_radius), range[1], 0.1);
     // The cloth is there, textured, and flies to the right of the pole.
@@ -767,18 +850,84 @@ test "the boat's bow comes round to the pointer's course" {
     for (0..60) |_| actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
     try testing.expect(actor.heading.?[1] > 0.99);
 
-    // It lies on the water (or just above, as it heaves) with none of it
-    // under, and its bow is the vertex furthest along the heading.
+    // Its bow is the vertex furthest along the heading.
     var mesh = try Mesh.init(testing.allocator);
     defer mesh.deinit(testing.allocator);
     actor.build(&mesh, .boat, overhead, .{});
     var bow: Vec3 = .{ 0, 0, 0 };
-    for (mesh.vertices.items) |vertex| {
-        if (vertex.position[1] > bow[1]) bow = .{ vertex.position[0], vertex.position[1], vertex.position[2] };
+    for (mesh.vertices.items[0..mesh.modelCount()]) |vertex| {
+        if (vertex.position[1] > bow[1]) bow = vertex.at();
     }
     try testing.expect(bow[1] > 16 and @abs(bow[0]) < 2);
-    const range = heights(&mesh, overhead.up);
-    try testing.expect(range[0] >= -1e-4 and range[0] < 1);
+}
+
+test "the boat floats with its keel under the water and its gunwale above, all through its heave" {
+    var actor: Actor = .{};
+    var mesh = try Mesh.init(testing.allocator);
+    defer mesh.deinit(testing.allocator);
+    var deepest: f64 = 0;
+    var shallowest: f64 = -std.math.inf(f64);
+    // Ten seconds at rest: two periods of the heave and more.
+    for (0..600) |_| {
+        actor.update(.boat, overhead, overhead_place, 1.0 / 60.0, .{});
+        actor.build(&mesh, .boat, overhead, .{});
+        const range = heights(mesh.vertices.items[0..mesh.modelCount()], overhead.up);
+        // The keel is under by a pixel or more; the ends of the hull and
+        // the peak stand clear.
+        try testing.expect(range[0] < -1);
+        try testing.expect(range[1] > 12);
+        deepest = @min(deepest, range[0]);
+        shallowest = @max(shallowest, range[0]);
+    }
+    // It heaves: the keel's depth changes by most of twice `heave`.
+    try testing.expect(shallowest - deepest > 1.5 * heave);
+    // The gunwale amidships, 7.5 above the keel, is never awash.
+    try testing.expect(deepest > -6);
+}
+
+test "the water about the boat is the map's plane with the hull's waterplane cut out" {
+    var actor: Actor = .{};
+    var mesh = try Mesh.init(testing.allocator);
+    defer mesh.deinit(testing.allocator);
+    // Seen from overhead the map's plane is the screen's, so whether the
+    // surface covers a point of the plane is a test in x and y.
+    const covers = struct {
+        fn covers(surface: []const Vertex, x: f64, y: f64) bool {
+            var corner: usize = 0;
+            while (corner + 3 <= surface.len) : (corner += 3) {
+                var inside = true;
+                var turn: f64 = 0;
+                for (0..3) |k| {
+                    const a = surface[corner + k].at();
+                    const b = surface[corner + (k + 1) % 3].at();
+                    const side = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+                    if (side * turn < 0) inside = false;
+                    if (side != 0) turn = side;
+                }
+                if (inside) return true;
+            }
+            return false;
+        }
+    }.covers;
+    for (0..300) |_| {
+        actor.update(.boat, overhead, overhead_place, 1.0 / 60.0, .{});
+        actor.build(&mesh, .boat, overhead, .{});
+        const surface = mesh.vertices.items[mesh.modelCount()..];
+        try testing.expect(surface.len > 0 and surface.len % 3 == 0);
+        const range = heights(surface, overhead.up);
+        try testing.expect(range[0] > -1e-3 and range[1] < 1e-3);
+        // At rest the bow is to the right. The middle of the boat and its
+        // keel line near the middle are inside the hull; abeam of the
+        // hull, and ahead and astern of it, is water.
+        try testing.expect(!covers(surface, 0, 0));
+        try testing.expect(!covers(surface, 6, 0) and !covers(surface, -6, 0));
+        for ([_][2]f64{ .{ 0, 6 }, .{ 0, -6 }, .{ 20, 0 }, .{ -20, 0 }, .{ 12, 5 }, .{ -20, -20 } }) |water| {
+            try testing.expect(covers(surface, water[0], water[1]));
+        }
+    }
+    // A model that stands on the map has no such surface.
+    actor.build(&mesh, .crab, overhead, .{});
+    try testing.expectEqual(mesh.vertices.items.len, mesh.modelCount());
 }
 
 test "the oblique projection draws heights up the screen and leaves the map where it is" {
@@ -820,7 +969,7 @@ test "the crab stands across the pointer's course, and does not turn round when 
     defer mesh.deinit(testing.allocator);
     actor.build(&mesh, .crab, overhead, .{});
     try testing.expect(mesh.vertices.items.len % 3 == 0 and mesh.vertices.items.len < Mesh.most_vertices);
-    const range = heights(&mesh, overhead.up);
+    const range = heights(mesh.vertices.items, overhead.up);
     try testing.expect(range[0] >= 0 and range[1] > 10);
 }
 

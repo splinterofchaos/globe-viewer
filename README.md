@@ -322,8 +322,12 @@ country with no flag file keeps the system's cursor.
   and dragging the globe does not. Each frame a model turns through a
   share 1 - exp(-rate * dt) of the angle left, where the rate is 28 a
   second for the boat and 9 for the crab, times "Turn speed". The boat
-  lies on the water; the crab's legs cycle with the distance it has
-  walked.
+  floats at a draught of 3 pixels (at a "Size" of 1), heaving 1.3 either
+  way as it rolls and pitches. The water about it is an occluder: the
+  map's plane with the hull's waterplane (its section by that plane) cut
+  out, drawn to the depth buffer alone before the boat, so that the hull
+  is hidden below the waterline from outside and seen whole from inside.
+  The crab's legs cycle with the distance it has walked.
 
 Projected along z, a model that stands on the map would be seen from
 straight above: a pole as a dot, the boat as its plan. So the projection
