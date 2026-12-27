@@ -159,6 +159,9 @@ const App = struct {
     /// The country that is drawn as entered, and how far (0 to 1). It
     /// follows `entered`: one country fades out before the next fades in.
     entered_shown: ?[4]u8 = null,
+    /// The entered country for whose regions' names the glyph atlas was
+    /// started again (`layOutRegionNames`).
+    atlas_emptied_for: ?[4]u8 = null,
     entered_amount: f32 = 0,
     /// The cap height of the largest name among that country's regions
     /// that has been laid out so far, in radians of arc.
@@ -691,7 +694,20 @@ fn layOutRegionNames() void {
     const names = &app.region_names;
     if (names.done() or app.names_thread != null) return;
     const font = if (app.name_font) |*loaded| loaded else return;
-    if (font.full) return;
+    if (app.atlas_emptied_for != null and !std.meta.eql(app.atlas_emptied_for, app.entered_shown)) app.atlas_emptied_for = null;
+    if (font.full) {
+        // The atlas, which is kept from one run to the next, has filled up
+        // with the glyphs of regions shown before. It is started again
+        // with the countries' names and then this country's regions; once
+        // for a country, in case its regions alone are too many.
+        if (app.atlas_emptied_for != null) return;
+        app.atlas_emptied_for = app.entered_shown;
+        font.startAgain();
+        startRegionNames();
+        layOutNames(font, app.names_shown.?);
+        showNames(font, app.names_shown.?, false);
+        return;
+    }
 
     const began = stm.now();
     while (!names.done() and stm.ms(stm.since(began)) < region_names_budget_ms) {
