@@ -48,7 +48,9 @@ const picking = @import("picking.zig");
 const renderer_zig = @import("renderer.zig");
 const texture = @import("texture.zig");
 const heights_file_zig = @import("heights_file.zig");
-const mipmap = @import("mipmap.zig");
+const fine_levels = @import("fine_levels.zig");
+const satellite_file = @import("satellite_file.zig");
+const satellite_tiles_zig = @import("satellite_tiles.zig");
 const text = @import("text.zig");
 const style = @import("style.zig");
 const canvas_zig = @import("canvas.zig");
@@ -223,16 +225,13 @@ const App = struct {
     frame_counter: struct { frames: f64 = 0, seconds: f64 = 0, shown_fps: f64 = 0 } = .{},
 
     /// The height map's coarse levels are read before the first frame;
-    /// its fine ones are hundreds of megabytes, which a second thread
-    /// reads (`readFineHeights`) while the app is already running.
-    heights_thread: ?std.Thread = null,
-    /// Set by that thread when `whole_heights` is ready (or has failed).
-    heights_done: std.atomic.Value(bool) = .init(false),
-    heights_file: std.Io.File = undefined,
-    coarse_heights: heights_file_zig.Coarse = undefined,
-    whole_heights: ?mipmap.Chain(u16) = null,
-    /// Its copy to the GPU, which is spread over many frames.
-    heights_upload: ?texture.HeightsUpload = null,
+    /// this brings in its fine ones while the app is already running.
+    heights_loader: ?fine_levels.Loader(heights_file_zig) = null,
+    /// The satellite picture is loaded the same way, the first time the
+    /// satellite map is asked for.
+    satellite_loader: ?fine_levels.Loader(satellite_file) = null,
+    satellite_tried: bool = false,
+    satellite_tiles: ?satellite_tiles_zig.Tiles = null,
 
     /// Laying out a font's names for the first time can take most of a
     /// second, nearly all of it spent making its glyphs' distance fields
@@ -456,58 +455,76 @@ fn loadCoarseHeights() !void {
         .highest_ground = texture.fromHeights(coarse.highest),
         .missing_levels = coarse.head.coarse_level,
     };
-    app.heights_file = file;
-    app.coarse_heights = coarse;
-    app.heights_thread = std.Thread.spawn(.{}, readFineHeights, .{}) catch {
-        coarse.deinit(app.gpa);
-        file.close(app.io);
-        return;
-    };
+    app.heights_loader = .{ .gpa = app.gpa, .io = app.io, .file = file, .coarse = coarse };
+    app.heights_loader.?.start();
 }
 
-/// Runs on the second thread.
-fn readFineHeights() void {
-    defer app.heights_done.store(true, .release);
-    app.whole_heights = heights_file_zig.readWhole(app.gpa, app.io, app.heights_file, app.coarse_heights) catch null;
-}
-
-/// Hands the whole height map to the GPU once the second thread has read
-/// it: in bands over the frames that follow, where that can be done.
+/// Takes the whole height map from its loader in the frame it is ready.
 fn finishLoadingHeights() void {
-    if (app.heights_thread) |thread| {
-        if (!app.heights_done.load(.acquire)) return;
-        thread.join();
-        app.heights_thread = null;
-        app.coarse_heights.deinit(app.gpa);
-        app.heights_file.close(app.io);
-        const whole = app.whole_heights orelse return;
-        app.heights_upload = .begin(sapp.getEnvironment().d3d11, whole);
-        if (app.heights_upload == null) showWholeHeights(texture.fromHeights(whole));
-        return;
+    const loader = &(app.heights_loader orelse return);
+    if (loader.poll(sapp.getEnvironment().d3d11, style.upload_bytes_per_frame)) |heights| {
+        const terrain = &app.renderer.terrain.?;
+        terrain.heights.deinit();
+        terrain.heights = heights;
+        terrain.missing_levels = 0;
     }
-    if (app.heights_upload) |*upload| {
-        if (upload.step(style.heights_upload_bytes_per_frame)) {
-            showWholeHeights(upload.toTexture());
-            app.heights_upload = null;
-        }
-    }
+    if (loader.isOver()) app.heights_loader = null;
 }
 
-fn showWholeHeights(heights: texture.Texture) void {
-    const terrain = &app.renderer.terrain.?;
-    terrain.heights.deinit();
-    terrain.heights = heights;
-    terrain.missing_levels = 0;
-    // Giving back hundreds of megabytes takes tens of milliseconds, which
-    // the frame does not have.
-    const whole = app.whole_heights.?;
-    app.whole_heights = null;
-    const freeing = std.Thread.spawn(.{}, freeHeights, .{whole}) catch return whole.deinit(app.gpa);
-    freeing.detach();
+/// Loads the satellite picture when the satellite map is first wanted: its
+/// coarse levels at once, the rest as the height map's is. Without the
+/// file, the map goes back to the political one.
+fn syncSatellite() void {
+    const wanted = app.settings.render.political < 1;
+    if (wanted and !app.satellite_tried) {
+        app.satellite_tried = true;
+        loadCoarseSatellite() catch |err| {
+            std.log.err("could not use the satellite picture: {s}", .{@errorName(err)});
+        };
+    }
+    if (wanted and app.renderer.satellite == null) app.settings.render.political = 1;
+    // One texture at a time has the frame's share of copying.
+    const loader = &(app.satellite_loader orelse return);
+    const bytes = if (app.heights_loader == null) style.upload_bytes_per_frame else 0;
+    if (loader.poll(sapp.getEnvironment().d3d11, bytes)) |whole| {
+        app.renderer.satellite.?.deinit();
+        app.renderer.satellite = whole;
+    }
+    if (loader.isOver()) app.satellite_loader = null;
 }
 
-fn freeHeights(whole: mipmap.Chain(u16)) void {
-    whole.deinit(app.gpa);
+/// Has the tiles of the satellite picture that the camera is close enough
+/// to want read in.
+fn syncSatelliteTiles() void {
+    const tiles = &(app.satellite_tiles orelse return);
+    const base = app.renderer.satellite orelse return;
+    if (app.settings.render.political >= 1) return;
+    const degrees_per_pixel = std.math.radiansToDegrees(2 * @tan(Camera.fov_y / 2) * app.camera.altitude() / @as(f64, sapp.heightf()));
+    tiles.update(.{
+        .lon = std.math.radiansToDegrees(app.camera.lon),
+        .lat = std.math.radiansToDegrees(app.camera.lat),
+        .degrees_per_pixel = degrees_per_pixel,
+        .size = .{ sapp.widthf(), sapp.heightf() },
+    }, 360.0 / @as(f64, @floatFromInt(base.width)));
+}
+
+fn openSatelliteTiles() !void {
+    const file = try openAsset("satellite_tiles.bin");
+    errdefer file.close(app.io);
+    app.satellite_tiles = try satellite_tiles_zig.Tiles.open(app.gpa, app.io, file, sapp.getEnvironment().d3d11) orelse return file.close(app.io);
+    app.renderer.satellite_tiles = app.satellite_tiles.?.array;
+}
+
+fn loadCoarseSatellite() !void {
+    const file = try openAsset("satellite.bin");
+    errdefer file.close(app.io);
+    const coarse = try satellite_file.readCoarse(app.gpa, app.io, file);
+    app.renderer.satellite = texture.fromPyramid(coarse.pyramid());
+    app.satellite_loader = .{ .gpa = app.gpa, .io = app.io, .file = file, .coarse = coarse };
+    app.satellite_loader.?.start();
+    // The picture at its full size is extra: without it the map is only
+    // less sharp close up.
+    openSatelliteTiles() catch {};
 }
 
 /// Makes an image file the map: it is wrapped around the globe in place of
@@ -1004,6 +1021,8 @@ fn onFrame() callconv(.c) void {
     const dt = sapp.frameDuration();
     app.clock += dt;
     finishLoadingHeights();
+    syncSatellite();
+    syncSatelliteTiles();
     syncMapImage();
     update(dt);
 

@@ -152,9 +152,16 @@ pub fn readCoarse(gpa: Allocator, io: std.Io, file: std.Io.File) !Coarse {
     };
 }
 
+/// The whole chain of the heights, for fine_levels.zig.
+pub const Whole = Chain;
+
+pub fn pyramid(whole: Whole) mipmap.Pyramid {
+    return .of(whole);
+}
+
 /// The whole chain of the heights: the fine levels from the file, and the
 /// coarse ones as they were read before.
-pub fn readWhole(gpa: Allocator, io: std.Io, file: std.Io.File, coarse: Coarse) !Chain {
+pub fn readWhole(gpa: Allocator, io: std.Io, file: std.Io.File, coarse: Coarse) !Whole {
     const parts = coarse.head.parts();
     const fine_pixels = parts.fine.len / 2;
     const pixels = try gpa.alloc(u16, fine_pixels + coarse.heights.pixels.len);

@@ -31,6 +31,11 @@ pub const Settings = struct {
     pub const Render = struct {
         brightness: f64 = 0.85,
         color_strength: f64 = 1.0,
+        /// What the globe is covered with, between a picture of the Earth
+        /// from space (0: satellite_file.zig) and the political map (1).
+        /// Between the two the countries' colours, and an entered
+        /// country's regions', are washed over the picture that strongly.
+        political: f64 = 1,
         country_colors: bool = true,
         borders: bool = true,
         border_width: f64 = 1.0,

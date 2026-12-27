@@ -72,9 +72,10 @@ pub const raised_relief_per_altitude: f32 = 150;
 /// pixels are about as far apart as the vertices (see land_cell_deg in
 /// tools/bake.zig), so the shape doesn't shimmer.
 pub const raised_relief_mip_level: f32 = 3.5;
-/// How much of the height map goes to the GPU in a frame while it loads:
-/// about a millisecond's copying, and the whole map in some forty frames.
-pub const heights_upload_bytes_per_frame: usize = 8 << 20;
+/// How much of a large texture goes to the GPU in a frame while it loads
+/// (fine_levels.zig): about a millisecond's copying, and the whole height
+/// map in some forty frames.
+pub const upload_bytes_per_frame: usize = 8 << 20;
 pub const earth_radius_m: f32 = 6_371_000;
 /// The sea floor drawn as a mesh: how far apart its vertices are, in
 /// degrees, and how far below sea level the whole floor is set (in real

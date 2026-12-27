@@ -72,6 +72,12 @@ The gear drops down five sections; click one to open it.
 
 - **Display**: how the globe is drawn, in eight subsections that open and
   shut on their own.
+  - **Map**: a slider from the satellite map (NASA's Blue Marble, with the
+    borders and names over it) to the political one, which between the two
+    washes the countries' colours (and an entered country's regions') over
+    the picture that strongly; borders and coastlines; and, for the
+    political map, country colours and the map picture if one was dropped
+    on the window.
   - **Names**: whether countries have their names on them, and the display
     name: English, or endonyms (each country's name in its own language,
     and each region's in its country's).
@@ -86,8 +92,6 @@ The gear drops down five sections; click one to open it.
     names, and whether cities wait until a country is entered.
   - **Terrain**: how far mountains stand up, and whether the sea shows its
     floor (and how far that sinks) or is plain water.
-  - **Political Map**: country colours, borders and coastlines, and the map
-    picture if one was dropped on the window.
   - **Graticule**: one switch for the meridians and parallels, drawn every
     5°, 10°, 15° or 30°; whether they cross the land as well as the seas
     and lakes; their line strength and colour (a colour is picked from a
@@ -185,6 +189,17 @@ what makes them. In a fresh copy of the project:
   from (about 210 MB, into `data/terrain-tiles`), stitches them into
   `data/heights.png` and packs that for the app; it needs Python with numpy
   and Pillow. Until it is there, the build stops and says so.
+- The satellite picture is asked for the same way, with
+  `zig build satellite`. It downloads NASA's Blue Marble from Wikimedia
+  Commons (332 MB, into `data/satellite`) and makes two files of it:
+  `assets/satellite.bin` (about 90 MB), the picture scaled down to
+  16,384 by 8,192 (by way of `data/satellite.png`), which covers the globe;
+  and `assets/satellite_tiles.bin` (about 190 MB), the picture at its full
+  43,200 by 21,600 cut into 60 by 30 tiles, which the app reads the tiles
+  in view from when the camera is close enough for the first to be
+  magnified. It needs Python with Pillow (and 3 GB of memory), and curl.
+  Without the first file the app has the political map only; without the
+  second the satellite map is less sharp close up.
   `zig build pack-heights` packs the PNG again without the download.
 
 Other steps: `zig build test` runs the unit tests.
@@ -201,7 +216,7 @@ zig build run -- --map path/to/map.jpg
 ```
 
 or drop the image file onto the window. The picture replaces the country
-colours and is remembered in the settings; Political Map (under Display) has a button
+colours and is remembered in the settings; Map (under Display) has a button
 to go back to the built-in map, and switches to put the built-in colours
 and borders on top of the picture.
 
@@ -243,7 +258,10 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/cloth.zig` | the flag's cloth: a mass-spring grid stepped by Verlet integration |
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/heights_file.zig` | the height map's file: its mipmap chains ready for the GPU, coarse levels first |
-| `src/d3d11_texture.c` | a Direct3D texture filled a band of rows at a time, for the height map |
+| `src/satellite_file.zig`, `src/bc1.zig` | the satellite picture's file, laid out the same way, and the BC1 texture compression it is stored in |
+| `src/satellite_tiles.zig` | the satellite picture at its full size: which tiles a view wants, and a cache of them on the GPU that a thread fills, one tile at a time |
+| `src/fine_levels.zig` | brings in the fine levels of those two after their coarse ones are on screen: read on a second thread, sent to the GPU over many frames |
+| `src/d3d11_texture.c` | a Direct3D texture filled a piece at a time: a band of rows for those two, one tile of an array for the satellite tiles |
 | `src/first_paint.zig` | fills the new window with the sky's colour until the first frame, where Windows would show white |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
@@ -260,6 +278,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `tools/fetch_region_endonyms.py` | fetches the regions' endonyms from Wikidata into `data/wikidata/region_endonyms.tsv` |
 | `tools/bake_cities.py` | turns Natural Earth's populated places into `assets/cities.tsv` |
 | `tools/bake_heights.py`, `tools/pack_heights.zig` | turns elevation tiles into `data/heights.png`; packs that into `assets/heights.bin` |
+| `tools/bake_satellite.py`, `tools/pack_satellite.zig` | fetches the Blue Marble, cuts it into `assets/satellite_tiles.bin` and scales it into `data/satellite.png`; packs that into `assets/satellite.bin` |
 | `tools/fetch_flags.py` | fetches each country's flag from Wikimedia Commons into `assets/flags`, with its credits |
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
 

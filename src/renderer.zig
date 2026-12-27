@@ -388,6 +388,15 @@ pub const Renderer = struct {
     blank_map: texture.Texture,
     /// A full-colour image wrapped around the globe in place of the plain ocean.
     base_map: ?texture.Texture = null,
+    /// The satellite picture, once any of it is loaded: the globe's cover
+    /// when the settings ask for the satellite map.
+    satellite: ?texture.Texture = null,
+    /// The tiles of the satellite picture at its full size, where there
+    /// are any (satellite_tiles.zig).
+    satellite_tiles: ?texture.TileArray = null,
+    /// What stands in for them where there are none.
+    blank_tiles: texture.Texture,
+    tile_sampler: sg.Sampler,
     /// The height map: land heights and sea depths, which shape the globe
     /// and light it, and the highest ground round about each place, which
     /// lets cast shadows be found quickly. Null until it has loaded.
@@ -571,6 +580,15 @@ pub const Renderer = struct {
             // the smallest, in which neighbouring characters run together.
             .label_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .max_lod = 2 }),
             .blank_map = try texture.fromPixels(gpa, &.{ 255, 255, 255, 255 }, .{ 1, 1 }, .rgba),
+            .blank_tiles = texture.blankArray(),
+            .tile_sampler = sg.makeSampler(.{
+                .min_filter = .LINEAR,
+                .mag_filter = .LINEAR,
+                .mipmap_filter = .LINEAR,
+                .wrap_u = .CLAMP_TO_EDGE,
+                .wrap_v = .CLAMP_TO_EDGE,
+                .max_anisotropy = 16,
+            }),
             .cursor_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .mipmap_filter = .LINEAR, .wrap_u = .CLAMP_TO_EDGE, .wrap_v = .CLAMP_TO_EDGE }),
         };
     }
@@ -708,6 +726,21 @@ pub const Renderer = struct {
         const camera = frame.camera;
         const mesh = frame.mesh;
         const render = frame.settings.render;
+        // The satellite map is its picture in place of the countries'
+        // colours, and of a map picture of the user's.
+        const satellite = render.political < 1 and r.satellite != null;
+        const picture = if (satellite) r.satellite else r.base_map;
+        const country_colors = render.country_colors and !satellite;
+        // Over the satellite picture the countries' colours are a wash,
+        // and the land is still theirs to dim and to divide into regions.
+        const tiles = if (satellite) r.satellite_tiles else null;
+        // See picture_color() in shaders.glsl.
+        const tile_grid: [3]f32 = if (tiles) |t| .{
+            @floatFromInt(t.grid[0]),
+            @as(f32, @floatFromInt(t.gutter)) / @as(f32, @floatFromInt(t.tiles.width)),
+            @floatFromInt(r.satellite.?.width),
+        } else .{ 0, 0, 0 };
+        const picture_share: f32 = if (satellite) narrow(1 - std.math.clamp(render.political, 0, 1)) else 0;
         const aspect = frame.width / frame.height;
         const axes = camera.axes();
         const view_projection = camera.viewProjection(aspect);
@@ -790,7 +823,7 @@ pub const Renderer = struct {
         const half_height = @tan(Camera.fov_y / 2);
         const degrees_per_pixel = std.math.radiansToDegrees(2 * half_height * camera.altitude() / @as(f64, frame.height));
         const graticule = graticule_zig.parameters(graticule_settings, narrow(degrees_per_pixel), frame.dpi_scale);
-        const no_map_picture: f32 = if (r.base_map == null) 1 else 0;
+        const no_map_picture: f32 = if (r.base_map == null or satellite) 1 else 0;
         var graticule_over_water = graticule_zig.colors(graticule_settings, false);
         var graticule_over_land = graticule_zig.colors(graticule_settings, true);
         graticule_over_water.lines[3] *= no_map_picture;
@@ -802,7 +835,7 @@ pub const Renderer = struct {
         sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
 
         // 1. Countries and lakes, in their own colours.
-        if (render.country_colors) {
+        if (country_colors or satellite) {
             var bindings: sg.Bindings = .{};
             bindings.vertex_buffers[0] = mesh.vertices;
             bindings.index_buffer = mesh.indices;
@@ -813,6 +846,11 @@ pub const Renderer = struct {
             bindings.samplers[shd.SMP_shape_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_land_sampler] = r.map_sampler;
             bindings.samplers[shd.SMP_land_cursor_sampler] = r.shadow_sampler;
+            bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
+            bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
+            bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
+            bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
             var vs_params: shd.FillVsParams = .{
                 .view_projection = view_projection,
                 .relief_shape = .{ raise_scale, relief_level, 0, 0 },
@@ -830,6 +868,7 @@ pub const Renderer = struct {
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
                 .tint = .{ 0, 0, 0, 0 },
+                .picture = .{ picture_share, tile_grid[0], tile_grid[1], tile_grid[2] },
                 .graticule_color = graticule_over_land.lines,
                 .graticule_equator = graticule_over_land.equator,
                 .graticule_grid = graticule.grid,
@@ -897,11 +936,15 @@ pub const Renderer = struct {
             // The seabed and sphere programs colour the sea in the same way,
             // from the same textures and parameters.
             var bindings: sg.Bindings = .{};
-            bindings.views[shd.VIEW_base_map] = (r.base_map orelse r.blank_map).view;
+            bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
             bindings.views[shd.VIEW_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
             bindings.views[shd.VIEW_cursor_shadow_map] = cursor_shadow_map;
+            bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
+            bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
             bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
             bindings.samplers[shd.SMP_cursor_sampler] = r.shadow_sampler;
             const params: shd.SphereParams = .{
                 .camera_position = camera_position,
@@ -914,7 +957,8 @@ pub const Renderer = struct {
                 .graticule_equator = graticule_over_water.equator,
                 .graticule_grid = graticule.grid,
                 .graticule_named = graticule.named,
-                .options = .{ if (r.base_map != null) 1 else 0, 0, 0, 0 },
+                // The sea is the satellite picture's as far as the land is.
+                .options = .{ if (satellite) picture_share else if (picture != null) 1 else 0, tile_grid[0], tile_grid[1], tile_grid[2] },
                 .look = full_look,
                 .light = light,
                 // The sea floor is part of the one surface that is lit: it
@@ -1031,8 +1075,9 @@ pub const Renderer = struct {
                 .eye = camera_position,
                 .halo = .{ narrow(names.halo), style.name_halo_lightening, 1, 0 },
                 // Where the countries are not painted, a halo of their
-                // colours would make no sense.
-                .plain_halo = .{ plain[0], plain[1], plain[2], if (render.country_colors) 0 else 1 },
+                // colours would make no sense. Over the satellite picture
+                // the names are as they are on the political map.
+                .plain_halo = .{ plain[0], plain[1], plain[2], if (country_colors or satellite) 0 else 1 },
                 .look = look,
             };
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);

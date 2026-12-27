@@ -12,6 +12,11 @@ assets/regions.bin
 assets/cities.tsv
 assets/heights.bin
 data/heights.png
+# The satellite picture (`zig build satellite`, from Wikimedia Commons).
+assets/satellite.bin
+assets/satellite_tiles.bin
+data/satellite.png
+data/satellite/
 data/terrain-tiles/
 # The flags and their credits (`zig build flags`, from Wikimedia Commons).
 assets/flags/

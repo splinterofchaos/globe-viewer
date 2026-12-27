@@ -531,6 +531,39 @@ pub const Column = struct {
         c.canvas.disc(.{ knob_x, track.y + track.h / 2 }, track.h / 2 - 3 * s, style.menu_knob);
     }
 
+    /// A slider between two named ends: `value` is 0 at the left one and
+    /// 1 at the right. A press anywhere on its track brings the knob
+    /// there, and a drag moves it.
+    pub fn slider(c: *Column, left: []const u8, right: []const u8, value: *f64) void {
+        const s = c.scale;
+        const id = @intFromPtr(value);
+        const labels = c.take(label_line_height + 6);
+        const row = c.take(row_height - 8);
+        const knob_radius = 8 * s;
+        const track: Rect = .{ .x = row.x + knob_radius, .y = row.y + (row.h - 6 * s) / 2, .w = row.w - 2 * knob_radius, .h = 6 * s };
+        const hovered = c.hovers(row);
+        if (hovered and c.input.pressed) c.held.* = id;
+        const held = c.held.* == id and c.input.down;
+        if (held) {
+            if (c.input.mouse) |mouse| {
+                const share = std.math.clamp((mouse[0] - track.x) / track.w, 0, 1);
+                if (share != value.*) {
+                    value.* = share;
+                    c.changed = true;
+                }
+            }
+        }
+
+        const lively = hovered or held;
+        const at: f32 = @floatCast(std.math.clamp(value.*, 0, 1));
+        c.canvas.textInRow(labels, left, if (at < 0.5 or lively) style.menu_text else style.menu_text_dim);
+        const right_width = c.canvas.font.measure(right);
+        c.canvas.textInRow(.{ .x = labels.right() - right_width, .y = labels.y, .w = right_width, .h = labels.h }, right, if (at >= 0.5 or lively) style.menu_text else style.menu_text_dim);
+        c.canvas.roundedRect(track, track.h / 2, style.menu_track);
+        const knob_x = track.x + track.w * at;
+        c.canvas.disc(.{ knob_x, track.y + track.h / 2 }, knob_radius, if (lively) style.menu_accent else style.menu_knob);
+    }
+
     /// A field for a number between `options.min` and `options.max`, shown
     /// and typed in its unit (1 is 100%). See `NumberEntry` for how it is
     /// scrubbed and typed into. The label wraps beside the box.

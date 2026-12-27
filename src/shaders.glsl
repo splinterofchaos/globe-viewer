@@ -591,6 +591,39 @@ vec4 graticule_ink(vec2 uv, vec2 uv_dx, vec2 uv_dy, vec4 color, vec4 equator_col
 // the sea the same way; they differ in how they find which point of the sea
 // floor a pixel shows.
 
+// The picture that covers the globe: a map picture of the user's, or the
+// satellite one, which has tiles of a finer picture to show where it would
+// be magnified (satellite_tiles.zig).
+@block picture
+layout(binding=5) uniform texture2D base_map;
+layout(binding=6) uniform texture2D tile_slots;
+layout(binding=7) uniform texture2DArray tiles;
+layout(binding=3) uniform sampler picture_sampler;
+layout(binding=4) uniform sampler tile_sampler;
+
+// Its colour at `uv`, which equirect_uv() gave with its derivatives.
+// `grid` is how many columns of tiles there are (twice as many as rows:
+// a tile is square), how much of a tile's width each of its gutters is,
+// and the width of base_map in pixels; or zeros where there are no tiles.
+vec3 picture_color(vec2 uv, vec2 uv_dx, vec2 uv_dy, vec3 grid) {
+    vec3 color = textureGrad(sampler2D(base_map, picture_sampler), uv, uv_dx, uv_dy).rgb;
+    if (grid.z <= 0.0) return color;
+    // How many of base_map's pixels a pixel of the screen covers.
+    vec2 base_size = vec2(grid.z, grid.z * 0.5);
+    float covered = max(length(uv_dx * base_size), length(uv_dy * base_size));
+    if (covered >= 1.5) return color;
+    vec2 tiles_across = vec2(grid.x, grid.x * 0.5);
+    vec2 at = vec2(fract(uv.x), clamp(uv.y, 0.0, 0.999999)) * tiles_across;
+    float slot = texelFetch(sampler2D(tile_slots, picture_sampler), ivec2(at), 0).r * 255.0;
+    if (slot < 0.5) return color;
+    // The tile's own pixels lie between its gutters.
+    float inside = 1.0 - 2.0 * grid.y;
+    vec2 within = grid.y + fract(at) * inside;
+    vec3 fine = textureGrad(sampler2DArray(tiles, tile_sampler), vec3(within, slot - 1.0), uv_dx * tiles_across * inside, uv_dy * tiles_across * inside).rgb;
+    return mix(fine, color, smoothstep(1.0, 1.5, covered));
+}
+@end
+
 @block sea_inputs
 layout(binding=0) uniform sphere_params {
     vec4 camera_position;
@@ -604,7 +637,7 @@ layout(binding=0) uniform sphere_params {
     vec4 graticule_equator;
     vec4 graticule_grid;
     vec4 graticule_named;
-    vec4 options;         // x = base map opacity
+    vec4 options;         // x = base map opacity; yzw: see picture_color()
     vec4 look;            // see shade_surface()
     vec4 light;           // where the lamp is; see light_toward()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
@@ -615,7 +648,6 @@ layout(binding=0) uniform sphere_params {
     vec4 cursor_v;
     vec4 cursor_w;
 };
-layout(binding=0) uniform texture2D base_map;
 layout(binding=1) uniform texture2D heights;        // land heights and sea depths
 layout(binding=2) uniform texture2D highest_ground; // see highest_ground.zig
 layout(binding=4) uniform texture2D cursor_shadow_map; // see cursor_light()
@@ -648,7 +680,7 @@ float floor_radius(vec3 position, float level) {
 // sphere, lit. `uv` is sphere_uv(point); `level` is the mip level of the
 // heights that suits the screen.
 vec3 sea_color(vec3 point, vec2 uv, vec2 uv_dx, vec2 uv_dy, float level) {
-    vec3 map_color = textureGrad(sampler2D(base_map, map_sampler), uv, uv_dx, uv_dy).rgb;
+    vec3 map_color = picture_color(uv, uv_dx, uv_dy, options.yzw);
     vec3 color = mix(ocean_color.rgb, map_color, options.x);
     return color * terrain_light(point, uv, level, light, terrain, heights_size);
 }
@@ -684,6 +716,7 @@ void main() {
 @include_block sea_inputs
 @include_block terrain_lighting
 @include_block graticule
+@include_block picture
 @include_block sea
 
 in vec2 screen;
@@ -781,6 +814,7 @@ void main() {
 @include_block sea_inputs
 @include_block terrain_lighting
 @include_block graticule
+@include_block picture
 @include_block sea
 
 in vec3 world_position;
@@ -854,6 +888,10 @@ layout(binding=1) uniform fill_fs_params {
     // The fill is painted in rgb instead of its own colour, as far as a
     // says: a region's colour fades in from its country's.
     vec4 tint;
+    // x = how much of the land's colour is the map picture's: the
+    // satellite map shows through the countries' colours. yzw: see
+    // picture_color().
+    vec4 picture;
     vec4 graticule_color; // these four: see the graticule block
     vec4 graticule_equator;
     vec4 graticule_grid;
@@ -879,6 +917,7 @@ vec2 cursor_occluder(vec2 at) {
 }
 @include_block terrain_lighting
 @include_block graticule
+@include_block picture
 
 in vec3 world_position;
 in vec3 raised_position;
@@ -889,7 +928,9 @@ void main() {
     vec3 point = normalize(world_position);
     vec2 uv_dx, uv_dy;
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
-    vec3 color = mix(vertex_color.rgb, tint.rgb, tint.a) * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
+    vec3 land = mix(vertex_color.rgb, tint.rgb, tint.a);
+    if (picture.x > 0.0) land = mix(land, picture_color(uv, uv_dx, uv_dy, picture.yzw), picture.x);
+    vec3 color = land * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
     vec3 shaded = shade_surface(color, point, camera_position.xyz, look);
     if (graticule_color.a > 0.0) {
         vec4 ink = graticule_ink(uv, uv_dx, uv_dy, graticule_color, graticule_equator, graticule_grid, graticule_named);

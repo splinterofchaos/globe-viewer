@@ -6,9 +6,10 @@
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
 //! zig build package    make zig-out/globe-windows-x64.zip, the app and its assets to give to others
 //! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
+//! zig build satellite  fetch NASA's Blue Marble and make assets/satellite.bin and assets/satellite_tiles.bin, the satellite view's picture (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
-//! The files those last four make are not kept in version control. In a
+//! The files those last five make are not kept in version control. In a
 //! fresh copy of the project the map files and the cities are baked by the
 //! first build; the height map has to be asked for, since making it
 //! downloads 210 MB.
@@ -60,6 +61,31 @@ pub fn build(b: *std.Build) !void {
         pack.addArgs(&.{ heights_png, "assets/heights.bin" });
         pack.has_side_effects = true;
         if (step == heights_step) pack.step.dependOn(&bake_heights.step);
+        step.dependOn(&pack.step);
+    }
+    // The satellite picture is fetched and packed the same way. Without
+    // it the app runs, with the political map only.
+    const satellite_step = b.step("satellite", "Rebuild assets/satellite.bin from NASA's Blue Marble, fetched from Wikimedia Commons (needs Python with Pillow, and curl)");
+    const bake_satellite = b.addSystemCommand(&.{ "python", "tools/bake_satellite.py" });
+    bake_satellite.setCwd(b.path("."));
+    bake_satellite.has_side_effects = true;
+    const pack_satellite_module = b.createModule(.{
+        .root_source_file = b.path("tools/pack_satellite.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+        .imports = &.{.{ .name = "satellite_file", .module = b.createModule(.{ .root_source_file = b.path("src/satellite_file.zig") }) }},
+    });
+    pack_satellite_module.addIncludePath(b.path("third_party"));
+    pack_satellite_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    const pack_satellite_exe = b.addExecutable(.{ .name = "pack_satellite", .root_module = pack_satellite_module });
+    const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in data");
+    for ([_]*std.Build.Step{ pack_satellite_step, satellite_step }) |step| {
+        const pack = b.addRunArtifact(pack_satellite_exe);
+        pack.setCwd(b.path("."));
+        pack.addArgs(&.{ "data/satellite.png", "assets/satellite.bin" });
+        pack.has_side_effects = true;
+        if (step == satellite_step) pack.step.dependOn(&bake_satellite.step);
         step.dependOn(&pack.step);
     }
     // Without the flags the app runs, with the system's cursor over land.
@@ -128,7 +154,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/heights_file.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/heights_file.zig", "src/bc1.zig", "src/satellite_file.zig", "src/satellite_tiles.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,

@@ -26,9 +26,9 @@ const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { names, regions, cities, calligraphy, terrain, political_map, graticule, graphics };
+const Group = enum { map, names, regions, cities, calligraphy, terrain, graticule, graphics };
 const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Political Map", "Graticule", "Graphics" };
+const group_titles = [group_count][]const u8{ "Map", "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Graticule", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
@@ -250,12 +250,12 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
     for (groups, 0..) |*state, i| {
         if (!column.beginSubsection(group_titles[i], state)) continue;
         switch (@as(Group, @enumFromInt(i))) {
+            .map => mapGroup(column, render),
             .names => namesGroup(column, names),
             .regions => regionsGroup(column, &settings.regions),
             .cities => citiesGroup(column, &settings.cities),
             .calligraphy => calligraphyGroup(column, names, fonts),
             .terrain => terrainGroup(column, render),
-            .political_map => politicalMapGroup(column, render),
             .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0),
             .graphics => graphicsGroup(column, render),
         }
@@ -370,9 +370,12 @@ fn terrainGroup(column: *ui.Column, render: *Settings.Render) void {
 }
 
 /// What the countries are painted with.
-fn politicalMapGroup(column: *ui.Column, render: *Settings.Render) void {
-    column.toggle("Country colours", &render.country_colors);
+fn mapGroup(column: *ui.Column, render: *Settings.Render) void {
+    column.slider("Satellite", "Political", &render.political);
     column.toggle("Borders and coastlines", &render.borders);
+    // The rest is the political map's.
+    if (render.political < 1) return;
+    column.toggle("Country colours", &render.country_colors);
     if (render.map_image.len == 0) {
         column.note("To wrap a map picture around the globe, drop its file on the window.");
     } else {

@@ -118,6 +118,26 @@ draw on:
 - United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain
   data courtesy of the U.S. Geological Survey.
 
+## Satellite picture
+
+The satellite map is NASA's Blue Marble of 2002, "Land Surface, Shallow
+Water, and Shaded Topography": a cloud-free, true-colour mosaic of the
+whole Earth at a kilometre a pixel, made from months of observations by
+the MODIS instrument on the Terra satellite. It is in the public domain.
+
+`zig build satellite` downloads Wikimedia Commons' copy
+(<https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.jpg>), scales it
+down to the texture that covers the globe, and cuts it at full size into
+the tiles that are shown close up.
+
+Credit: NASA Goddard Space Flight Center. Image by Reto Stöckli (land
+surface, shallow water, clouds); enhancements by Robert Simmon (ocean
+colour, compositing, 3D globes, animation). Data and technical support:
+MODIS Land Group; MODIS Science Data Support Team; MODIS Atmosphere Group;
+MODIS Ocean Group. Additional data: USGS EROS Data Center (topography);
+USGS Terrestrial Remote Sensing Flagstaff Field Center (Antarctica);
+Defense Meteorological Satellite Program (city lights).
+
 ## Fonts
 
 The menu and the map names are set in Noto Sans, with eighteen more Noto
@@ -263,6 +283,18 @@ shadows, sampled along Vogel's spiral.
   SIGGRAPH '78. <https://doi.org/10.1145/800248.807402>
 - Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.
   <https://doi.org/10.1145/800059.801126>
+
+### Texture compression
+
+The satellite picture is stored in BC1 (S3TC, DXT1), the block format
+graphics cards read directly. The encoder fits each block's two colours to
+the ends of the block's principal axis, the "range fit" of libsquish.
+
+- Iourcha, K.I., Nayak, K.S., and Hong, Z. (1999). *System and method for
+  fixed-rate block-based image compression with inferred pixel values*.
+  U.S. Patent 5,956,431 (expired 2017).
+- Brown, S. *libsquish*, an open-source DXT compression library.
+  <https://sources.debian.org/src/libsquish/>
 
 ### Flag cloth
 
