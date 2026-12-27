@@ -241,6 +241,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/texture.zig`, `src/mipmap.zig` | pictures and the height map as GPU textures, with their smaller copies |
 | `src/heights_file.zig` | the height map's file: its mipmap chains ready for the GPU, coarse levels first |
 | `src/d3d11_texture.c` | a Direct3D texture filled a band of rows at a time, for the height map |
+| `src/first_paint.zig` | fills the new window with the sky's colour until the first frame, where Windows would show white |
 | `src/highest_ground.zig` | the highest ground round about each place, which lets cast shadows be traced quickly |
 | `src/line_breaks.zig` | where a name may be broken into lines (a subset of UAX #14), and the balanced breaks for a given number of lines |
 | `src/codepoints.zig` | a name's UTF-8 text as Unicode code points, in capitals if asked |

@@ -68,6 +68,7 @@ const Menu = menu_zig.Menu;
 const SearchBox = @import("search_box.zig").SearchBox;
 const places_zig = @import("places.zig");
 const flight_zig = @import("flight.zig");
+const first_paint = @import("first_paint.zig");
 const spin_zig = @import("spin.zig");
 const frame_pacing = @import("frame_pacing.zig");
 const ime = @import("ime.zig");
@@ -257,6 +258,7 @@ pub fn main(init: std.process.Init) !void {
         .io = init.io,
         .options = try parseOptions(try init.minimal.args.toSlice(init.arena.allocator())),
     };
+    first_paint.begin(style.sky[0..3].*);
     sapp.run(.{
         .init_cb = onInit,
         .frame_cb = onFrame,
@@ -996,6 +998,8 @@ fn overMenu() bool {
 // Each frame
 
 fn onFrame() callconv(.c) void {
+    // The frame before this one has been presented, if there was one.
+    if (sapp.frameCount() > 0) first_paint.end();
     app.pacer.begin(stm.sec(stm.now()));
     const dt = sapp.frameDuration();
     app.clock += dt;
