@@ -20,6 +20,7 @@ const canvas_zig = @import("canvas.zig");
 const style = @import("style.zig");
 const text_field = @import("text_field.zig");
 const lamp_zig = @import("lamp.zig");
+const hsv_zig = @import("hsv.zig");
 const math = @import("math.zig");
 const word_wrap = @import("word_wrap.zig");
 const Canvas = canvas_zig.Canvas;
@@ -276,6 +277,12 @@ pub const Overlay = struct {
     /// The option clicked last frame, for its dropdown to take this frame.
     picked: ?usize = null,
 
+    /// The colour whose picker is open, by the address of its value, and
+    /// where the picker's marks are: hue, saturation and value. (The
+    /// colour itself does not say what hue a grey was arrived at by.)
+    color_open: ?usize = null,
+    color_hsv: [3]f32 = .{ 0, 0, 1 },
+
     /// The hint offered this frame, what offered it, and for how long the
     /// same thing has offered one.
     hint: []const u8 = "",
@@ -399,11 +406,14 @@ pub const Column = struct {
 
     const row_height = 40;
     const number_box_width = 92;
+    const narrowest_dropdown = 72;
     const number_box_height = 28;
     const label_line_height = 20;
     const button_height = 38;
     const option_height = 30;
     const lamp_area_height = 180;
+    const color_square_height = 120;
+    const color_strip_height = 14;
     const line_height = 24;
     const subsection_height = 38;
     /// Higher is snappier; see `ease`.
@@ -464,7 +474,11 @@ pub const Column = struct {
         const s = c.scale;
         const row = c.take(row_height);
         const overlay = c.overlay;
-        const box: Rect = .{ .x = row.x + row.w * 0.48, .y = row.y + 5 * s, .w = row.w * 0.52, .h = row.h - 10 * s };
+        // The box has the row's right-hand half, less what a long label
+        // takes of it.
+        const label_end = row.x + c.canvas.font.measure(label) + 12 * s;
+        const box_x = @max(row.x + row.w * 0.48, @min(label_end, row.right() - narrowest_dropdown * s));
+        const box: Rect = .{ .x = box_x, .y = row.y + 5 * s, .w = row.right() - box_x, .h = row.h - 10 * s };
         const hovered = c.hovers(row);
 
         if (overlay.open == id) {
@@ -784,6 +798,114 @@ pub const Column = struct {
         c.canvas.line(foot, head, 2 * s, .{ stalk[0], stalk[1], stalk[2], stalk[3] * opacity });
         c.canvas.disc(head, 11 * s, .{ glow[0], glow[1], glow[2], glow[3] * opacity });
         c.canvas.disc(head, 6 * s, .{ bulb[0], bulb[1], bulb[2], bulb[3] * opacity });
+    }
+
+    /// A colour (red, green and blue as sRGB, 0 to 1), or null for
+    /// `default`: the label and a swatch on one row. A click on the row
+    /// opens a picker under it: a square with saturation across and value
+    /// up, a strip of hues, the colour as "#RRGGBB", and a button that
+    /// goes back to the default. One picker is open at a time.
+    pub fn colorField(c: *Column, label: []const u8, value: *?[3]f64, default: [3]f64) void {
+        const s = c.scale;
+        const overlay = c.overlay;
+        const id = @intFromPtr(value);
+        const row = c.take(row_height);
+        const hovered = c.hovers(row);
+        if (hovered and c.input.pressed) {
+            overlay.color_open = if (overlay.color_open == id) null else id;
+            overlay.color_hsv = hsv_zig.fromRgb(value.* orelse default);
+        }
+        const is_open = overlay.color_open == id;
+
+        c.canvas.textInRow(row, label, if (hovered or is_open) style.menu_text_bright else style.menu_text);
+        const swatch: Rect = .{ .x = row.right() - 38 * s, .y = row.y + (row.h - 20 * s) / 2, .w = 38 * s, .h = 20 * s };
+        c.canvas.roundedRect(.{ .x = swatch.x - s, .y = swatch.y - s, .w = swatch.w + 2 * s, .h = swatch.h + 2 * s }, 6 * s, style.menu_track);
+        c.canvas.roundedRect(swatch, 5 * s, solid(value.* orelse default));
+        if (!is_open) return;
+
+        const square = c.take(color_square_height);
+        _ = c.take(8);
+        const strip = c.take(color_strip_height);
+        const last_row = c.take(row_height);
+        const hsv = &overlay.color_hsv;
+
+        // Dragging the mark in the square, and the one on the strip.
+        const square_id = id +% 1;
+        const strip_id = id +% 2;
+        if (c.hovers(square) and c.input.pressed) c.held.* = square_id;
+        if (c.hovers(strip) and c.input.pressed) c.held.* = strip_id;
+        if (c.input.mouse) |mouse| {
+            const before = hsv.*;
+            if (c.held.* == square_id) {
+                hsv[1] = std.math.clamp((mouse[0] - square.x) / square.w, 0, 1);
+                hsv[2] = 1 - std.math.clamp((mouse[1] - square.y) / square.h, 0, 1);
+            } else if (c.held.* == strip_id) {
+                // Short of 1, which is red again and would put the mark back at the start.
+                hsv[0] = std.math.clamp((mouse[0] - strip.x) / strip.w, 0, 0.9999);
+            }
+            if (!std.meta.eql(before, hsv.*)) {
+                value.* = hsv_zig.toRgb(hsv.*);
+                c.changed = true;
+            }
+        }
+
+        // The square: white to the pure hue across, down to black.
+        const cells = 12;
+        for (0..cells) |row_index| {
+            for (0..cells) |column_index| {
+                var corners: [4]Point = undefined;
+                var colors: [4]canvas_zig.Color = undefined;
+                for (&corners, &colors, [_][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |*corner, *corner_color, offset| {
+                    const across = (@as(f32, @floatFromInt(column_index)) + offset[0]) / cells;
+                    const down = (@as(f32, @floatFromInt(row_index)) + offset[1]) / cells;
+                    corner.* = .{ square.x + across * square.w, square.y + down * square.h };
+                    corner_color.* = solid(hsv_zig.toRgb(.{ hsv[0], across, 1 - down }));
+                }
+                c.canvas.shadedQuad(corners, colors);
+            }
+        }
+        // The strip: once round the colour wheel.
+        const hues = 36;
+        for (0..hues) |hue| {
+            const from = @as(f32, @floatFromInt(hue)) / hues;
+            const to = @as(f32, @floatFromInt(hue + 1)) / hues;
+            const from_color = solid(hsv_zig.toRgb(.{ from, 1, 1 }));
+            const to_color = solid(hsv_zig.toRgb(.{ to, 1, 1 }));
+            c.canvas.shadedQuad(.{
+                .{ strip.x + from * strip.w, strip.y },
+                .{ strip.x + to * strip.w, strip.y },
+                .{ strip.x + to * strip.w, strip.bottom() },
+                .{ strip.x + from * strip.w, strip.bottom() },
+            }, .{ from_color, to_color, to_color, from_color });
+        }
+        // The marks, each in the colour it stands on, ringed so that it shows.
+        const mark: Point = .{ square.x + hsv[1] * square.w, square.y + (1 - hsv[2]) * square.h };
+        c.canvas.disc(mark, 7 * s, style.menu_background);
+        c.canvas.disc(mark, 6 * s, style.menu_knob);
+        c.canvas.disc(mark, 4 * s, solid(hsv_zig.toRgb(hsv.*)));
+        const hue_x = strip.x + hsv[0] * strip.w;
+        c.canvas.roundedRect(.{ .x = hue_x - 4 * s, .y = strip.y - 3 * s, .w = 8 * s, .h = strip.h + 6 * s }, 3 * s, style.menu_background);
+        c.canvas.roundedRect(.{ .x = hue_x - 3 * s, .y = strip.y - 2 * s, .w = 6 * s, .h = strip.h + 4 * s }, 2 * s, style.menu_knob);
+
+        var buffer: [7]u8 = undefined;
+        c.canvas.textInRow(last_row, hsv_zig.hex(&buffer, value.* orelse default), style.menu_text_dim);
+        if (value.* != null) {
+            const reset_label = "Default";
+            const width = c.canvas.font.measure(reset_label) + 24 * s;
+            const box: Rect = .{ .x = last_row.right() - width, .y = last_row.y + 6 * s, .w = width, .h = last_row.h - 12 * s };
+            const over_box = c.hovers(box);
+            c.canvas.roundedRect(box, 6 * s, if (over_box) style.menu_button_hover else style.menu_button);
+            c.canvas.textInRow(.{ .x = box.x + 12 * s, .y = box.y, .w = box.w - 12 * s, .h = box.h }, reset_label, style.menu_text_bright);
+            if (over_box and c.input.pressed) {
+                value.* = null;
+                hsv.* = hsv_zig.fromRgb(default);
+                c.changed = true;
+            }
+        }
+    }
+
+    fn solid(rgb: [3]f64) canvas_zig.Color {
+        return .{ @floatCast(rgb[0]), @floatCast(rgb[1]), @floatCast(rgb[2]), 1 };
     }
 
     /// A list of alternatives under a title, one of which is chosen (pass

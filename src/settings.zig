@@ -18,6 +18,7 @@ pub const Settings = struct {
     names: Names = .{},
     regions: Regions = .{},
     cities: Cities = .{},
+    graticule: Graticule = .{},
     cursor: Cursor = .{},
     tooltip: Tooltip = .{},
     search: Search = .{},
@@ -57,8 +58,6 @@ pub const Settings = struct {
         /// the sea is plain flat water.
         sea_floor: bool = true,
         sea_depth: f64 = 25,
-        /// How visible the latitude/longitude grid is; 0 hides it.
-        grid: f64 = 0.5,
         /// The haze at the globe's edge and the glow around it.
         glow: f64 = 0.5,
         /// An image wrapped around the globe in place of the plain sea; empty for none.
@@ -226,6 +225,50 @@ pub const Settings = struct {
         pub const Mark = enum { square, star, ring };
     };
 
+    /// The graticule: meridians and parallels at a fixed spacing, and the
+    /// five named circles of latitude (graticule.zig). The defaults are the
+    /// grid that the sea alone had before the land could have it.
+    pub const Graticule = struct {
+        show: bool = true,
+        /// Whether it is drawn over the countries too. Seas and lakes
+        /// have it wherever it is shown.
+        over_land: bool = false,
+        /// The angle between adjacent meridians, and between adjacent parallels.
+        spacing: Spacing = .deg_15,
+        /// The opacity of the lines, 0 to 1, as a share of the designed one.
+        strength: f64 = 0.5,
+        /// The lines' colour (red, green and blue as sRGB, 0 to 1). Null
+        /// for the designed colours: white over water, and the colour of
+        /// the borders over land.
+        color: ?[3]f64 = null,
+        /// The equator's width, in widths of a line of the grid.
+        equator_size: f64 = 1,
+        /// The equator's colour; null for that of the grid's lines.
+        equator_color: ?[3]f64 = null,
+        /// The other named circles are dashed, and drawn wider and more
+        /// opaque than the grid's lines. The Tropics of Cancer and
+        /// Capricorn.
+        tropics: bool = false,
+        /// The Arctic and Antarctic Circles.
+        polar_circles: bool = false,
+
+        pub const Spacing = enum {
+            deg_5,
+            deg_10,
+            deg_15,
+            deg_30,
+
+            pub fn degrees(spacing: Spacing) f32 {
+                return switch (spacing) {
+                    .deg_5 => 5,
+                    .deg_10 => 10,
+                    .deg_15 => 15,
+                    .deg_30 => 30,
+                };
+            }
+        };
+    };
+
     /// The mouse cursor over the globe: its model and the shadow it casts.
     pub const Cursor = struct {
         /// The app draws the cursor itself, in place of the system's, as a
@@ -371,6 +414,7 @@ const moved = [_][2][2][]const u8{
     .{ .{ "render", "cursor_tilt" }, .{ "cursor", "tilt" } },
     .{ .{ "cursor", "picture" }, .{ "cursor", "model" } },
     .{ .{ "cursor", "tilt" }, .{ "cursor", "slant" } },
+    .{ .{ "render", "grid" }, .{ "graticule", "strength" } },
 };
 
 fn parse(arena: Allocator, json: []const u8) !Settings {
@@ -418,6 +462,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     settings.tooltip.second_line = false;
     settings.names.display_name = .endonym;
     settings.names.smoothing = 0.2;
+    settings.graticule.spacing = .deg_5;
     settings.render.map_image = "C:\\maps\\world.jpg";
     const json = try std.json.Stringify.valueAlloc(arena, settings, .{});
     const back = try std.json.parseFromSliceLeaky(Settings, arena, json, .{});
@@ -425,6 +470,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(!back.tooltip.second_line);
     try std.testing.expectEqual(Settings.Names.DisplayName.endonym, back.names.display_name);
     try std.testing.expectEqual(@as(f64, 0.2), back.names.smoothing);
+    try std.testing.expectEqual(@as(f32, 5), back.graticule.spacing.degrees());
     try std.testing.expect(back.names.sameAs(settings.names));
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
@@ -442,6 +488,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(!partial.tooltip.enabled);
     try std.testing.expect(partial.tooltip.second_line);
     try std.testing.expectEqual(@as(f64, 50), partial.cursor.slant);
-    try std.testing.expectEqual(@as(f64, 0), partial.render.grid);
+    try std.testing.expectEqual(@as(f64, 0), partial.graticule.strength);
+    try std.testing.expectEqual(Settings.Graticule.Spacing.deg_15, partial.graticule.spacing);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
 }

@@ -87,6 +87,15 @@ pub const Canvas = struct {
         }) catch {};
     }
 
+    /// A four-cornered patch whose colour runs smoothly from each corner's
+    /// to the next's; the corners are given in order round it.
+    pub fn shadedQuad(canvas: *Canvas, corners: [4]Point, colors: [4]Color) void {
+        const uv: [2]f32 = @splat(canvas.solidUv());
+        var vertices: [4]Vertex = undefined;
+        for (&vertices, corners, colors) |*vertex, corner, color| vertex.* = .{ .position = corner, .uv = uv, .color = style.toBytes(color) };
+        canvas.vertices.appendSlice(canvas.gpa, &.{ vertices[0], vertices[1], vertices[2], vertices[0], vertices[2], vertices[3] }) catch {};
+    }
+
     /// A filled shape with no dents, given by its corners in order.
     pub fn polygon(canvas: *Canvas, corners: []const Point, color: Color) void {
         for (1..corners.len - 1) |i| canvas.triangle(corners[0], corners[i], corners[i + 1], color);

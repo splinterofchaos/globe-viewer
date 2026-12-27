@@ -40,9 +40,27 @@ pub const country_palette = [_]Color{
 pub const ocean = rgb(0xA6CDE8);
 pub const lake = rgb(0x9DC6E4);
 pub const sky = rgb(0x0A0E16);
-/// The grid's opacity is this times the "Grid lines" setting.
+/// The graticule over seas and lakes, and over land. The opacity of its
+/// lines is this times the "Line strength" setting.
 pub const graticule = withAlpha(rgb(0xFFFFFF), 0.5);
-pub const graticule_spacing_deg: f32 = 15;
+pub const graticule_over_land = withAlpha(rgb(0x5B4A5E), 0.7);
+/// The widest the equator can be set, in widths of a line of the grid.
+pub const equator_size_max = 8;
+/// The dashed named circles (tropics, polar circles) are drawn this many
+/// times as opaque as the grid's lines (and no more than fully), and this
+/// many times as wide.
+pub const named_circle_strength: f32 = 2;
+pub const named_circle_width: f32 = 1.6;
+/// The period of the dashes of the tropics and the polar circles, in
+/// logical pixels where the camera looks straight down.
+pub const named_circle_dash_period: f32 = 14;
+/// The obliquity of the ecliptic (the tilt of the Earth's axis), in
+/// degrees: the mean obliquity at J2000.0 of the IAU 2006 precession,
+/// 84381.406 arcseconds. It is the latitude of the Tropics of Cancer and
+/// Capricorn, and the colatitude of the Arctic and Antarctic Circles.
+pub const obliquity_deg: f32 = 84381.406 / 3600.0;
+pub const tropic_latitude_deg: f32 = obliquity_deg;
+pub const polar_circle_latitude_deg: f32 = 90 - obliquity_deg;
 
 /// Raised relief: land is pushed outward by its height times the "Mountain
 /// height" setting, and the sea floor sunk by its depth times "Sea floor

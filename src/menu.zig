@@ -26,9 +26,9 @@ const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { names, regions, cities, calligraphy, terrain, political_map, graphics };
+const Group = enum { names, regions, cities, calligraphy, terrain, political_map, graticule, graphics };
 const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Political Map", "Graphics" };
+const group_titles = [group_count][]const u8{ "Names", "Regions", "Cities", "Calligraphy", "Terrain", "Political Map", "Graticule", "Graphics" };
 
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
@@ -243,7 +243,7 @@ fn drawGear(canvas: *Canvas, center: Point, radius: f32, rotation: f32, color: c
 // ---------------------------------------------------------------------------
 // What is in each section.
 
-/// How the globe is drawn, in five subsections.
+/// How the globe is drawn, one subsection for each `Group`.
 fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, groups: *[group_count]ui.Subsection) void {
     const names = &settings.names;
     const render = &settings.render;
@@ -256,6 +256,7 @@ fn displaySection(column: *ui.Column, settings: *Settings, fonts: []const Font, 
             .calligraphy => calligraphyGroup(column, names, fonts),
             .terrain => terrainGroup(column, render),
             .political_map => politicalMapGroup(column, render),
+            .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0),
             .graphics => graphicsGroup(column, render),
         }
         column.endSubsection(state);
@@ -386,6 +387,28 @@ fn politicalMapGroup(column: *ui.Column, render: *Settings.Render) void {
     }
 }
 
+/// Meridians, parallels and the named circles of latitude; see graticule.zig.
+fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_picture: bool) void {
+    column.toggle("Graticule", &graticule.show);
+    if (!graticule.show) return;
+    if (over_map_picture) column.note("A map picture hides the graticule: most have one of their own.");
+    column.toggle("Over land", &graticule.over_land);
+    column.dropdownEnum("Parallels and meridians every", &.{
+        .{ .label = "5°" },
+        .{ .label = "10°" },
+        .{ .label = "15°" },
+        .{ .label = "30°" },
+    }, &graticule.spacing);
+    column.number("Line strength", &graticule.strength, .{ .max = 1, .unit = .percent });
+    const white: [3]f64 = .{ 1, 1, 1 };
+    column.colorField("Colour", &graticule.color, white);
+    column.divider();
+    column.number("Equator size", &graticule.equator_size, .{ .min = 1, .max = style.equator_size_max, .unit = .percent });
+    column.colorField("Equator colour", &graticule.equator_color, graticule.color orelse white);
+    column.toggle("Tropics", &graticule.tropics);
+    column.toggle("Polar circles", &graticule.polar_circles);
+}
+
 /// Light, colour and line widths.
 fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.number("Brightness", &render.brightness, .{ .min = 0.3, .max = 1.2 });
@@ -402,7 +425,6 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     }
     column.divider();
     column.number("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
-    column.number("Grid lines", &render.grid, .{});
     column.number("Glow around the globe", &render.glow, .{});
 }
 

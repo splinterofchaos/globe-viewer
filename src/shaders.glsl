@@ -3,9 +3,8 @@
 // OpenGL, WebGL and WebGPU, plus a Zig module describing them.
 //
 // Eight programs:
-//   sphere         the globe's base (ocean, optional base map image,
-//                  graticule) and the sky around it, drawn as one
-//                  full-screen triangle
+//   sphere         the globe's base (ocean, optional base map image) and
+//                  the sky around it, drawn as one full-screen triangle
 //   seabed         the sunken sea floor, a mesh
 //   fill           country and lake triangles lying on the sphere
 //   line           borders and coastlines, drawn as screen-space quads
@@ -16,7 +15,8 @@
 //                  that cursor_light() reads
 //
 // The sphere, seabed and fill programs light what they draw with the same
-// function, terrain_light(); see the terrain_lighting block.
+// function, terrain_light(); see the terrain_lighting block. The same three
+// lay the graticule over it; see the graticule block.
 //
 // A frame is drawn nearest things first (fill, then seabed, then sphere), so
 // that the depth buffer spares the costly lighting of whatever is hidden.
@@ -499,6 +499,94 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
 @end
 
 // ---------------------------------------------------------------------------
+// The graticule: meridians and parallels at a fixed spacing, and the five
+// named circles of latitude. It is not geometry: every program that paints
+// the globe's surface (sphere, seabed, fill) lays it over its own pixels, so
+// it lies on the terrain exactly, and is hidden wherever the surface is.
+// graticule.zig fills in the four parameters:
+//   color    rgb, and a = the opacity of the whole layer (0 leaves it out)
+//   equator  rgb, the equator's colour
+//   grid   x = degrees between the lines of the grid, y = their opacity,
+//          z = the obliquity of the ecliptic in degrees, which is the
+//          latitude of the tropics and the colatitude of the polar circles,
+//          w = the period of the dashes, in degrees of arc
+//   named  x = how many times the width of a grid line the equator has;
+//          the opacity of y = the tropics, z = the polar circles (0 leaves
+//          one out); w = how many times the width of a grid line those have
+
+@block graticule
+// Half the width of a grid line, in pixels.
+const float GRATICULE_HALF_WIDTH = 0.9;
+// The share of a dash period that is inked.
+const float GRATICULE_DASH_DUTY = 0.6;
+
+// How much of a pixel a line covers, given the distance from the pixel to
+// the line's centre and the size of a pixel, both in degrees.
+float graticule_line(float degrees_from_line, float degrees_per_pixel, float half_width) {
+    return 1.0 - smoothstep(half_width - 0.5, half_width + 0.5, degrees_from_line / max(degrees_per_pixel, 1e-6));
+}
+
+// How much of a pixel at `longitude` is inked by `count` dashes spaced
+// evenly round a parallel.
+float graticule_dash_train(float longitude, float longitude_per_pixel, float count) {
+    float phase = fract(longitude / 360.0 * count);
+    float phase_per_pixel = max(longitude_per_pixel / 360.0 * count, 1e-6);
+    return clamp((0.5 * GRATICULE_DASH_DUTY - abs(phase - 0.5)) / phase_per_pixel + 0.5, 0.0, 1.0);
+}
+
+// The dashes of the parallel at `latitude`, whose period is as near
+// `period` degrees of arc as a whole power of two of dashes round the
+// parallel allows: the dashes then meet at the antimeridian, and stay
+// where they are while the camera's altitude changes `period`. Near the
+// period at which their number doubles, the two trains are cross-faded.
+float graticule_dashes(float longitude, float longitude_per_pixel, float latitude, float period) {
+    float level = log2(360.0 * cos(radians(latitude)) / period);
+    float count = exp2(floor(level));
+    float coarse = graticule_dash_train(longitude, longitude_per_pixel, count);
+    float fine = graticule_dash_train(longitude, longitude_per_pixel, count * 2.0);
+    return mix(coarse, fine, smoothstep(0.75, 1.0, fract(level)));
+}
+
+// The opacity of the graticule over the pixel that equirect_uv() gave `uv`
+// and its derivatives for, before the layer's own opacity (color.a): x of
+// all its lines together, y of the equator alone.
+vec2 graticule_opacity(vec2 uv, vec2 uv_dx, vec2 uv_dy, vec4 grid, vec4 named) {
+    // Longitude and latitude here, and the size of a pixel, in degrees.
+    vec2 at = vec2(uv.x - 0.5, 0.5 - uv.y) * vec2(360.0, 180.0);
+    vec2 per_pixel = (abs(uv_dx) + abs(uv_dy)) * vec2(360.0, 180.0);
+
+    float spacing = grid.x;
+    vec2 from_line = abs(fract(at / spacing + 0.5) - 0.5) * spacing;
+    // Lines fade out where they would be packed closer than a few pixels apart.
+    vec2 uncrowded = 1.0 - smoothstep(0.1, 0.3, per_pixel / spacing);
+    // Meridians crowd together at the poles, so stop them short.
+    float meridians = graticule_line(from_line.x, per_pixel.x, GRATICULE_HALF_WIDTH) * uncrowded.x * (1.0 - smoothstep(80.0, 84.0, abs(at.y)));
+    float parallels = graticule_line(from_line.y, per_pixel.y, GRATICULE_HALF_WIDTH) * uncrowded.y;
+    float opacity = grid.y * max(meridians, parallels);
+
+    // The equator is a parallel of every grid: at one width it is that line.
+    float latitude = abs(at.y);
+    float equator = grid.y * graticule_line(latitude, per_pixel.y, GRATICULE_HALF_WIDTH * named.x) * uncrowded.y;
+
+    // The other named circles are dashed.
+    float half_width = GRATICULE_HALF_WIDTH * named.w;
+    float tropic = grid.z;
+    float polar_circle = 90.0 - grid.z;
+    opacity = max(opacity, named.y * graticule_line(abs(latitude - tropic), per_pixel.y, half_width)
+        * graticule_dashes(at.x, per_pixel.x, tropic, grid.w));
+    opacity = max(opacity, named.z * graticule_line(abs(latitude - polar_circle), per_pixel.y, half_width)
+        * graticule_dashes(at.x, per_pixel.x, polar_circle, grid.w));
+    return vec2(max(opacity, equator), equator);
+}
+
+// The graticule's colour over that pixel: rgb, and a = its opacity there.
+vec4 graticule_ink(vec2 uv, vec2 uv_dx, vec2 uv_dy, vec4 color, vec4 equator_color, vec4 grid, vec4 named) {
+    vec2 opacity = graticule_opacity(uv, uv_dx, uv_dy, grid, named);
+    return vec4(mix(color.rgb, equator_color.rgb, opacity.y / max(opacity.x, 1e-6)), color.a * opacity.x);
+}
+@end
+
+// ---------------------------------------------------------------------------
 // The sea: what the sphere and seabed programs have in common. Both colour
 // the sea the same way; they differ in how they find which point of the sea
 // floor a pixel shows.
@@ -512,9 +600,11 @@ layout(binding=0) uniform sphere_params {
     vec4 ray_forward;
     vec4 ocean_color;
     vec4 sky_color;
-    vec4 graticule_color; // a = opacity
-    // x = base map opacity, y = degrees between graticule lines
-    vec4 options;
+    vec4 graticule_color; // these four: see the graticule block
+    vec4 graticule_equator;
+    vec4 graticule_grid;
+    vec4 graticule_named;
+    vec4 options;         // x = base map opacity
     vec4 look;            // see shade_surface()
     vec4 light;           // where the lamp is; see light_toward()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
@@ -563,26 +653,12 @@ vec3 sea_color(vec3 point, vec2 uv, vec2 uv_dx, vec2 uv_dy, float level) {
     return color * terrain_light(point, uv, level, light, terrain, heights_size);
 }
 
-// How strongly a pixel is covered by a grid line, given its distance to the
-// nearest line and the size of a pixel, both in degrees. Lines fade out where
-// they would be packed closer than a few pixels apart.
-float grid_line(float degrees_from_line, float degrees_per_pixel, float spacing) {
-    float line = 1.0 - smoothstep(0.4, 1.4, degrees_from_line / max(degrees_per_pixel, 1e-6));
-    return line * (1.0 - smoothstep(0.1, 0.3, degrees_per_pixel / spacing));
-}
-
-// Draws the latitude/longitude grid over `color`, for the pixel that
-// equirect_uv() gave `uv` and its derivatives for.
-vec3 with_grid(vec3 color, vec2 uv, vec2 uv_dx, vec2 uv_dy) {
-    float spacing = options.y;
-    // Longitude and latitude here, and the size of a pixel, in degrees.
-    vec2 at = vec2(uv.x - 0.5, 0.5 - uv.y) * vec2(360.0, 180.0);
-    vec2 per_pixel = (abs(uv_dx) + abs(uv_dy)) * vec2(360.0, 180.0);
-    vec2 from_line = abs(fract(at / spacing + 0.5) - 0.5) * spacing;
-    // Meridians crowd together at the poles, so stop them short.
-    float meridians = grid_line(from_line.x, per_pixel.x, spacing) * (1.0 - smoothstep(80.0, 84.0, abs(at.y)));
-    float parallels = grid_line(from_line.y, per_pixel.y, spacing);
-    return mix(color, graticule_color.rgb, graticule_color.a * max(meridians, parallels));
+// Lays the graticule over `color`, for the pixel that equirect_uv() gave
+// `uv` and its derivatives for.
+vec3 with_graticule(vec3 color, vec2 uv, vec2 uv_dx, vec2 uv_dy) {
+    if (graticule_color.a <= 0.0) return color;
+    vec4 ink = graticule_ink(uv, uv_dx, uv_dy, graticule_color, graticule_equator, graticule_grid, graticule_named);
+    return mix(color, ink.rgb, ink.a);
 }
 @end
 
@@ -607,6 +683,7 @@ void main() {
 @include_block equirect
 @include_block sea_inputs
 @include_block terrain_lighting
+@include_block graticule
 @include_block sea
 
 in vec2 screen;
@@ -655,7 +732,7 @@ void main() {
     // that show none of it.
     if (coverage > 0.0) {
         vec3 sea = sea_color(surface, sphere_uv(surface), uv_dx, uv_dy, level);
-        sea = with_grid(sea, surface_uv, uv_dx, uv_dy);
+        sea = with_graticule(sea, surface_uv, uv_dx, uv_dy);
         color = mix(color, shade_surface(sea, surface, origin, look), coverage);
     }
     frag_color = vec4(color, 1.0);
@@ -703,6 +780,7 @@ void main() {
 @include_block equirect
 @include_block sea_inputs
 @include_block terrain_lighting
+@include_block graticule
 @include_block sea
 
 in vec3 world_position;
@@ -715,7 +793,7 @@ void main() {
     float level = detail_level(uv_dx, uv_dy, heights_size.xy);
 
     vec3 color = sea_color(point, uv, uv_dx, uv_dy, level);
-    color = with_grid(color, uv, uv_dx, uv_dy);
+    color = with_graticule(color, uv, uv_dx, uv_dy);
     frag_color = vec4(shade_surface(color, point, camera_position.xyz, look), 1.0);
 }
 @end
@@ -776,6 +854,13 @@ layout(binding=1) uniform fill_fs_params {
     // The fill is painted in rgb instead of its own colour, as far as a
     // says: a region's colour fades in from its country's.
     vec4 tint;
+    vec4 graticule_color; // these four: see the graticule block
+    vec4 graticule_equator;
+    vec4 graticule_grid;
+    vec4 graticule_named;
+    // The look of the graticule, which is not dimmed with the land of the
+    // countries beside the one entered.
+    vec4 graticule_look;
 };
 layout(binding=0) uniform texture2D land_heights;
 layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
@@ -793,6 +878,7 @@ vec2 cursor_occluder(vec2 at) {
     return textureLod(sampler2D(land_cursor_shadow_map, land_cursor_sampler), at, 0.0).rg;
 }
 @include_block terrain_lighting
+@include_block graticule
 
 in vec3 world_position;
 in vec3 raised_position;
@@ -804,7 +890,12 @@ void main() {
     vec2 uv_dx, uv_dy;
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
     vec3 color = mix(vertex_color.rgb, tint.rgb, tint.a) * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
-    frag_color = vec4(shade_surface(color, point, camera_position.xyz, look), 1.0);
+    vec3 shaded = shade_surface(color, point, camera_position.xyz, look);
+    if (graticule_color.a > 0.0) {
+        vec4 ink = graticule_ink(uv, uv_dx, uv_dy, graticule_color, graticule_equator, graticule_grid, graticule_named);
+        shaded = mix(shaded, shade_surface(ink.rgb, point, camera_position.xyz, graticule_look), ink.a);
+    }
+    frag_color = vec4(shaded, 1.0);
     if (behind_globe(raised_position, camera_position.xyz)) discard;
 }
 @end

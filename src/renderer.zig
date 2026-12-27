@@ -5,6 +5,7 @@
 //!   2. the sea: its sunken floor, a mesh, or its level surface when the
 //!      floor is switched off; and the sky. An optional base map image is
 //!      painted on either
+//!      (the graticule is part of 1 and 2: see graticule.zig)
 //!   3. borders and coastlines
 //!   4. country names
 //!   5. the cursor's model, if the app draws the cursor
@@ -27,6 +28,7 @@ const style = @import("style.zig");
 const texture = @import("texture.zig");
 const canvas_zig = @import("canvas.zig");
 const cursor_model = @import("cursor_model.zig");
+const graticule_zig = @import("graticule.zig");
 const labels = @import("labels.zig");
 const lamp_zig = @import("lamp.zig");
 const Font = @import("text.zig").Font;
@@ -773,6 +775,20 @@ pub const Renderer = struct {
         // are as far apart as they are.
         const sea_mesh_level = @log2(@max(style.sea_mesh_cell_deg / 360 * heights_size[0], 1));
 
+        // The graticule is laid over the land by the fill program and over
+        // the sea by the seabed and sphere programs (graticule.zig), in
+        // one look: it is not dimmed with the land beside an entered
+        // country. Map pictures bring their own, so one hides it.
+        const graticule_settings = frame.settings.graticule;
+        const half_height = @tan(Camera.fov_y / 2);
+        const degrees_per_pixel = std.math.radiansToDegrees(2 * half_height * camera.altitude() / @as(f64, frame.height));
+        const graticule = graticule_zig.parameters(graticule_settings, narrow(degrees_per_pixel), frame.dpi_scale);
+        const no_map_picture: f32 = if (r.base_map == null) 1 else 0;
+        var graticule_over_water = graticule_zig.colors(graticule_settings, false);
+        var graticule_over_land = graticule_zig.colors(graticule_settings, true);
+        graticule_over_water.lines[3] *= no_map_picture;
+        graticule_over_land.lines[3] *= no_map_picture;
+
         var pass_action: sg.PassAction = .{};
         pass_action.colors[0].load_action = .DONTCARE; // the sphere program covers every pixel left over
         pass_action.depth = .{ .load_action = .CLEAR, .clear_value = 1 };
@@ -807,6 +823,11 @@ pub const Renderer = struct {
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
                 .tint = .{ 0, 0, 0, 0 },
+                .graticule_color = graticule_over_land.lines,
+                .graticule_equator = graticule_over_land.equator,
+                .graticule_grid = graticule.grid,
+                .graticule_named = graticule.named,
+                .graticule_look = full_look,
             };
             sg.applyPipeline(r.fill_pipeline);
             sg.applyBindings(bindings);
@@ -856,6 +877,8 @@ pub const Renderer = struct {
 
             // Lakes lie on the land beneath them.
             fs_params.look = full_look;
+            fs_params.graticule_color = graticule_over_water.lines;
+            fs_params.graticule_equator = graticule_over_water.equator;
             vs_params.relief_shape[2] = style.depth_nudge * 2;
             sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
             sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
@@ -864,10 +887,6 @@ pub const Renderer = struct {
 
         // 2. The sea and the sky.
         {
-            const half_height = @tan(Camera.fov_y / 2);
-            var graticule = style.graticule;
-            graticule[3] *= narrow(render.grid);
-            if (r.base_map != null) graticule[3] = 0; // map images bring their own
             // The seabed and sphere programs colour the sea in the same way,
             // from the same textures and parameters.
             var bindings: sg.Bindings = .{};
@@ -884,8 +903,11 @@ pub const Renderer = struct {
                 .ray_forward = math.toFloat4(-axes.back, 0),
                 .ocean_color = style.ocean,
                 .sky_color = style.sky,
-                .graticule_color = graticule,
-                .options = .{ if (r.base_map != null) 1 else 0, style.graticule_spacing_deg, 0, 0 },
+                .graticule_color = graticule_over_water.lines,
+                .graticule_equator = graticule_over_water.equator,
+                .graticule_grid = graticule.grid,
+                .graticule_named = graticule.named,
+                .options = .{ if (r.base_map != null) 1 else 0, 0, 0, 0 },
                 .look = full_look,
                 .light = light,
                 // The sea floor is part of the one surface that is lit: it

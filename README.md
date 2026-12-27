@@ -70,7 +70,7 @@ as utf8proc finds it.
 
 The gear drops down five sections; click one to open it.
 
-- **Display**: how the globe is drawn, in seven subsections that open and
+- **Display**: how the globe is drawn, in eight subsections that open and
   shut on their own.
   - **Names**: whether countries have their names on them, and the display
     name: English, or endonyms (each country's name in its own language,
@@ -88,9 +88,21 @@ The gear drops down five sections; click one to open it.
     floor (and how far that sinks) or is plain water.
   - **Political Map**: country colours, borders and coastlines, and the map
     picture if one was dropped on the window.
+  - **Graticule**: one switch for the meridians and parallels, drawn every
+    5°, 10°, 15° or 30°; whether they cross the land as well as the seas
+    and lakes; their line strength and colour (a colour is picked from a
+    square of saturation and value and a strip of hues, and "Default"
+    goes back to white over water and the borders' colour over land); the
+    equator's size, as a multiple of a grid line's width, and its colour;
+    and a switch each for the Tropics of Cancer and Capricorn and the
+    Arctic and Antarctic Circles, which are dashed and drawn wider and
+    more opaque.
+    The tropics lie at the obliquity of the ecliptic, 23.44°, and the
+    polar circles that far from the poles. A map picture hides the
+    graticule.
   - **Graphics**: brightness, colour strength, terrain lighting (one
     switch; with it, how intense the lighting is, and a ball with a lamp on
-    it for placing the light), line width, grid lines, glow.
+    it for placing the light), line width, glow.
 - **Cursor**: whether the app draws the cursor itself over the globe (a
   flag, a paper boat or a crab), at what size, how hard the wind blows on
   the flag, and how fast the boat and the crab turn to the pointer's
@@ -202,6 +214,7 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `src/flight.zig` | the view that shows a place, and the camera's smooth move to it |
 | `src/spin.zig` | the angular velocity the globe keeps when a drag is released, and its decay |
 | `src/frame_pacing.zig` | one frame a refresh of the display, where the swap chain's vertical sync lets more through |
+| `src/graticule.zig` | the graticule's settings as the parameters of the shaders that draw it |
 | `src/labels.zig` | country names: where each goes, and its glyphs as triangles |
 | `src/cities.zig` | city markers and names, a prototype: which are drawn in a view, and where each name goes |
 | `src/regions.zig` | the names of the entered country's states and provinces, laid out a few in each frame |
@@ -231,8 +244,14 @@ printed wall maps) have to be re-projected first or they will not line up.
 | `SOURCES.md`, `licences/` | credits and provenance; verbatim licence texts of Zig, mingw-w64, sokol, stb, utf8proc and CDT's predicates (HarfBuzz's and the fonts' stay beside their files) |
 
 The globe itself is not a mesh: one full-screen triangle ray-traces a perfect
-sphere, which gives the ocean, the sky glow and the grid lines. Countries and
+sphere, which gives the ocean and the sky glow. Countries and
 lakes are triangle meshes lying on that sphere, and borders are thin quads.
+The graticule is no geometry of its own: the fragment shaders of the sea
+and of the land each work out, for a pixel, its distance in degrees from
+the nearest meridian, parallel or named circle (`graticule.zig`, and the
+graticule block of `shaders.glsl`). A line therefore lies on the terrain
+exactly, keeps its width in pixels at every altitude, and is under the
+borders and the names.
 Finding what is under the cursor is done on the CPU with a point-in-polygon
 test, so it is exact at any zoom.
 
