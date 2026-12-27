@@ -142,18 +142,20 @@ as does a view given with `--view`.
 
 ## Running it on another computer
 
-Copy `globe.exe` and the `assets` folder (together, about 170 MB) from
-`zig-out/bin`; nothing needs installing. It needs 64-bit Windows 10 or 11
-and a graphics card that does Direct3D 11. Leave out `settings.json` (your
-own settings), the `cache` folder and `globe.pdb` (debugging information). The attribution and
-licence notices that binary redistribution requires travel with those two:
+    zig build package
+
+makes `zig-out/globe-windows-x64.zip` (about 340 MB): `globe.exe` and the
+`assets` folder, in a folder of the zip's name. Unzip it anywhere; nothing
+needs installing. It needs 64-bit Windows 10 or 11 and a graphics card that
+does Direct3D 11.
+
+The package's `globe.exe` is compiled for any x86-64 processor, where an
+ordinary build is tuned to the one it was built on and may not start on an
+older one. Your own settings (`settings.json`), the `cache` folder and the
+debugging information (`globe.pdb`) are left out. The attribution and
+licence notices that binary redistribution requires travel in it:
 `globe.exe` embeds SOURCES.md and the licence texts (shown by "Sources and
-licences"), and the fonts' licence is in `assets/fonts`. Build it with
-
-    zig build -Dcpu=baseline
-
-first: an ordinary build is tuned to the processor it was built on and may
-not start on an older one.
+licences"), and the fonts' licence is in `assets/fonts`.
 
 ## Building
 

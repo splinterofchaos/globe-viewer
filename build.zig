@@ -4,6 +4,7 @@
 //! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
 //!                      and the regions' endonyms in data/wikidata
 //! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
+//! zig build package    make zig-out/globe-windows-x64.zip, the app and its assets to give to others
 //! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
 //! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
 //!
@@ -17,6 +18,9 @@ const sokol = @import("sokol");
 
 /// Levels of detail baked from Natural Earth; see tools/bake.zig.
 const map_scales = [_][]const u8{ "50m", "10m" };
+
+/// The release package's name: the zip file's, and the folder's inside it.
+const package_name = "globe-windows-x64";
 
 /// What tools/bake_heights.py writes and tools/pack_heights.zig reads.
 const heights_png = "data/heights.png";
@@ -75,41 +79,7 @@ pub fn build(b: *std.Build) !void {
 
     // --- the app -----------------------------------------------------------
 
-    const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize });
-    const sokol_module = sokol_dep.module("sokol");
-
-    // src/shaders.glsl is cross-compiled for every graphics API sokol
-    // supports and exposed to the app as the "shaders" module.
-    const shaders_module = try sokol.shdc.createModule(b, "shaders", sokol_module, .{
-        .shdc_dep = sokol_dep.builder.dependency("shdc", .{}),
-        .input = "src/shaders.glsl",
-        .output = "shaders.zig",
-        .slang = .{ .hlsl5 = true, .glsl410 = true, .glsl300es = true, .metal_macos = true, .wgsl = true },
-        // Direct3D gets its shaders compiled here, not each time the app starts.
-        .bytecode = true,
-    });
-
-    const app_module = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "sokol", .module = sokol_module },
-            .{ .name = "shaders", .module = shaders_module },
-        },
-    });
-    app_module.addIncludePath(b.path("third_party"));
-    app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
-    if (target.result.os.tag == .windows) app_module.addCSourceFile(.{ .file = b.path("src/d3d11_texture.c"), .flags = &.{"-O2"} });
-    addHarfBuzz(b, app_module);
-    addUtf8proc(b, app_module);
-    addDelaunay(b, app_module);
-    addDocuments(b, app_module);
-
-    const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
-    // Optimised builds are plain windowed apps; debug builds keep a console for log output.
-    if (optimize != .Debug) exe.subsystem = .Windows;
+    const exe = try addApp(b, target, optimize);
     b.installArtifact(exe);
     const install_assets = b.addInstallDirectory(.{
         .source_dir = b.path("assets"),
@@ -123,6 +93,32 @@ pub fn build(b: *std.Build) !void {
         install_assets.step.dependOn(if (exists(b, heights_png)) pack_step else &b.addFail("assets/heights.bin is missing. Make it with: zig build heights").step);
     }
     b.getInstallStep().dependOn(&install_assets.step);
+
+    // --- the release package ------------------------------------------------
+
+    // The app as it is given to others: compiled for any x86-64 processor
+    // (an ordinary build is tuned to the one it was built on), with its
+    // assets, and without what is this computer's own (settings.json, the
+    // cache folder) or for debugging (globe.pdb). The attribution and
+    // licence notices travel inside globe.exe and in assets/fonts.
+    const package_step = b.step("package", "Make zig-out/" ++ package_name ++ ".zip, the app and its assets for 64-bit Windows");
+    const package_exe = try addApp(b, b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline }), optimize);
+    // Put together afresh each time, so that nothing else gets in.
+    const package_files = b.addWriteFiles();
+    _ = package_files.addCopyFile(package_exe.getEmittedBin(), package_name ++ "/globe.exe");
+    _ = package_files.addCopyDirectory(b.path("assets"), package_name ++ "/assets", .{});
+    // The same assets have to be there as for an ordinary build.
+    for (install_assets.step.dependencies.items) |needed| package_files.step.dependOn(needed);
+    // Windows' own tar (bsdtar) writes zip files; one found on the PATH
+    // might be another, which does not.
+    const system_root = b.graph.environ_map.get("SystemRoot") orelse "C:\\Windows";
+    const zip = b.addSystemCommand(&.{ b.pathJoin(&.{ system_root, "System32", "tar.exe" }), "-a", "-c", "-f" });
+    zip.addArg(b.getInstallPath(.prefix, package_name ++ ".zip"));
+    zip.addArg("-C");
+    zip.addDirectoryArg(package_files.getDirectory());
+    zip.addArg(package_name);
+    zip.has_side_effects = true;
+    package_step.dependOn(&zip.step);
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
@@ -195,6 +191,46 @@ pub fn build(b: *std.Build) !void {
     bake_regions.addArgs(&.{ "regions", "data/ne", "assets/regions.bin", "data/wikidata/region_endonyms.tsv" });
     bake_regions.has_side_effects = true;
     bake_step.dependOn(&bake_regions.step);
+}
+
+/// The app, compiled for a target.
+fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) !*std.Build.Step.Compile {
+    const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize });
+    const sokol_module = sokol_dep.module("sokol");
+
+    // src/shaders.glsl is cross-compiled for every graphics API sokol
+    // supports and exposed to the app as the "shaders" module.
+    const shaders_module = try sokol.shdc.createModule(b, "shaders", sokol_module, .{
+        .shdc_dep = sokol_dep.builder.dependency("shdc", .{}),
+        .input = "src/shaders.glsl",
+        .output = "shaders.zig",
+        .slang = .{ .hlsl5 = true, .glsl410 = true, .glsl300es = true, .metal_macos = true, .wgsl = true },
+        // Direct3D gets its shaders compiled here, not each time the app starts.
+        .bytecode = true,
+    });
+
+    const app_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "sokol", .module = sokol_module },
+            .{ .name = "shaders", .module = shaders_module },
+        },
+    });
+    app_module.addIncludePath(b.path("third_party"));
+    app_module.addCSourceFile(.{ .file = b.path("src/stb.c"), .flags = &.{"-O2"} });
+    if (target.result.os.tag == .windows) app_module.addCSourceFile(.{ .file = b.path("src/d3d11_texture.c"), .flags = &.{"-O2"} });
+    addHarfBuzz(b, app_module);
+    addUtf8proc(b, app_module);
+    addDelaunay(b, app_module);
+    addDocuments(b, app_module);
+
+    const exe = b.addExecutable(.{ .name = "globe", .root_module = app_module });
+    // Optimised builds are plain windowed apps; debug builds keep a console for log output.
+    if (optimize != .Debug) exe.subsystem = .Windows;
+    return exe;
 }
 
 /// Whether a file of the project is there.
