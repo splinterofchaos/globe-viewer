@@ -496,11 +496,13 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     // the detail of the slopes, the light and the shadows.
     column.toggle("Terrain lighting", &render.terrain_lighting);
     if (render.terrain_lighting) {
-        column.number("Lighting intensity", &render.lighting_intensity, .{});
+        column.number("Ambient light", &render.ambient_light, .{ .max = 2 });
+        column.number("Overhead light", &render.overhead_light, .{ .max = 2 });
+        column.number("Lamp light", &render.lamp_light, .{ .max = 2 });
         column.number("Relief generalisation", &render.relief_generalisation, .{ .min = 1, .max = 16, .unit = .pixels });
         // The ball is the globe as the camera sees it, with the lamp
         // standing on it: roll it to move the lamp.
-        column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);
+        column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, .{ .ambient = render.ambient_light, .overhead = render.overhead_light, .lamp = render.lamp_light });
         column.colorField("Lamp colour", &render.lamp_color, .{ 1, 1, 1 });
         column.number("Specular strength", &render.specular_strength, .{ .max = 4 });
         column.number("Specular exponent", &render.specular_exponent, .{ .min = 4, .max = 1000, .unit = .count });

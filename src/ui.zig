@@ -847,7 +847,7 @@ pub const Column = struct {
     /// the lamp with it, round to the far side if you like. The ball is
     /// lit as the globe will be, and the rings on it are the places where
     /// the lamp is equally far away; they are there to show the rolling.
-    pub fn lamp(c: *Column, label: []const u8, direction: *[3]f64, height: *f64, ambient: f64) void {
+    pub fn lamp(c: *Column, label: []const u8, direction: *[3]f64, height: *f64, lights: lamp_zig.Lights) void {
         const s = c.scale;
         const label_row = c.take(30);
         const area = c.take(lamp_area_height);
@@ -908,7 +908,7 @@ pub const Column = struct {
         // A lamp on the far side is drawn first, so the ball covers
         // whatever of it the ball would hide.
         if (!in_front) c.drawLamp(foot, head, 1);
-        c.drawBall(center, radius, d, height.*, ambient);
+        c.drawBall(center, radius, d, height.*, lights);
         if (in_front) {
             c.drawLamp(foot, head, 1);
         } else {
@@ -974,7 +974,7 @@ pub const Column = struct {
     }
 
     /// The ball of the lamp control, lit by the lamp as the globe is.
-    fn drawBall(c: *Column, center: Point, radius: f32, direction: math.Vec3, height: f64, ambient: f64) void {
+    fn drawBall(c: *Column, center: Point, radius: f32, direction: math.Vec3, height: f64, lights: lamp_zig.Lights) void {
         // Rings of four-cornered patches from the middle out to the edge,
         // each in the brightness of its own middle.
         const rings = 10;
@@ -993,7 +993,7 @@ pub const Column = struct {
                     -middle_out * @sin(middle_round),
                     @sqrt(@max(1 - middle_out * middle_out, 0)),
                 };
-                const light: f32 = @floatCast(lamp_zig.brightness(place, direction, height, ambient));
+                const light: f32 = @floatCast(@min(lamp_zig.brightness(place, direction, height, lights), 1));
                 const ball = style.menu_ball;
                 c.canvas.polygon(&.{
                     .{ center[0] + inner * radius * @cos(from), center[1] + inner * radius * @sin(from) },

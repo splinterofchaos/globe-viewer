@@ -60,11 +60,16 @@ pub const Settings = struct {
         /// Blinn-Phong lobe: the higher, the smaller and sharper.
         specular_strength: f64 = 1,
         specular_exponent: f64 = 250,
-        /// How strong the light and shade are: 0 leaves the map in flat
-        /// colours, 1 leaves whatever the lamp does not reach black. (The
-        /// rest of the light is ambient light, which comes from everywhere
-        /// and so reaches into the shadows.)
-        lighting_intensity: f64 = 0.33,
+        /// The strengths of the three lights. Ground that all of 1 falls
+        /// squarely on is drawn in the map's own colour. The ambient light
+        /// is the same on everything. The overhead light is the room's
+        /// ceiling, toward the top of the screen: it casts no shadows, and
+        /// lights what faces up more than what faces down. The lamp casts
+        /// the shadows and the highlight; what it does not reach still has
+        /// the little of its light that the room's walls send back.
+        ambient_light: f64 = 0.67,
+        overhead_light: f64 = 0,
+        lamp_light: f64 = 0.33,
         /// The ground is lit as its shape is at this size, in pixels of
         /// the screen, and relief smaller than that as roughness: its
         /// slopes are not drawn one by one, but dull the highlight and

@@ -69,13 +69,23 @@ pub fn alongLineForHeight(height: f64) f64 {
     return @log(clamped / lowest) / @log(highest / lowest);
 }
 
-/// How brightly the lamp lights level ground at `place` (a point of the
-/// unit globe, in the camera's axes): 1 straight under the lamp, falling
-/// to `ambient` where the lamp is below the horizon. (`ambient` is one
-/// minus the "Lighting intensity" setting.)
-pub fn brightness(place: Vec3, direction: Vec3, height: f64, ambient: f64) f64 {
+/// The share of the lamp's light that the room's walls send back to
+/// everything. (LAMP_BOUNCE in shaders.glsl.)
+pub const lamp_bounce = 0.08;
+
+/// The strengths of the three lights (the "Ambient light", "Overhead
+/// light" and "Lamp light" settings).
+pub const Lights = struct { ambient: f64, overhead: f64, lamp: f64 };
+
+/// How brightly level ground at `place` (a point of the unit globe, in the
+/// camera's axes) is lit: the ambient light, the same everywhere; the
+/// overhead light, from the top of the screen, by how much of the ceiling
+/// the ground sees; and the lamp's, by how squarely it falls.
+pub fn brightness(place: Vec3, direction: Vec3, height: f64, lights: Lights) f64 {
     const toward = normalized(position(direction, height) - place);
-    return ambient + (1 - ambient) * @max(math.dot(place, toward), 0);
+    const overhead = 0.5 + 0.5 * place[1];
+    const lamp = std.math.lerp(@max(math.dot(place, toward), 0), 1.0, lamp_bounce);
+    return lights.ambient + lights.overhead * overhead + lights.lamp * lamp;
 }
 
 const testing = std.testing;
@@ -104,13 +114,13 @@ test "the height line and the light on level ground" {
     try testing.expectApproxEqAbs(highest, heightAlongLine(1), 1e-9);
     try testing.expectApproxEqAbs(@as(f64, 0.3), alongLineForHeight(heightAlongLine(0.3)), 1e-9);
 
-    const up: Vec3 = .{ 0, 0, 1 };
-    // Straight under the lamp: full light. On the far side: ambient only.
-    try testing.expectApproxEqAbs(@as(f64, 1), brightness(up, up, 5, 0.4), 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 0.4), brightness(.{ 0, 0, -1 }, up, 5, 0.4), 1e-9);
+    // At the top of the globe, straight under the lamp: all three lights.
+    // At the bottom: the ambient light, and the lamp's from the walls.
+    const up: Vec3 = .{ 0, 1, 0 };
+    const lights: Lights = .{ .ambient = 0.2, .overhead = 0.3, .lamp = 0.5 };
+    try testing.expectApproxEqAbs(@as(f64, 1), brightness(up, up, 5, lights), 1e-9);
+    try testing.expectApproxEqAbs(0.2 + 0.5 * lamp_bounce, brightness(.{ 0, -1, 0 }, up, 5, lights), 1e-9);
     // A quarter of the way round, a far lamp still reaches a little; a
     // near one has set.
-    const side: Vec3 = .{ 1, 0, 0 };
-    try testing.expectApproxEqAbs(@as(f64, 0.4), brightness(side, up, 100, 0.4), 0.01);
-    try testing.expect(brightness(.{ 0.7071, 0, 0.7071 }, up, 100, 0.4) > brightness(.{ 0.7071, 0, 0.7071 }, up, 0.1, 0.4));
+    try testing.expect(brightness(.{ 0.7071, 0.7071, 0 }, up, 100, lights) > brightness(.{ 0.7071, 0.7071, 0 }, up, 0.1, lights));
 }

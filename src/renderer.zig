@@ -774,13 +774,15 @@ pub const Renderer = struct {
             @floatFromInt(t.tiles.width),
         } else .{ 0, 0, 0, 0 };
         const heights_size = [4]f32{ @floatFromInt(terrain.heights.width), @floatFromInt(terrain.heights.height), if (lit) 1 else 0, highest_first_level };
-        // What the lamp does not supply, the ambient light does.
-        const ambient = narrow(1 - std.math.clamp(render.lighting_intensity, 0, 1));
+        const ambient = narrow(@max(render.ambient_light, 0));
         // The lamp's place is kept in the camera's axes (lamp.zig), so it
         // stays put on the screen while the globe turns under it. The
         // shaders want it in the world's.
         const light = math.toFloat4(axes.toWorld(lamp_zig.position(render.lamp_direction, render.lamp_height)), 0);
-        const lamp_color = math.toFloat4(render.lamp_color orelse .{ 1, 1, 1 }, 0);
+        // The lamp's light: its colour times its strength.
+        const lamp_color = math.toFloat4(math.scale(render.lamp_color orelse .{ 1, 1, 1 }, @max(render.lamp_light, 0)), 0);
+        // The overhead light comes from the top of the screen.
+        const room_up = math.toFloat4(axes.up, narrow(@max(render.overhead_light, 0)));
         // The highlight of the globe's varnish, and the ground's roughness
         // where it has been made; see terrain_light() in shaders.glsl.
         const units_per_radius: f32 = if (terrain.slope_variance != null) style.earth_radius_m / 65535.0 else 0;
@@ -878,6 +880,7 @@ pub const Renderer = struct {
                 .lamp_color = lamp_color,
                 .varnish = land_varnish,
                 .relief = relief,
+                .room_up = room_up,
                 // Land below sea level is lowered by the land's own scale.
                 .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
                 .heights_size = heights_size,
@@ -988,6 +991,7 @@ pub const Renderer = struct {
                 .lamp_color = lamp_color,
                 .varnish = varnish,
                 .relief = relief,
+                .room_up = room_up,
                 // The sea floor is part of the one surface that is lit: it
                 // is shaded by its own slopes, casts shadows and lies in
                 // the land's. With the floor switched off, the sea is a
@@ -1162,6 +1166,7 @@ pub const Renderer = struct {
             const fs_params: shd.CursorFsParams = .{
                 .cursor_light_toward = math.toFloat4(model.space.light, ambient),
                 .cursor_lamp_color = lamp_color,
+                .cursor_room_up = math.toFloat4(model.space.fromWorld(axes.up), room_up[3]),
                 .cursor_look = full_look,
                 .cursor_toward_eye = math.toFloat4(model.oblique.toward_eye, 0),
             };
