@@ -154,7 +154,7 @@ pub const Mesh = struct {
     surface_from: ?usize = null,
 
     /// What a mesh holds at most; any more triangles are left out.
-    pub const most_vertices = 3 * 8000;
+    pub const most_vertices = 3 * 20000;
 
     pub const Pose = struct {
         origin: Vec3 = .{ 0, 0, 0 },
@@ -263,9 +263,22 @@ pub const Mesh = struct {
 // ---------------------------------------------------------------------------
 // The models. Their measures are logical pixels at size 1.
 
+/// A flag's picture: how many times as wide as it is tall it is, and
+/// where it is in the cursor's texture (left, top, right, bottom).
+pub const Picture = struct {
+    aspect: f64,
+    uv: [4]f32 = .{ 0, 0, 1, 1 },
+};
+
+/// The flag of a country and, under it on the same pole, that of the
+/// region of it that the pointer is on, if the region has one.
+pub const Flags = struct {
+    country: Picture,
+    region: ?Picture = null,
+};
+
 pub const Look = union(enum) {
-    /// A flag whose picture is this many times as wide as it is tall.
-    flag: f64,
+    flag: Flags,
     boat,
     crab,
 };
@@ -274,12 +287,30 @@ pub const Options = struct {
     /// Framebuffer pixels per logical pixel of the models' measures.
     scale: f64 = 1,
     /// The "Wind" setting: a multiple of `wind_speed`.
-    wind: f64 = 1,
+    wind: f64 = 4,
     /// The "Wind direction" setting: where the wind blows to, in degrees
     /// clockwise from the top of the screen.
     wind_direction: f64 = 90,
+    /// The "Show the air" setting.
+    show_air: bool = false,
+    /// The "Wind variation" and "Wind veer" settings.
+    wind_variation: f64 = 1,
+    wind_veer: f64 = 1,
+    /// The "Gravity" and "Simulation speed" settings.
+    gravity: f64 = 1,
+    simulation_speed: f64 = 1,
     /// The "Turbulence" setting.
     turbulence: f64 = 1,
+    /// The "Air density" setting.
+    air_density: f64 = 1,
+    /// The "Air grid cells" setting.
+    air_cells: usize = 24,
+    /// The "Pole obstructs the air" setting.
+    pole_obstructs_air: bool = false,
+    /// The "Halyard cleat height" setting: how far up the pole the halyard
+    /// is made fast, as a share of the pole. The halyard is as long as
+    /// reaches there, and the "Halyard slack" longer.
+    cleat_height: f64 = 0.1,
     /// The "Cloth mesh columns" setting.
     cloth_columns: usize = 13,
     /// The "Cloth weight" and "Cloth bending stiffness" settings.
@@ -292,12 +323,15 @@ pub const Options = struct {
     tow: f64 = 6,
 };
 
-const pole_length = 36.0;
+const pole_length = 50.0;
+/// The cleat stays under a region's flag.
+pub const highest_cleat = 0.2;
 const pole_radius = 1.1;
-/// How far up the pole the halyard is made fast, how far below the hook
-/// at the top of the pole the cloth hangs, and the halyard's look.
-const cleat_height = 5.0;
+/// How far below the hook at the top of the pole the cloth hangs, and the
+/// halyard's look.
 const hook_drop = 2.0;
+/// The length of halyard between the country's flag and the region's.
+const flag_gap = 3.0;
 const halyard_radius = 0.2;
 const halyard_color: Color = .{ 226, 222, 208, 255 };
 const finial_radius = 2.3;
@@ -305,7 +339,7 @@ const pole_color: Color = .{ 61, 61, 69, 255 };
 const finial_color: Color = .{ 237, 194, 77, 255 };
 
 /// Pixels a second, and a second squared.
-const wind_speed = 130.0;
+const wind_speed = 10.0;
 const gravity = 110.0;
 
 /// A movement of the pointer longer than this in one frame is taken for a
@@ -351,7 +385,19 @@ const Flag = struct {
     hoist: cloth_zig.Hoist,
     /// The cloth's length.
     fly: f64,
+    /// The region's flag, under the country's.
+    region: ?struct { hoist: cloth_zig.Hoist, fly: f64 } = null,
 };
+
+/// How long and how tall a flag of `aspect` is, where most flags are
+/// `tall`: flags are as tall as each other unless that would make one
+/// very long (Qatar's is 11:28) or, for one taller than wide, very small.
+fn flagSize(aspect: f64, tall: f64) struct { fly: f64, hoist: f64 } {
+    const longest = tall * 30.0 / 18.0;
+    if (tall * aspect > longest) return .{ .fly = longest, .hoist = longest / aspect };
+    if (aspect < 1) return .{ .fly = tall * 22.0 / 18.0 * aspect, .hoist = tall * 22.0 / 18.0 };
+    return .{ .fly = tall * aspect, .hoist = tall };
+}
 
 /// The oblique projection by which the models are drawn: the plan of a
 /// model is drawn as from overhead, where it lies on the map, and a point
@@ -382,43 +428,61 @@ pub const Oblique = struct {
 
 /// `wind_direction` is where the wind blows to, in degrees clockwise from
 /// the top of the screen.
-fn flagPose(space: Space, aspect: f64, wind_direction: f64) Flag {
+fn flagPose(space: Space, flags: Flags, wind_direction: f64, cleat_height: f64) Flag {
     const pole = space.up;
     const bearing = std.math.degreesToRadians(wind_direction);
     const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
     const fly_direction = alongSurface(pole, wind);
 
-    // Flags are as tall as each other unless that would make one very
-    // long (Qatar's is 11:28) or, for one taller than wide, very small.
-    var fly: f64 = 18 * aspect;
-    var hoist: f64 = 18;
-    if (fly > 30) {
-        fly = 30;
-        hoist = fly / aspect;
-    } else if (aspect < 1) {
-        hoist = 22;
-        fly = hoist * aspect;
-    }
+    // The pole has room under the country's flag for a region's, so that
+    // the country's is the same with and without one.
+    const size = flagSize(flags.country.aspect, 18);
     const hook = math.scale(pole, pole_length);
     const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, pole_radius);
-    return .{
+    const cleat = math.scale(pole, pole_length * std.math.clamp(cleat_height, 0, highest_cleat));
+    var flag: Flag = .{
         .pole = pole,
         .fly_direction = fly_direction,
         .wind = wind,
-        .hoist = .{
-            .hook = hook,
-            .top = top,
-            .bottom = top - math.scale(pole, hoist),
-            .cleat = math.scale(pole, cleat_height),
-        },
-        .fly = fly,
+        .hoist = .{ .hook = hook, .top = top, .bottom = top - math.scale(pole, size.hoist), .cleat = cleat },
+        .fly = size.fly,
+    };
+    if (flags.region) |region| {
+        // Where it hangs when the country's flag hangs straight down.
+        const under = flagSize(region.aspect, 15);
+        const height = pole_length - hook_drop - size.hoist;
+        const region_top = math.scale(pole, height - flag_gap) + math.scale(fly_direction, pole_radius);
+        flag.region = .{
+            .hoist = .{ .hook = math.scale(pole, height), .top = region_top, .bottom = region_top - math.scale(pole, under.hoist), .cleat = cleat },
+            .fly = under.fly,
+        };
+    }
+    return flag;
+}
+
+/// The hoist of a region's flag that hangs from `corner`, the lower corner
+/// of the country's flag; `designed` is where it hangs when the country's
+/// flag hangs straight down, which is what the halyard under it is long
+/// enough for, but for `slack` (the "Halyard slack" setting).
+fn regionHoist(corner: Vec3, pole: Vec3, designed: cloth_zig.Hoist, country: cloth_zig.Hoist, slack: f64) cloth_zig.Hoist {
+    const top = corner - math.scale(pole, flag_gap);
+    const height = math.length(designed.top - designed.bottom);
+    return .{
+        .hook = corner,
+        .top = top,
+        .bottom = top - math.scale(pole, height),
+        .cleat = designed.cleat,
+        .rope = math.length(designed.bottom - designed.cleat) + std.math.clamp(slack, 0, 1) * height,
+        .above = .{ .end = country.hook, .length = math.length(country.hook - country.top) + math.length(country.top - country.bottom) },
     };
 }
 
 /// What a model keeps from one frame to the next.
 pub const Actor = struct {
-    /// The flag's cloth, in logical pixels, while the flag is the look.
+    /// The flag's cloth, in logical pixels, while the flag is the look,
+    /// and the cloth of the region's flag while there is one.
     cloth: ?cloth_zig.Cloth = null,
+    region_cloth: ?cloth_zig.Cloth = null,
     /// Unit vectors of the world, along the map: the way the boat's bow
     /// points, and the way the crab faces. Null until first wanted.
     heading: ?Vec3 = null,
@@ -441,6 +505,7 @@ pub const Actor = struct {
         actor.trail = null;
         actor.velocity = .{ 0, 0, 0 };
         actor.cloth = null;
+        actor.region_cloth = null;
     }
 
     /// Advances the model by `dt` seconds. `place` is the point of the
@@ -484,20 +549,48 @@ pub const Actor = struct {
         actor.stride += math.dot(moved, crab_right) * std.math.tau / stride_length;
 
         switch (look) {
-            .flag => |aspect| {
-                const flag = flagPose(space, aspect, options.wind_direction);
-                if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
-                    actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
-                }
-                actor.cloth.?.advance(seconds, flag.hoist, space.fromWorld(moved), flag.fly, .{
-                    .gravity = math.scale(space.up, -gravity),
+            .flag => |flags| {
+                const flag = flagPose(space, flags, options.wind_direction, options.cleat_height);
+                // The cloth's time; the pole is carried in the user's.
+                const cloth_seconds = seconds * options.simulation_speed;
+                const air: cloth_zig.Air = .{
+                    .gravity = math.scale(space.up, -gravity * options.gravity),
                     .wind = math.scale(flag.wind, wind_speed * options.wind),
                     .ground = space.up,
                     .pole = .{ .foot = .{ 0, 0, 0 }, .top = math.scale(flag.pole, pole_length), .radius = pole_radius },
                     .turbulence = options.turbulence,
-                }, options.fabric);
+                    .wind_variation = options.wind_variation,
+                    .wind_veer = options.wind_veer,
+                    .density = options.air_density,
+                    .cells = options.air_cells,
+                    .pole_obstructs = options.pole_obstructs_air,
+                };
+                if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
+                    actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
+                }
+                const region = flag.region orelse {
+                    actor.region_cloth = null;
+                    actor.cloth.?.advance(cloth_seconds, flag.hoist, space.fromWorld(moved), flag.fly, air, options.fabric);
+                    return;
+                };
+                // Both flags are on the one halyard, which goes from the
+                // hook down the country's hoist, on to the region's a
+                // little under it, down that and on to the cleat. The
+                // two cloths are simulated together.
+                if (actor.region_cloth == null or actor.region_cloth.?.columns != options.cloth_columns) {
+                    actor.region_cloth = .init(regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack), flag.fly_direction, region.fly, options.cloth_columns);
+                }
+                const under = regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack);
+                var upper = flag.hoist;
+                upper.cleat = actor.region_cloth.?.upperHalyard()[1];
+                upper.rope = flag_gap;
+                upper.below = .{ .end = under.cleat, .length = math.length(under.top - under.bottom) + under.rope.? };
+                cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, space.fromWorld(moved), .{ flag.fly, region.fly }, air, options.fabric);
             },
-            .boat, .crab => actor.cloth = null,
+            .boat, .crab => {
+                actor.cloth = null;
+                actor.region_cloth = null;
+            },
         }
     }
 
@@ -506,20 +599,26 @@ pub const Actor = struct {
     pub fn build(actor: *const Actor, mesh: *Mesh, look: Look, space: Space, options: Options) void {
         mesh.clear();
         switch (look) {
-            .flag => |aspect| {
-                const flag = flagPose(space, aspect, options.wind_direction);
+            .flag => |flags| {
+                const flag = flagPose(space, flags, options.wind_direction, options.cleat_height);
                 mesh.pose = .{ .scale = options.scale };
                 mesh.tube(.{ 0, 0, 0 }, math.scale(flag.pole, pole_length), pole_radius, pole_radius, 8, pole_color);
                 mesh.ellipsoid(math.scale(flag.pole, pole_length + 0.7 * finial_radius), @splat(finial_radius), finial_color);
-                if (actor.cloth) |*cloth| {
-                    addCloth(mesh, cloth);
+                const cloths = [2]?*const cloth_zig.Cloth{ if (actor.cloth) |*cloth| cloth else null, if (actor.region_cloth) |*cloth| cloth else null };
+                const pictures = [2]?Picture{ flags.country, flags.region };
+                for (cloths, pictures, 0..) |flown, picture, which| {
+                    const cloth = flown orelse continue;
+                    addCloth(mesh, cloth, (picture orelse continue).uv);
                     const halyard = cloth.halyard();
                     for (halyard[0 .. halyard.len - 1], halyard[1..]) |from, to| {
                         mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
                     }
+                    // The length above the region's flag is the country's.
+                    if (which == 1) continue;
                     const upper = cloth.upperHalyard();
                     mesh.tube(upper[0], upper[1], halyard_radius, halyard_radius, 4, halyard_color);
                 }
+                if (options.show_air) if (actor.cloth) |*cloth| addAir(mesh, cloth);
             },
             .boat => {
                 // Upright in the water: its mast is the map's normal and
@@ -581,27 +680,50 @@ pub fn edgeFlag(rgba: []u8, size: [2]u32) void {
     }
 }
 
+/// The air about the flag: each mote that it carries, drawn as a streak
+/// along the air's velocity there, as long as the air goes in
+/// `streak_seconds`. Still air is blue and air at `fast_air` or more is
+/// red.
+fn addAir(mesh: *Mesh, cloth: *const cloth_zig.Cloth) void {
+    const streak_seconds = 0.04;
+    const fast_air = 10 * wind_speed;
+    const still: [3]f64 = .{ 70, 150, 255 };
+    const fast: [3]f64 = .{ 255, 70, 50 };
+    for (cloth.motes) |mote| {
+        const velocity = cloth.airAt(mote);
+        const speed = math.length(velocity);
+        const warmth = @min(speed / fast_air, 1);
+        var color: Color = .{ 0, 0, 0, 255 };
+        for (0..3) |channel| color[channel] = @intFromFloat(still[channel] + (fast[channel] - still[channel]) * warmth);
+        // A mote in still air is a dot.
+        const along: Vec3 = if (speed * streak_seconds > 0.4) math.scale(velocity, streak_seconds) else .{ 0.4, 0, 0 };
+        mesh.tube(mote, mote + along, 0.28, 0.08, 3, color);
+    }
+}
+
 /// The flag's cloth: one sheet, seen from both sides. Its texture has the
 /// hoist on the left and the top of the flag at the top.
-fn addCloth(mesh: *Mesh, cloth: *const cloth_zig.Cloth) void {
+fn addCloth(mesh: *Mesh, cloth: *const cloth_zig.Cloth, uv: [4]f32) void {
     const columns = cloth.columns;
     const rows = cloth.rows;
     const white: Color = .{ 255, 255, 255, 255 };
     const corner = struct {
-        fn at(c: *const cloth_zig.Cloth, column: usize, row: usize) struct { Vec3, Vec3, [2]f32 } {
+        fn at(c: *const cloth_zig.Cloth, column: usize, row: usize, within: [4]f32) struct { Vec3, Vec3, [2]f32 } {
+            const along = @as(f32, @floatFromInt(column)) / @as(f32, @floatFromInt(c.columns - 1));
+            const down = @as(f32, @floatFromInt(row)) / @as(f32, @floatFromInt(c.rows - 1));
             return .{
                 c.positions[row * c.columns + column],
                 c.normalAt(column, row),
-                .{ @as(f32, @floatFromInt(column)) / @as(f32, @floatFromInt(c.columns - 1)), @as(f32, @floatFromInt(row)) / @as(f32, @floatFromInt(c.rows - 1)) },
+                .{ within[0] + (within[2] - within[0]) * along, within[1] + (within[3] - within[1]) * down },
             };
         }
     }.at;
     for (0..rows - 1) |row| {
         for (0..columns - 1) |column| {
-            const a = corner(cloth, column, row);
-            const b = corner(cloth, column + 1, row);
-            const c = corner(cloth, column + 1, row + 1);
-            const d = corner(cloth, column, row + 1);
+            const a = corner(cloth, column, row, uv);
+            const b = corner(cloth, column + 1, row, uv);
+            const c = corner(cloth, column + 1, row + 1, uv);
+            const d = corner(cloth, column, row + 1, uv);
             mesh.smoothTriangle(.{ a[0], b[0], c[0] }, .{ a[1], b[1], c[1] }, .{ a[2], b[2], c[2] }, white);
             mesh.smoothTriangle(.{ a[0], c[0], d[0] }, .{ a[1], c[1], d[1] }, .{ a[2], c[2], d[2] }, white);
         }
@@ -850,7 +972,7 @@ test "the flag's pole stands upright on the hot spot" {
     var mesh = try Mesh.init(testing.allocator);
     defer mesh.deinit(testing.allocator);
     var actor: Actor = .{};
-    const look: Look = .{ .flag = 1.5 };
+    const look: Look = .{ .flag = .{ .country = .{ .aspect = 1.5 } } };
     const options: Options = .{ .scale = 2 };
     for (0..120) |_| actor.update(look, overhead, overhead_place, 1.0 / 60.0, options);
     actor.build(&mesh, look, overhead, options);

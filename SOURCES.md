@@ -58,6 +58,14 @@ are under CC BY 2.5, CC BY-SA 3.0 and Oman's Open Government Licence. The
 "Flag credits" page of this dialogue lists every file with its author,
 licence and revision.
 
+In a country that has been entered, the flag of the state or province under
+the cursor flies under the country's. It is found the same way, through
+the Wikidata item that Natural Earth records for the region: 1,921 regions
+in 121 countries have one. Of those flags, 1,220 are in the public domain
+or under CC0; the others are under Creative Commons Attribution or
+Attribution-ShareAlike licences, and two under the Free Art License. The
+"Flag credits" page lists each of them too.
+
 Sixteen places on the map have no flag image on their Wikidata item, among
 them Palestine, Western Sahara and Antarctica. The cursor stays the
 system's over those.
@@ -319,6 +327,14 @@ scheme. The flag hangs from a halyard, a rope simulated the same way, and
 the line of halyard and hoist is kept from stretching by long-range
 attachments, the method of Kim, Chentanez and Müller-Fischer.
 
+The air about the flag is simulated as well: its velocity on a grid, moved
+by the method of Stam's "Stable Fluids", with the vorticity confinement of
+Fedkiw, Stam and Jensen keeping its eddies alive. The air goes round the
+cloth and the pole, and the cloth is pushed by the air beside it. The wind's
+gusts and its veering follow Perlin noise.
+
+- Fedkiw, R., Stam, J. and Jensen, H. W. (2001). *Visual Simulation of
+  Smoke*. SIGGRAPH '01, 15-22. <https://doi.org/10.1145/383259.383260>
 - Jakobsen, T. (2001). *Advanced Character Physics*. Game Developers
   Conference 2001.
   <https://www.gamedeveloper.com/programming/advanced-character-physics>
@@ -326,9 +342,13 @@ attachments, the method of Kim, Chentanez and Müller-Fischer.
   Attachments - A Method to Simulate Inextensible Clothing in Computer
   Games*. Eurographics/ACM SIGGRAPH Symposium on Computer Animation,
   305-310. <https://doi.org/10.2312/SCA/SCA12/305-310>
+- Perlin, K. (2002). *Improving Noise*. ACM Transactions on Graphics 21(3),
+  681-682. <https://doi.org/10.1145/566654.566636>
 - Provot, X. (1995). *Deformation Constraints in a Mass-Spring Model to
   Describe Rigid Cloth Behavior*. Graphics Interface '95, 147-154.
   <https://doi.org/10.20380/GI1995.17>
+- Stam, J. (1999). *Stable Fluids*. SIGGRAPH '99, 121-128.
+  <https://doi.org/10.1145/311535.311548>
 
 ### Picking
 

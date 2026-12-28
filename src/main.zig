@@ -1273,11 +1273,22 @@ fn onFrame() callconv(.c) void {
 const CursorLook = union(enum) {
     /// The system's cursor, as `cursor_shape.showing` identifies it.
     system: usize,
-    /// The flag of the country with this code (`wf.Feature.code`).
-    flag: [4]u8,
+    /// The flag of the country with this code (`wf.Feature.code`) and,
+    /// under it, that of the region with this Wikidata item
+    /// (`wf.Feature.item`); 0 for no region.
+    flag: struct { code: [4]u8, region: u32 = 0 },
     boat,
     crab,
 };
+
+/// The Wikidata item of the region at a place in the country with `code`,
+/// if that is the country that has been entered; otherwise 0.
+fn regionItem(code: [4]u8, lon_lat: [2]f64) u32 {
+    const entered = app.entered_shown orelse return 0;
+    if (!std.mem.eql(u8, &entered, &code)) return 0;
+    const region = picking.pickRegion(app.regions, code, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse return 0;
+    return app.regions.features[region].item;
+}
 
 /// The cursor for what the mouse is on now.
 fn wantedCursor() CursorLook {
@@ -1295,7 +1306,7 @@ fn wantedCursor() CursorLook {
     const hit = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse return water;
     const feature = &world.features[hit.feature];
     return switch (feature.kind) {
-        .country => if (feature.code[0] != 0) .{ .flag = feature.code } else system,
+        .country => if (feature.code[0] != 0) .{ .flag = .{ .code = feature.code, .region = regionItem(feature.code, lon_lat) } } else system,
         // A lake has no floor in the height map: it is always water.
         .lake => .boat,
         .sea => water,
@@ -1329,14 +1340,23 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 20),
             .wind = std.math.clamp(settings.wind, 0, 10),
             .wind_direction = settings.wind_direction,
+            .show_air = settings.show_air,
             .turbulence = std.math.clamp(settings.turbulence, 0, 10),
+            .gravity = std.math.clamp(settings.gravity, 0, 5),
+            .simulation_speed = std.math.clamp(settings.simulation_speed, 0.05, 2),
+            .wind_variation = std.math.clamp(settings.wind_variation, 0, 5),
+            .wind_veer = std.math.clamp(settings.wind_veer, 0, 5),
+            .air_density = std.math.clamp(settings.air_density, 0, 20),
+            .air_cells = @intFromFloat(std.math.clamp(@round(settings.air_cells), 8, 32)),
+            .pole_obstructs_air = settings.pole_obstructs_air,
             .cloth_columns = @intFromFloat(std.math.clamp(@round(settings.cloth_columns), 3, @import("cloth.zig").most_columns)),
             .fabric = .{
-                .weight = std.math.clamp(settings.cloth_weight, 0.25, 20),
+                .weight = std.math.clamp(settings.cloth_weight, 0.05, 20),
                 .stiffness = std.math.clamp(settings.cloth_stiffness, 0, 1),
                 .stretch = std.math.clamp(settings.cloth_stretch, 0, 1),
                 .halyard_slack = std.math.clamp(settings.halyard_slack, 0, 1),
             },
+            .cleat_height = std.math.clamp(settings.cleat_height, 0, cursor_model.highest_cleat),
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };
@@ -1370,8 +1390,8 @@ fn setCursorLook(wanted: CursorLook) void {
             app.cursor_model = if (wanted == .boat) .boat else .crab;
             return;
         },
-        .flag => |code| if (loadFlag(code)) |aspect_ratio| {
-            app.cursor_model = .{ .flag = aspect_ratio };
+        .flag => |flag| if (loadFlags(flag.code, flag.region)) |flags| {
+            app.cursor_model = .{ .flag = flags };
             return;
         } else |_| {},
         .system => {},
@@ -1393,18 +1413,57 @@ fn setCursorLook(wanted: CursorLook) void {
     app.cursor_silhouette = .{ .side = @floatFromInt(shape.side), .hot_spot = .{ shape.hot_spot[0], shape.hot_spot[1] }, .body = .{ shape.body[0], shape.body[1] } };
 }
 
-/// Hands the renderer a country's flag, from the flag's file in the
-/// assets, as the texture of the cursor's model. Returns how many times
-/// as wide as it is tall the flag is.
-fn loadFlag(code: [4]u8) !f64 {
-    var name: [24]u8 = undefined;
-    const bytes = try readAsset(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
+/// A flag's picture from its file in the assets, with its edge darkened.
+fn decodeFlag(name: []const u8) !texture.Pixels {
+    const bytes = try readAsset(name);
     defer app.gpa.free(bytes);
     const flag = try texture.decode(app.gpa, bytes);
-    defer flag.deinit(app.gpa);
     cursor_model.edgeFlag(flag.rgba, flag.size);
-    try app.renderer.setCursorPicture(app.gpa, flag.rgba, flag.size);
-    return @as(f64, @floatFromInt(flag.size[0])) / @as(f64, @floatFromInt(flag.size[1]));
+    return flag;
+}
+
+/// Hands the renderer a country's flag, from the flag's file in the
+/// assets, as the texture of the cursor's model, and with it the flag of
+/// the region with the Wikidata item `item`, if there is a file of it.
+/// The two are one texture, the region's under the country's.
+fn loadFlags(code: [4]u8, item: u32) !cursor_model.Flags {
+    var name: [40]u8 = undefined;
+    const country = try decodeFlag(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
+    defer country.deinit(app.gpa);
+    const proportion = @as(f64, @floatFromInt(country.size[0])) / @as(f64, @floatFromInt(country.size[1]));
+    const region: ?texture.Pixels = if (item == 0) null else decodeFlag(try std.fmt.bufPrint(&name, "flags/regions/Q{d}.png", .{item})) catch null;
+    defer if (region) |under| under.deinit(app.gpa);
+    const under = region orelse {
+        try app.renderer.setCursorPicture(app.gpa, country.rgba, country.size);
+        return .{ .country = .{ .aspect = proportion } };
+    };
+
+    // Each flag's own edge is drawn on into the gap between them and
+    // beside the narrower one, so that the smaller copies of the texture
+    // (its mipmaps) do not mix one flag into the other.
+    const gap = 16;
+    const size: [2]u32 = .{ @max(country.size[0], under.size[0]), country.size[1] + gap + under.size[1] };
+    const sheet = try app.gpa.alloc(u8, @as(usize, size[0]) * size[1] * 4);
+    defer app.gpa.free(sheet);
+    const region_top = country.size[1] + gap;
+    for (0..size[1]) |y| {
+        const from = if (y < country.size[1] + gap / 2) country else under;
+        const row = if (y < country.size[1] + gap / 2) @min(y, country.size[1] - 1) else y -| region_top;
+        for (0..size[0]) |x| {
+            const source = (row * from.size[0] + @min(x, from.size[0] - 1)) * 4;
+            sheet[(y * size[0] + x) * 4 ..][0..4].* = from.rgba[source..][0..4].*;
+        }
+    }
+    try app.renderer.setCursorPicture(app.gpa, sheet, size);
+    const width: f32 = @floatFromInt(size[0]);
+    const height: f32 = @floatFromInt(size[1]);
+    return .{
+        .country = .{ .aspect = proportion, .uv = .{ 0, 0, @as(f32, @floatFromInt(country.size[0])) / width, @as(f32, @floatFromInt(country.size[1])) / height } },
+        .region = .{
+            .aspect = @as(f64, @floatFromInt(under.size[0])) / @as(f64, @floatFromInt(under.size[1])),
+            .uv = .{ 0, @as(f32, @floatFromInt(region_top)) / height, @as(f32, @floatFromInt(under.size[0])) / width, 1 },
+        },
+    };
 }
 
 /// The cursor in framebuffer pixels while it points at the globe: not at

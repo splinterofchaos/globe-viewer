@@ -512,15 +512,6 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
         column.number("Size", &cursor.size, .{ .min = 0.5, .max = 20, .unit = .times });
-        column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
-        column.compass("Wind direction", &cursor.wind_direction);
-        column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
-        column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
-        column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.25, .max = 20, .unit = .times });
-        column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
-        column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
-        column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
-        column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
     }
     const casts = cursor.shadow and terrain_lighting;
     // The oblique projection's angle above the map, which is also the
@@ -536,7 +527,29 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     }
     if (cursor.model) {
         column.divider();
+        column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
+
+        column.heading("Flag");
+        column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
+        column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
+        column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
+        column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
+        column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
+        column.number("Halyard cleat height", &cursor.cleat_height, .{ .max = @import("cursor_model.zig").highest_cleat, .unit = .percent });
+        column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
+        column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
+
+        column.heading("Wind");
+        column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
+        column.compass("Wind direction", &cursor.wind_direction);
+        column.number("Wind variation", &cursor.wind_variation, .{ .max = 5, .unit = .times });
+        column.number("Wind veer", &cursor.wind_veer, .{ .max = 5, .unit = .times });
+        column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
+        column.number("Air density", &cursor.air_density, .{ .max = 20, .unit = .times });
+        column.number("Air grid cells", &cursor.air_cells, .{ .min = 8, .max = 32, .unit = .count });
+        column.toggle("Pole obstructs the air", &cursor.pole_obstructs_air);
+        column.toggle("Show the air", &cursor.show_air);
     }
 }
 

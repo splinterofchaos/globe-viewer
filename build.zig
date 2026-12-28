@@ -8,7 +8,7 @@
 //! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
 //! zig build height-tiles  make assets/heights_tiles.bin, the height map at twice the size for close views (needs Python)
 //! zig build satellite  fetch NASA's Blue Marble and make assets/satellite.bin and assets/satellite_tiles.bin, the satellite view's picture (needs Python)
-//! zig build flags      fetch the countries' flags into assets/flags (needs Python and curl)
+//! zig build flags      fetch the countries' and regions' flags into assets/flags (needs Python and curl)
 //!
 //! The files those steps make (all but `test`) are not kept in version control. In a
 //! fresh copy of the project the map files and the cities are baked by the
@@ -50,7 +50,7 @@ pub fn build(b: *std.Build) !void {
     const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in data");
     addPacking(b, "satellite", "data/satellite.png", pack_satellite_step, satellite_step, python(b, &.{"tools/bake_satellite.py"}));
     // Without the flags the app runs, with the system's cursor over land.
-    const flags_step = b.step("flags", "Fetch each country's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
+    const flags_step = b.step("flags", "Fetch each country's and region's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
     const fetch_flags = python(b, &.{"tools/fetch_flags.py"});
     if (b.args) |args| fetch_flags.addArgs(args);
     flags_step.dependOn(&fetch_flags.step);
@@ -113,10 +113,13 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/heights_file.zig", "src/bc1.zig", "src/satellite_file.zig", "src/satellite_tiles.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/heights_file.zig", "src/bc1.zig", "src/satellite_file.zig", "src/satellite_tiles.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/air.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,
+            // The flag's tests simulate seconds of cloth and air, which
+            // take minutes without optimisation.
+            .optimize = if (std.mem.indexOf(u8, file, "air") != null or std.mem.indexOf(u8, file, "cloth") != null or std.mem.indexOf(u8, file, "cursor_model") != null) .ReleaseSafe else .Debug,
         });
         addUtf8proc(b, test_module);
         addDelaunay(b, test_module);
