@@ -433,6 +433,8 @@ pub const Settings = struct {
         /// they are wanted: the cursor nears their corner, the menu is
         /// open, or the search box holds text or has the keyboard.
         hide_ui: bool = false,
+        /// Keep the window above the other windows: the pin button.
+        always_on_top: bool = false,
         /// Whether the globe keeps turning when let go mid-drag.
         spin: bool = true,
         /// The seconds in which that spin falls to half: its friction.

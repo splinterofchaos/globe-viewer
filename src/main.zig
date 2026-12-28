@@ -24,6 +24,8 @@
 //!                  for which places have that name and where they are,
 //!                  flight.zig for the camera's move to one, and ime.zig
 //!                  for typing in Chinese, Japanese or Korean
+//!   shortcuts.zig  the keyboard button and its list of shortcuts, and
+//!                  pin.zig the button that keeps the window on top
 //!   sources.zig    the "Sources and licences" dialogue: SOURCES.md and the
 //!                  licence texts (documents.zig), parsed by markdown.zig
 //!                  and broken into rows by word_wrap.zig
@@ -76,6 +78,7 @@ const ime = @import("ime.zig");
 const text_field = @import("text_field.zig");
 const sources_zig = @import("sources.zig");
 const Shortcuts = @import("shortcuts.zig").Shortcuts;
+const Pin = @import("pin.zig").Pin;
 const markdown = @import("markdown.zig");
 
 const Camera = camera_zig.Camera;
@@ -146,6 +149,8 @@ const App = struct {
     search: SearchBox = .{},
     /// The keyboard button and its list of shortcuts.
     shortcuts: Shortcuts = .{},
+    /// The button that keeps the window above the others.
+    pin: Pin = .{},
     /// Which of the keys that turn the globe are down: west, east, north,
     /// south.
     turning: [4]bool = @splat(false),
@@ -422,6 +427,18 @@ fn start() !void {
     app.target_altitude = app.camera.altitude();
 
     ime.install(sapp.win32GetHwnd());
+    if (app.settings.config.always_on_top) applyAlwaysOnTop();
+}
+
+/// Puts the window among the topmost ones, or back among the others, as
+/// the setting has it.
+fn applyAlwaysOnTop() void {
+    const topmost: isize = -1;
+    const not_topmost: isize = -2;
+    const no_size = 0x1;
+    const no_move = 0x2;
+    const no_activate = 0x10;
+    _ = SetWindowPos(sapp.win32GetHwnd(), if (app.settings.config.always_on_top) topmost else not_topmost, 0, 0, 0, 0, no_size | no_move | no_activate);
 }
 
 /// The credits of the flags, which tools/fetch_flags.py writes beside them
@@ -1155,7 +1172,7 @@ fn overMenu() bool {
     if (app.sources.open or app.sources.held != null) return true;
     if (app.menu.held != null) return true;
     const mouse = mousePixels() orelse return false;
-    return app.menu.covers(mouse) or app.search.covers(mouse) or app.shortcuts.covers(mouse);
+    return app.menu.covers(mouse) or app.search.covers(mouse) or app.shortcuts.covers(mouse) or app.pin.covers(mouse);
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,6 +1211,7 @@ fn onFrame() callconv(.c) void {
     app.menu.reveal = app.controls_reveal;
     app.search.reveal = app.controls_reveal;
     app.shortcuts.reveal = app.controls_reveal;
+    app.pin.reveal = app.controls_reveal;
     // The menu and the list of shortcuts open in the same place, so one
     // at a time: whichever was opened last.
     const menu_was_open = app.menu.open;
@@ -1217,6 +1235,10 @@ fn onFrame() callconv(.c) void {
     const shortcuts_were_open = app.shortcuts.open;
     app.shortcuts.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.search.bar_area.right());
     if (app.shortcuts.open and !shortcuts_were_open) app.menu.open = false;
+    if (app.pin.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.shortcuts.button_area.right(), app.settings.config.always_on_top)) {
+        flip(&app.settings.config.always_on_top);
+        applyAlwaysOnTop();
+    }
     const composing_area = app.search.composing_area;
     ime.setTextArea(composing_area.x, composing_area.y, composing_area.w, composing_area.h);
 
@@ -1805,6 +1827,7 @@ fn drawNameTag() void {
 
 // ---------------------------------------------------------------------------
 
+extern "user32" fn SetWindowPos(hwnd: ?*const anyopaque, insert_after: isize, x: c_int, y: c_int, width: c_int, height: c_int, flags: u32) callconv(.winapi) c_int;
 extern "user32" fn MessageBoxA(hwnd: ?*anyopaque, text: [*:0]const u8, caption: [*:0]const u8, kind: u32) callconv(.winapi) c_int;
 extern "shell32" fn ShellExecuteW(hwnd: ?*anyopaque, operation: ?[*:0]const u16, file: [*:0]const u16, parameters: ?[*:0]const u16, directory: ?[*:0]const u16, show_command: c_int) callconv(.winapi) ?*anyopaque;
 

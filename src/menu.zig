@@ -50,11 +50,12 @@ pub fn topEdge(reveal: f32, scale: f32) f32 {
     return (margin - (1 - reveal) * (margin + gear_size)) * scale;
 }
 
-/// Whether the cursor is near the gear and the search button.
+/// Whether the cursor is near the row of buttons: the gear, and the search,
+/// keyboard and pin buttons beside it.
 pub fn nearControls(mouse: ?Point, scale: f32) bool {
     const at = mouse orelse return false;
     const reach = (margin + gear_size + reveal_distance) * scale;
-    return at[0] >= 0 and at[1] >= 0 and at[0] < reach + (gear_size + 8) * scale and at[1] < reach;
+    return at[0] >= 0 and at[1] >= 0 and at[0] < reach + 3 * (gear_size + 8) * scale and at[1] < reach;
 }
 
 /// What the menu's dropdowns offer that is found while the app runs. The
