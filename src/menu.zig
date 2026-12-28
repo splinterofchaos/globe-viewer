@@ -497,6 +497,7 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.toggle("Terrain lighting", &render.terrain_lighting);
     if (render.terrain_lighting) {
         column.number("Lighting intensity", &render.lighting_intensity, .{});
+        column.number("Relief generalisation", &render.relief_generalisation, .{ .min = 1, .max = 16, .unit = .pixels });
         // The ball is the globe as the camera sees it, with the lamp
         // standing on it: roll it to move the lamp.
         column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);

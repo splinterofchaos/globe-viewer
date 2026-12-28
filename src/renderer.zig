@@ -785,6 +785,10 @@ pub const Renderer = struct {
         // where it has been made; see terrain_light() in shaders.glsl.
         const units_per_radius: f32 = if (terrain.slope_variance != null) style.earth_radius_m / 65535.0 else 0;
         const varnish = [4]f32{ narrow(@max(render.specular_strength, 0)), narrow(@max(render.specular_exponent, 1)), units_per_radius, highest_first_level };
+        // "Relief generalisation" is the size on the screen, in pixels of
+        // the heights at the level the screen calls for, of the relief
+        // that is lit as roughness: the shaders want it in levels.
+        const relief = [4]f32{ @log2(narrow(std.math.clamp(render.relief_generalisation, 1, 64))), 0, 0, 0 };
         // The varnish is the printed map's. The picture from space is of
         // the Earth itself, where water mirrors the light and land does
         // not: the land loses the highlight as far as it is the picture's.
@@ -873,6 +877,7 @@ pub const Renderer = struct {
                 .light = light,
                 .lamp_color = lamp_color,
                 .varnish = land_varnish,
+                .relief = relief,
                 // Land below sea level is lowered by the land's own scale.
                 .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
                 .heights_size = heights_size,
@@ -982,6 +987,7 @@ pub const Renderer = struct {
                 .light = light,
                 .lamp_color = lamp_color,
                 .varnish = varnish,
+                .relief = relief,
                 // The sea floor is part of the one surface that is lit: it
                 // is shaded by its own slopes, casts shadows and lies in
                 // the land's. With the floor switched off, the sea is a

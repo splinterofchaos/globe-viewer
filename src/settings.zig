@@ -65,6 +65,12 @@ pub const Settings = struct {
         /// rest of the light is ambient light, which comes from everywhere
         /// and so reaches into the shadows.)
         lighting_intensity: f64 = 0.33,
+        /// The ground is lit as its shape is at this size, in pixels of
+        /// the screen, and relief smaller than that as roughness: its
+        /// slopes are not drawn one by one, but dull the highlight and
+        /// soften the shade where there are many. 1 lights every pixel
+        /// from its own slope.
+        relief_generalisation: f64 = 1,
         /// How many times taller than life the land stands out from the
         /// globe, and how many times deeper the sea floor is sunk into it;
         /// 0 leaves that part of the globe perfectly smooth.

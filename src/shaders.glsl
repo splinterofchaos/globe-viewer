@@ -163,6 +163,12 @@ bool behind_globe(vec3 point, vec3 camera) {
 // between slopes the lamp reaches and those it does not is soft; over
 // smooth ground nothing changes.
 //
+// The same holds for relief that is not smaller than a pixel, if it is
+// chosen to be left out: "Relief generalisation" lights the ground from a
+// coarser level of the heights than the screen calls for, as a globe's
+// maker models the mountains more broadly than they are, and what that
+// leaves out is roughness too.
+//
 // The mouse cursor is lit by the same lamp, and its shadow falls on the
 // same surface: see cursor_light().
 //
@@ -582,6 +588,8 @@ vec3 ground_normal(vec2 uv, float level, vec4 terrain, vec4 heights_size) {
 //               heights' units a globe radius is, or 0 while there is no
 //               roughness texture; w = the level of the heights texture
 //               that the roughness texture's first level is of
+// relief:       x = how many levels of the heights coarser than `level`
+//               the ground is lit from ("Relief generalisation")
 // terrain:      x and y as for ground_radius(), z as for sunlight(),
 //               w = the ambient light's share of the light on level ground
 // heights_size: xy = the size of the heights texture; z = 0 when there is
@@ -589,14 +597,17 @@ vec3 ground_normal(vec2 uv, float level, vec4 terrain, vec4 heights_size) {
 //               w = the level of that texture which the highest-ground
 //               texture was made from (heights_file.zig)
 // `level` is the mip level of the heights that suits the screen.
-vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, vec4 light, vec4 lamp_color, vec4 varnish, vec4 terrain, vec4 heights_size) {
+vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, vec4 light, vec4 lamp_color, vec4 varnish, vec4 relief, vec4 terrain, vec4 heights_size) {
     if (heights_size.z < 0.5) return color;
     vec3 toward_light = light_toward(point, light);
     vec3 light_from_ground = east_north_up(toward_light, point);
 
     float lat = (0.5 - uv.y) * PI;
-    vec3 normal = ground_normal(uv, level, terrain, heights_size);
-    normal = fine_normal(normal, uv, lat, terrain, heights_size);
+    // The level the ground's shape is taken from. The full-size tiles are
+    // a level finer than any of the texture's, and are left out first.
+    float shape_level = level + relief.x;
+    vec3 normal = ground_normal(uv, shape_level, terrain, heights_size);
+    if (relief.x < 1.0) normal = mix(fine_normal(normal, uv, lat, terrain, heights_size), normal, relief.x);
 
     // The variance of the slope inside this pixel: of the ground as it is
     // drawn, raised or sunk. The texture has it from its first level on.
@@ -605,9 +616,9 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
     // level of the heights halves what is left of it.
     float variance = 0.0;
     if (varnish.z > 0.0) {
-        float raised = (terrain_height(uv, level) > SEA_LEVEL ? terrain.x : terrain.y) * varnish.z;
-        float deviation = terrain_roughness(uv, level - varnish.w) * ROUGHNESS_SPAN * raised;
-        float map_level = level + ROUGHNESS_FIRST_LEVEL - varnish.w;
+        float raised = (terrain_height(uv, shape_level) > SEA_LEVEL ? terrain.x : terrain.y) * varnish.z;
+        float deviation = terrain_roughness(uv, shape_level - varnish.w) * ROUGHNESS_SPAN * raised;
+        float map_level = shape_level + ROUGHNESS_FIRST_LEVEL - varnish.w;
         float share = min((1.0 - exp2(-map_level)) / (1.0 - exp2(-ROUGHNESS_FIRST_LEVEL)), 1.0);
         variance = deviation * deviation * share;
     }
@@ -791,6 +802,7 @@ layout(binding=0) uniform sphere_params {
     vec4 light;           // where the lamp is; see light_toward()
     vec4 lamp_color;      // see terrain_light()
     vec4 varnish;         // see terrain_light()
+    vec4 relief;          // see terrain_light()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
     vec4 heights_size;    // see terrain_light()
     vec4 heights_tiles;   // see fine_normal()
@@ -838,7 +850,7 @@ float floor_radius(vec3 position, float level) {
 vec3 sea_color(vec3 point, vec2 uv, vec2 uv_dx, vec2 uv_dy, float level) {
     vec3 map_color = picture_color(uv, uv_dx, uv_dy, options.yzw);
     vec3 color = mix(ocean_color.rgb, map_color, options.x);
-    return terrain_light(color, point, uv, level, camera_position.xyz, light, lamp_color, varnish, terrain, heights_size);
+    return terrain_light(color, point, uv, level, camera_position.xyz, light, lamp_color, varnish, relief, terrain, heights_size);
 }
 
 // Lays the graticule over `color`, for the pixel that equirect_uv() gave
@@ -1036,6 +1048,7 @@ layout(binding=1) uniform fill_fs_params {
     vec4 light;        // where the lamp is; see light_toward()
     vec4 lamp_color;   // see terrain_light()
     vec4 varnish;      // see terrain_light()
+    vec4 relief;       // see terrain_light()
     vec4 terrain;      // see terrain_light()
     vec4 heights_size; // see terrain_light()
     vec4 heights_tiles; // see fine_normal()
@@ -1093,7 +1106,7 @@ void main() {
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
     vec3 land = mix(vertex_color.rgb, tint.rgb, tint.a);
     if (picture.x > 0.0) land = mix(land, picture_color(uv, uv_dx, uv_dy, picture.yzw), picture.x);
-    vec3 color = terrain_light(land, point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), camera_position.xyz, light, lamp_color, varnish, terrain, heights_size);
+    vec3 color = terrain_light(land, point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), camera_position.xyz, light, lamp_color, varnish, relief, terrain, heights_size);
     vec3 shaded = shade_surface(color, point, camera_position.xyz, look);
     if (graticule_color.a > 0.0) {
         vec4 ink = graticule_ink(uv, uv_dx, uv_dy, graticule_color, graticule_equator, graticule_grid, graticule_named);
