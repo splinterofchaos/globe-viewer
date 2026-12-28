@@ -315,11 +315,17 @@ the ends of the block's principal axis, the "range fit" of libsquish.
 The flag is simulated cloth: a grid of point masses with the structural,
 shear and flexion links of Provot's mass-spring model, moved by Verlet
 integration and held together by relaxing the links, which is Jakobsen's
-scheme.
+scheme. The flag hangs from a halyard, a rope simulated the same way, and
+the line of halyard and hoist is kept from stretching by long-range
+attachments, the method of Kim, Chentanez and Müller-Fischer.
 
 - Jakobsen, T. (2001). *Advanced Character Physics*. Game Developers
   Conference 2001.
   <https://www.gamedeveloper.com/programming/advanced-character-physics>
+- Kim, T.-Y., Chentanez, N. and Müller-Fischer, M. (2012). *Long Range
+  Attachments - A Method to Simulate Inextensible Clothing in Computer
+  Games*. Eurographics/ACM SIGGRAPH Symposium on Computer Animation,
+  305-310. <https://doi.org/10.2312/SCA/SCA12/305-310>
 - Provot, X. (1995). *Deformation Constraints in a Mass-Spring Model to
   Describe Rigid Cloth Behavior*. Graphics Interface '95, 147-154.
   <https://doi.org/10.20380/GI1995.17>

@@ -511,8 +511,15 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     column.toggle("Model cursor", &cursor.model);
     column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
-        column.number("Size", &cursor.size, .{ .min = 0.5, .max = 4, .unit = .times });
-        column.number("Wind", &cursor.wind, .{ .max = 3, .unit = .times });
+        column.number("Size", &cursor.size, .{ .min = 0.5, .max = 20, .unit = .times });
+        column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
+        column.compass("Wind direction", &cursor.wind_direction);
+        column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
+        column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
+        column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.25, .max = 20, .unit = .times });
+        column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
+        column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
+        column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
         column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
     }
     const casts = cursor.shadow and terrain_lighting;

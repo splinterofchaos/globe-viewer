@@ -154,7 +154,7 @@ pub const Mesh = struct {
     surface_from: ?usize = null,
 
     /// What a mesh holds at most; any more triangles are left out.
-    pub const most_vertices = 3 * 3000;
+    pub const most_vertices = 3 * 8000;
 
     pub const Pose = struct {
         origin: Vec3 = .{ 0, 0, 0 },
@@ -275,6 +275,15 @@ pub const Options = struct {
     scale: f64 = 1,
     /// The "Wind" setting: a multiple of `wind_speed`.
     wind: f64 = 1,
+    /// The "Wind direction" setting: where the wind blows to, in degrees
+    /// clockwise from the top of the screen.
+    wind_direction: f64 = 90,
+    /// The "Turbulence" setting.
+    turbulence: f64 = 1,
+    /// The "Cloth mesh columns" setting.
+    cloth_columns: usize = 13,
+    /// The "Cloth weight" and "Cloth bending stiffness" settings.
+    fabric: cloth_zig.Fabric = .{},
     /// The "Turn speed" setting: a multiple of the turn rates.
     turn: f64 = 1,
     /// The "Travel before turning" setting, in pixels: how far the
@@ -285,6 +294,12 @@ pub const Options = struct {
 
 const pole_length = 36.0;
 const pole_radius = 1.1;
+/// How far up the pole the halyard is made fast, how far below the hook
+/// at the top of the pole the cloth hangs, and the halyard's look.
+const cleat_height = 5.0;
+const hook_drop = 2.0;
+const halyard_radius = 0.2;
+const halyard_color: Color = .{ 226, 222, 208, 255 };
 const finial_radius = 2.3;
 const pole_color: Color = .{ 61, 61, 69, 255 };
 const finial_color: Color = .{ 237, 194, 77, 255 };
@@ -365,9 +380,12 @@ pub const Oblique = struct {
     }
 };
 
-fn flagPose(space: Space, aspect: f64) Flag {
+/// `wind_direction` is where the wind blows to, in degrees clockwise from
+/// the top of the screen.
+fn flagPose(space: Space, aspect: f64, wind_direction: f64) Flag {
     const pole = space.up;
-    const wind = alongSurface(space.up, .{ 1, 0, 0 });
+    const bearing = std.math.degreesToRadians(wind_direction);
+    const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
     const fly_direction = alongSurface(pole, wind);
 
     // Flags are as tall as each other unless that would make one very
@@ -381,12 +399,18 @@ fn flagPose(space: Space, aspect: f64) Flag {
         hoist = 22;
         fly = hoist * aspect;
     }
-    const top = math.scale(pole, pole_length - 0.5) + math.scale(fly_direction, pole_radius);
+    const hook = math.scale(pole, pole_length);
+    const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, pole_radius);
     return .{
         .pole = pole,
         .fly_direction = fly_direction,
         .wind = wind,
-        .hoist = .{ .top = top, .bottom = top - math.scale(pole, hoist) },
+        .hoist = .{
+            .hook = hook,
+            .top = top,
+            .bottom = top - math.scale(pole, hoist),
+            .cleat = math.scale(pole, cleat_height),
+        },
         .fly = fly,
     };
 }
@@ -461,13 +485,17 @@ pub const Actor = struct {
 
         switch (look) {
             .flag => |aspect| {
-                const flag = flagPose(space, aspect);
-                if (actor.cloth == null) actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly);
+                const flag = flagPose(space, aspect, options.wind_direction);
+                if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
+                    actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
+                }
                 actor.cloth.?.advance(seconds, flag.hoist, space.fromWorld(moved), flag.fly, .{
                     .gravity = math.scale(space.up, -gravity),
                     .wind = math.scale(flag.wind, wind_speed * options.wind),
                     .ground = space.up,
-                });
+                    .pole = .{ .foot = .{ 0, 0, 0 }, .top = math.scale(flag.pole, pole_length), .radius = pole_radius },
+                    .turbulence = options.turbulence,
+                }, options.fabric);
             },
             .boat, .crab => actor.cloth = null,
         }
@@ -479,11 +507,19 @@ pub const Actor = struct {
         mesh.clear();
         switch (look) {
             .flag => |aspect| {
-                const flag = flagPose(space, aspect);
+                const flag = flagPose(space, aspect, options.wind_direction);
                 mesh.pose = .{ .scale = options.scale };
                 mesh.tube(.{ 0, 0, 0 }, math.scale(flag.pole, pole_length), pole_radius, pole_radius, 8, pole_color);
                 mesh.ellipsoid(math.scale(flag.pole, pole_length + 0.7 * finial_radius), @splat(finial_radius), finial_color);
-                if (actor.cloth) |*cloth| addCloth(mesh, cloth);
+                if (actor.cloth) |*cloth| {
+                    addCloth(mesh, cloth);
+                    const halyard = cloth.halyard();
+                    for (halyard[0 .. halyard.len - 1], halyard[1..]) |from, to| {
+                        mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
+                    }
+                    const upper = cloth.upperHalyard();
+                    mesh.tube(upper[0], upper[1], halyard_radius, halyard_radius, 4, halyard_color);
+                }
             },
             .boat => {
                 // Upright in the water: its mast is the map's normal and
@@ -548,15 +584,15 @@ pub fn edgeFlag(rgba: []u8, size: [2]u32) void {
 /// The flag's cloth: one sheet, seen from both sides. Its texture has the
 /// hoist on the left and the top of the flag at the top.
 fn addCloth(mesh: *Mesh, cloth: *const cloth_zig.Cloth) void {
-    const columns = cloth_zig.columns;
-    const rows = cloth_zig.rows;
+    const columns = cloth.columns;
+    const rows = cloth.rows;
     const white: Color = .{ 255, 255, 255, 255 };
     const corner = struct {
         fn at(c: *const cloth_zig.Cloth, column: usize, row: usize) struct { Vec3, Vec3, [2]f32 } {
             return .{
-                c.positions[row * columns + column],
+                c.positions[row * c.columns + column],
                 c.normalAt(column, row),
-                .{ @as(f32, @floatFromInt(column)) / (columns - 1), @as(f32, @floatFromInt(row)) / (rows - 1) },
+                .{ @as(f32, @floatFromInt(column)) / @as(f32, @floatFromInt(c.columns - 1)), @as(f32, @floatFromInt(row)) / @as(f32, @floatFromInt(c.rows - 1)) },
             };
         }
     }.at;
@@ -831,7 +867,8 @@ test "the flag's pole stands upright on the hot spot" {
         textured += 1;
         furthest_right = @max(furthest_right, vertex.position[0]);
     }
-    try testing.expectEqual(@as(usize, (cloth_zig.columns - 1) * (cloth_zig.rows - 1) * 6), textured);
+    const cloth = actor.cloth.?;
+    try testing.expectEqual((cloth.columns - 1) * (cloth.rows - 1) * 6, textured);
     try testing.expect(furthest_right > 2 * 0.6 * 27);
 }
 

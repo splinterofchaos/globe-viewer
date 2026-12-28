@@ -502,6 +502,7 @@ pub const Column = struct {
     const button_height = 38;
     const option_height = 30;
     const lamp_area_height = 180;
+    const compass_area_height = 108;
     const color_square_height = 120;
     const color_strip_height = 14;
     const line_height = 24;
@@ -921,6 +922,55 @@ pub const Column = struct {
         c.canvas.roundedRect(.{ .x = line_x - 2 * s, .y = line_top, .w = 4 * s, .h = line_bottom - line_top }, 2 * s, style.menu_track);
         c.canvas.roundedRect(.{ .x = line_x - 2 * s, .y = knob_y, .w = 4 * s, .h = line_bottom - knob_y }, 2 * s, style.menu_accent);
         c.canvas.disc(.{ line_x, knob_y }, if (lively) knob_radius else knob_radius - 1.5 * s, if (lively) style.menu_knob else style.menu_accent);
+    }
+
+    /// A compass: a dial with an arrow from its middle that points where
+    /// `bearing` does, in degrees clockwise from the top of the screen.
+    /// Pressing or dragging on the dial turns the arrow to the mouse.
+    pub fn compass(c: *Column, label: []const u8, bearing: *f64) void {
+        const s = c.scale;
+        const label_row = c.take(30);
+        const area = c.take(compass_area_height);
+        const radius = 44 * s;
+        const center: Point = .{ area.x + 104 * s, area.y + area.h / 2 };
+
+        const id = @intFromPtr(bearing);
+        if (c.input.mouse) |mouse| {
+            const from_center: Point = .{ mouse[0] - center[0], mouse[1] - center[1] };
+            const distance = @sqrt(from_center[0] * from_center[0] + from_center[1] * from_center[1]);
+            if (distance <= radius * 1.2 and c.hovers(area) and c.input.pressed) c.held.* = id;
+            if (c.held.* == id and distance > 2 * s) {
+                // The screen's y runs downward.
+                const turned = @mod(@round(std.math.radiansToDegrees(@as(f64, std.math.atan2(from_center[0], -from_center[1])))), 360);
+                if (turned != bearing.*) {
+                    bearing.* = turned;
+                    c.changed = true;
+                }
+            }
+        }
+
+        var buffer: [16]u8 = undefined;
+        c.canvas.textInRow(label_row, label, style.menu_text);
+        c.canvas.textRightInRow(label_row, std.fmt.bufPrint(&buffer, "{d:.0}\u{b0}", .{bearing.*}) catch "", style.menu_text_dim);
+
+        const lively = c.held.* == id;
+        c.canvas.disc(center, radius, style.menu_track);
+        // A tick at each of the eight principal winds.
+        for (0..8) |nth| {
+            const angle = @as(f32, @floatFromInt(nth)) * std.math.pi / 4;
+            const out: Point = .{ @sin(angle), -@cos(angle) };
+            const inner = radius * (if (nth % 2 == 0) @as(f32, 0.78) else 0.88);
+            c.canvas.line(.{ center[0] + out[0] * inner, center[1] + out[1] * inner }, .{ center[0] + out[0] * radius * 0.96, center[1] + out[1] * radius * 0.96 }, 1.5 * s, style.menu_text_dim);
+        }
+        const angle: f32 = @floatCast(std.math.degreesToRadians(bearing.*));
+        const along: Point = .{ @sin(angle), -@cos(angle) };
+        const side: Point = .{ -along[1], along[0] };
+        const color = if (lively) style.menu_knob else style.menu_accent;
+        const neck: Point = .{ center[0] + along[0] * radius * 0.5, center[1] + along[1] * radius * 0.5 };
+        const tip: Point = .{ center[0] + along[0] * radius * 0.74, center[1] + along[1] * radius * 0.74 };
+        c.canvas.line(center, neck, 4 * s, color);
+        c.canvas.triangle(tip, .{ neck[0] + side[0] * 8 * s, neck[1] + side[1] * 8 * s }, .{ neck[0] - side[0] * 8 * s, neck[1] - side[1] * 8 * s }, color);
+        c.canvas.disc(center, 4 * s, color);
     }
 
     /// The ball of the lamp control, lit by the lamp as the globe is.

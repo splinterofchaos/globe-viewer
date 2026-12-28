@@ -301,6 +301,26 @@ pub const Settings = struct {
         /// The speed of the wind that the flag's cloth flies in, as a
         /// multiple of the designed one. At 0 the flag hangs.
         wind: f64 = 1,
+        /// Where that wind blows to, in degrees clockwise from the top
+        /// of the screen.
+        wind_direction: f64 = 90,
+        /// How fast the pockets of air in that wind move across it, as a
+        /// multiple of the designed speed. At 0 the wind only gusts.
+        turbulence: f64 = 1,
+        /// How many particles the cloth's mesh has along the fly; down
+        /// the hoist it has as many as make its cells square.
+        cloth_columns: f64 = 13,
+        /// The cloth's mass per unit of area, as a multiple of the
+        /// designed one.
+        cloth_weight: f64 = 1,
+        /// How much the cloth resists a gentle bend, 0 to 1.
+        cloth_stiffness: f64 = 0.2,
+        /// How readily the cloth stretches, 0 to 1.
+        cloth_stretch: f64 = 0,
+        /// How much longer the halyard is than the straight line from the
+        /// cloth's lower corner to the cleat, as a share of the hoist's
+        /// length.
+        halyard_slack: f64 = 0.06,
         /// How fast the boat and the crab come round to the pointer's
         /// course, as a multiple of the designed rates. At 0 they keep
         /// the way they face.

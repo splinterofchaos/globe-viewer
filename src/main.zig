@@ -1326,8 +1326,17 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
     if (app.cursor_model) |look| {
         const place = app.camera.pick(cursor().?, aspect()) orelse return null;
         const options: cursor_model.Options = .{
-            .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 4),
+            .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 20),
             .wind = std.math.clamp(settings.wind, 0, 10),
+            .wind_direction = settings.wind_direction,
+            .turbulence = std.math.clamp(settings.turbulence, 0, 10),
+            .cloth_columns = @intFromFloat(std.math.clamp(@round(settings.cloth_columns), 3, @import("cloth.zig").most_columns)),
+            .fabric = .{
+                .weight = std.math.clamp(settings.cloth_weight, 0.25, 20),
+                .stiffness = std.math.clamp(settings.cloth_stiffness, 0, 1),
+                .stretch = std.math.clamp(settings.cloth_stretch, 0, 1),
+                .halyard_slack = std.math.clamp(settings.halyard_slack, 0, 1),
+            },
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };
