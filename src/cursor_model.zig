@@ -479,8 +479,9 @@ fn regionHoist(corner: Vec3, pole: Vec3, designed: cloth_zig.Hoist, country: clo
 
 /// What a model keeps from one frame to the next.
 pub const Actor = struct {
-    /// The flag's cloth, in logical pixels, while the flag is the look,
-    /// and the cloth of the region's flag while there is one.
+    /// The flag's cloth, in logical pixels, since the flag was first the
+    /// look (it keeps its pose while a boat or a crab is), and the cloth
+    /// of the region's flag while there is one.
     cloth: ?cloth_zig.Cloth = null,
     region_cloth: ?cloth_zig.Cloth = null,
     /// Unit vectors of the world, along the map: the way the boat's bow
@@ -587,10 +588,8 @@ pub const Actor = struct {
                 upper.below = .{ .end = under.cleat, .length = math.length(under.top - under.bottom) + under.rope.? };
                 cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, space.fromWorld(moved), .{ flag.fly, region.fly }, air, options.fabric);
             },
-            .boat, .crab => {
-                actor.cloth = null;
-                actor.region_cloth = null;
-            },
+            // The cloth is kept as it is, for when the flag is back.
+            .boat, .crab => {},
         }
     }
 

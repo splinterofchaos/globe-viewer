@@ -226,6 +226,9 @@ const App = struct {
     /// of the system's cursor, for its shadow (neither, if that could not
     /// be read). The renderer has the texture that goes with it.
     cursor_look: CursorLook = .{ .system = 0 },
+    /// For how long another look than `cursor_look` has been the one
+    /// wanted, in seconds.
+    cursor_look_awaited: f64 = 0,
     cursor_model: ?cursor_model.Look = null,
     cursor_silhouette: ?cursor_model.Silhouette = null,
     /// The model's motion from frame to frame, and its triangles.
@@ -1318,11 +1321,26 @@ fn wantedCursor() CursorLook {
 /// by `dt` seconds and builds it for the renderer, and hides the system's
 /// cursor while the app draws its own. Null while the mouse is not on
 /// the globe.
+/// For how long the mouse has to be on water before a flag gives way to
+/// a boat or a crab, and on land before those give way to a flag, in
+/// seconds.
+const cursor_look_delay = 0.1;
+
 fn syncCursor(dt: f64) ?renderer_zig.Cursor {
     const wanted = wantedCursor();
-    if (!std.meta.eql(wanted, app.cursor_look)) {
-        app.cursor_look = wanted;
-        setCursorLook(wanted);
+    if (std.meta.eql(wanted, app.cursor_look)) {
+        app.cursor_look_awaited = 0;
+    } else {
+        // A flag carried over a little water stays a flag, and a boat
+        // that brushes a shore stays a boat.
+        const lands = wanted == .flag or app.cursor_look == .flag;
+        const floats = wanted == .boat or wanted == .crab or app.cursor_look == .boat or app.cursor_look == .crab;
+        app.cursor_look_awaited += dt;
+        if (!(lands and floats) or app.cursor_look_awaited >= cursor_look_delay) {
+            app.cursor_look_awaited = 0;
+            app.cursor_look = wanted;
+            setCursorLook(wanted);
+        }
     }
     const pointer = pointerOnGlobe();
     sapp.showMouse(app.cursor_model == null or pointer == null);
