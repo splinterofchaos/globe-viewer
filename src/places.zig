@@ -10,6 +10,9 @@
 //! 2. A name that starts with what was typed comes before one that has it
 //!    at the start of a later word, and that before one that merely
 //!    contains it (`find`).
+//!    A country is also found by its initials ("UK", "USA"): all of them
+//!    come before a name that starts with what was typed, the first few
+//!    of them after.
 //! 3. Where a place is (`extentOf`) is not simply the box around it:
 //!    France's would reach to South America, for French Guiana. Instead
 //!    its pieces are taken nearest first until they make up most of its
@@ -61,6 +64,8 @@ pub const Place = struct {
     /// The names as they are compared (see `fold`).
     key: []const u8,
     endonym_key: []const u8 = "",
+    /// A country's initials as a search key ("usa"), or empty (`initialsOf`).
+    initials: []const u8 = "",
 
     pub const Point = struct {
         position: Vec3,
@@ -124,6 +129,7 @@ pub fn list(arena: Allocator, world: wf.World, regions: ?wf.World, towns: []cons
             .source = .{ .feature = @intCast(index) },
             .key = try foldAlloc(arena, name),
             .endonym_key = try foldAlloc(arena, endonym),
+            .initials = if (kind == .country) try initialsOf(arena, name) else "",
         });
     }
     if (regions) |file| for (file.features, 0..) |*feature, index| {
@@ -200,7 +206,7 @@ pub const Match = struct {
     /// It was the endonym that fitted, not the English name.
     by_endonym: bool = false,
 
-    pub const Fit = enum { whole_name, start_of_name, start_of_a_word, inside_a_word };
+    pub const Fit = enum { whole_name, all_initials, start_of_name, start_of_initials, start_of_a_word, inside_a_word };
 };
 
 /// The longest thing that can be typed, in bytes.
@@ -216,6 +222,10 @@ pub fn find(places: []const Place, typed: []const u8, wanted: Wanted, out: []Mat
     for (places, 0..) |place, index| {
         if (!wanted.kind(place.kind)) continue;
         var best: ?Match = if (fitOf(place.key, key)) |fit| .{ .place = @intCast(index), .fit = fit } else null;
+        if (key.len >= 2 and std.mem.startsWith(u8, place.initials, key)) {
+            const fit: Match.Fit = if (place.initials.len == key.len) .all_initials else .start_of_initials;
+            if (best == null or @intFromEnum(fit) < @intFromEnum(best.?.fit)) best = .{ .place = @intCast(index), .fit = fit };
+        }
         if (wanted.endonyms) {
             if (fitOf(place.endonym_key, key)) |fit| {
                 const better = best == null or @intFromEnum(fit) < @intFromEnum(best.?.fit);
@@ -303,6 +313,18 @@ pub fn fold(buffer: []u8, name: []const u8) []const u8 {
         }
     }
     return buffer[0..length];
+}
+
+/// The initials of an English name of several words, as a search key:
+/// "usa" for "United States of America". The words that count are the ones
+/// written with a capital. Empty for a name of one such word.
+fn initialsOf(arena: Allocator, name: []const u8) ![]const u8 {
+    var initials: std.ArrayList(u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, name, " -");
+    while (words.next()) |word| {
+        if (std.ascii.isUpper(word[0])) try initials.append(arena, std.ascii.toLower(word[0]));
+    }
+    return if (initials.items.len >= 2) initials.items else "";
 }
 
 fn foldAlloc(arena: Allocator, name: []const u8) ![]const u8 {
@@ -539,6 +561,15 @@ test "the best fitting names come first" {
     try expectFound("g", .{}, &.{ "Georgia", "Germany", "Gulf of Niger", "South Georgia" });
     try expectFound("zz", .{}, &.{});
     try expectFound("  ", .{}, &.{});
+}
+
+test "a country's initials are those of its capitalised words" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("usa", try initialsOf(arena.allocator(), "United States of America"));
+    try testing.expectEqualStrings("drc", try initialsOf(arena.allocator(), "Democratic Republic of the Congo"));
+    try testing.expectEqualStrings("gb", try initialsOf(arena.allocator(), "Guinea-Bissau"));
+    try testing.expectEqualStrings("", try initialsOf(arena.allocator(), "Ukraine"));
 }
 
 test "a country is found by its own name for itself, if that is wanted" {
