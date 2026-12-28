@@ -285,16 +285,23 @@ Line Breaking Algorithm.
 
 ### Terrain lighting and shadows
 
-Slopes are shaded by Lambert's cosine law. Cast shadows are ray marched
+Slopes are shaded by Lambert's cosine law. The glossy highlight of the
+globe's varnish is the Blinn-Phong lobe, weighted by Schlick's
+approximation of Fresnel reflectance. Cast shadows are ray marched
 through the height field, skipping empty space with the maximum mipmap of
 Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams (1983).
 The mouse cursor's shadow is cast by shadow mapping, after Williams
 (1978), and its edge is softened by Fernando's percentage-closer soft
 shadows, sampled along Vogel's spiral.
 
+- Blinn, J.F. (1977). *Models of light reflection for computer synthesized
+  pictures*. SIGGRAPH '77. <https://doi.org/10.1145/563858.563893>
 - Fernando, R. (2005). *Percentage-closer soft shadows*. ACM SIGGRAPH 2005
   Sketches. <https://doi.org/10.1145/1187112.1187153>
 - Lambert, J.H. (1760). *Photometria*.
+- Schlick, C. (1994). *An inexpensive BRDF model for physically-based
+  rendering*. Computer Graphics Forum 13(3), 233-246.
+  <https://doi.org/10.1111/1467-8659.1330233>
 - Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
   fast, accurate, and scalable dynamic height field rendering*. Symposium
   on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>

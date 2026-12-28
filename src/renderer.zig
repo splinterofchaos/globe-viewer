@@ -780,6 +780,13 @@ pub const Renderer = struct {
         // stays put on the screen while the globe turns under it. The
         // shaders want it in the world's.
         const light = math.toFloat4(axes.toWorld(lamp_zig.position(render.lamp_direction, render.lamp_height)), 0);
+        const lamp_color = math.toFloat4(render.lamp_color orelse .{ 1, 1, 1 }, 0);
+        // The highlight of the globe's varnish; see terrain_light() in shaders.glsl.
+        const varnish = [4]f32{ narrow(@max(render.specular_strength, 0)), narrow(@max(render.specular_exponent, 1)), 0, 0 };
+        // The varnish is the printed map's. The picture from space is of
+        // the Earth itself, where water mirrors the light and land does
+        // not: the land loses the highlight as far as it is the picture's.
+        const land_varnish = [4]f32{ varnish[0] * (1 - picture_share), varnish[1], 0, 0 };
 
         // Raised relief: how far land is pushed out and the sea floor sunk,
         // in globe radii per unit of the heights texture (which spans
@@ -861,6 +868,8 @@ pub const Renderer = struct {
                 .camera_position = camera_position,
                 .look = look,
                 .light = light,
+                .lamp_color = lamp_color,
+                .varnish = land_varnish,
                 // Land below sea level is lowered by the land's own scale.
                 .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
                 .heights_size = heights_size,
@@ -967,6 +976,8 @@ pub const Renderer = struct {
                 .options = .{ if (satellite) picture_share else if (picture != null) 1 else 0, tile_grid[0], tile_grid[1], tile_grid[2] },
                 .look = full_look,
                 .light = light,
+                .lamp_color = lamp_color,
+                .varnish = varnish,
                 // The sea floor is part of the one surface that is lit: it
                 // is shaded by its own slopes, casts shadows and lies in
                 // the land's. With the floor switched off, the sea is a
@@ -1140,6 +1151,7 @@ pub const Renderer = struct {
             };
             const fs_params: shd.CursorFsParams = .{
                 .cursor_light_toward = math.toFloat4(model.space.light, ambient),
+                .cursor_lamp_color = lamp_color,
                 .cursor_look = full_look,
                 .cursor_toward_eye = math.toFloat4(model.oblique.toward_eye, 0),
             };

@@ -142,17 +142,28 @@ bool behind_globe(vec3 point, vec3 camera) {
 // A slope that faces away from the light and ground in a cast shadow are
 // equally dark, because both are simply unlit.
 //
-// The light is a lamp at a place (lamp.zig). Ground that faces it squarely
-// is drawn in exactly the map's own colour; ground it strikes aslant is
-// dimmer, as far down as the ambient light; and round the globe from the
-// lamp, where it has set below the horizon, the ambient light is all
-// there is.
+// The light is a lamp at a place (lamp.zig). Ground that faces a white
+// lamp squarely is drawn in exactly the map's own colour; ground it strikes
+// aslant is dimmer, as far down as the ambient light; and round the globe
+// from the lamp, where it has set below the horizon, the ambient light is
+// all there is. A lamp of another colour tints what it lights.
+//
+// The surface is a printed map under a coat of varnish, as a desk globe's
+// is. The print scatters the lamp's light in the map's colours; the varnish
+// mirrors a little of it, uncoloured, as a highlight where the surface
+// faces half way between the lamp and the eye. The highlight is the lamp's
+// light too, so shadows put it out as they do the rest.
 //
 // The mouse cursor is lit by the same lamp, and its shadow falls on the
 // same surface: see cursor_light().
 //
 // The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
-// Photometria.
+// Photometria. The highlight is the Blinn-Phong lobe: Blinn, J.F. (1977).
+// Models of light reflection for computer synthesized pictures. SIGGRAPH
+// '77. How much the varnish mirrors, by the angle the light strikes it at,
+// is Schlick's approximation of Fresnel's equations: Schlick, C. (1994). An
+// inexpensive BRDF model for physically-based rendering. Computer Graphics
+// Forum 13(3).
 //
 // A program that includes this block first includes the globe and
 // surface_shading blocks and defines
@@ -180,6 +191,17 @@ const int LONGEST_STRIDE = 7;
 // After a stride turns out not to be safe, this many fine steps are taken
 // before trying another: as many as cover the shortest stride.
 const int FINE_STEPS = 4;
+// The varnish. The share of light it mirrors when struck squarely: that of
+// a dielectric of refractive index 1.5.
+const float VARNISH_REFLECTANCE = 0.04;
+// The height of the highlight's lobe at a "Specular strength" of 1.
+const float VARNISH_STRENGTH = 10.0;
+// The varnish is a film that fills the fine grain of the relief and follows
+// only its broad shape: its normal is the ground's this many levels of the
+// heights coarser than the one the ground is lit by. (With the ground's own
+// normal, each pixel's slope mirrors the lamp or does not, and the highlight
+// breaks up into glitter.)
+const float VARNISH_LEVELLING = 4.0;
 
 // The direction toward the lamp from `point` of the globe, in world space.
 // light.xyz is where the lamp is: a point of light at some height above
@@ -501,23 +523,9 @@ vec3 fine_normal(vec3 normal, vec2 uv, float lat, vec4 terrain, vec4 heights_siz
     return normalize(mix(fine, normal, smoothstep(1.0, 1.5, covered)));
 }
 
-// The light arriving at `point` of the unit sphere, as a colour to multiply
-// the map's own colour by: white where the lamp shines squarely on the
-// ground. `uv` is sphere_uv(point).
-//
-// light:        where the lamp is; see light_toward()
-// terrain:      x and y as for ground_radius(), z as for sunlight(),
-//               w = the ambient light's share of the light on level ground
-// heights_size: xy = the size of the heights texture; z = 0 when there is
-//               no height map to light the terrain from (nothing is done);
-//               w = the level of that texture which the highest-ground
-//               texture was made from (heights_file.zig)
-// `level` is the mip level of the heights that suits the screen.
-vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, vec4 heights_size) {
-    if (heights_size.z < 0.5) return vec3(1.0);
-    vec3 toward_light = light_toward(point, light);
-    vec3 light_from_ground = east_north_up(toward_light, point);
-
+// The normal of the ground at `uv`, as level `level` of the heights has it:
+// x east, y north, z up. `terrain` and `heights_size` are terrain_light()'s.
+vec3 ground_normal(vec2 uv, float level, vec4 terrain, vec4 heights_size) {
     // The slope of the surface here: how much further from the globe's
     // centre it is a little way east than a little way west, and north
     // than south, over the distance between (all in globe radii).
@@ -544,7 +552,33 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
         ground_radius(height_over_pole(uv - south, level, pixel.y), terrain) - ground_radius(height_over_pole(uv + south, level, pixel.y), terrain));
     // East to west, the chord of the parallel between the two samples.
     vec2 run = vec2(2.0 * parallel * sin(turn), 2.0 * reach);
-    vec3 normal = normalize(vec3(-rise / run, 1.0)); // x east, y north, z up
+    return normalize(vec3(-rise / run, 1.0));
+}
+
+// The map's own colour `color` at `point` of the unit sphere as the light
+// there shows it from `camera`: unchanged where a white lamp shines squarely
+// on the ground, but for the varnish's highlight. `uv` is sphere_uv(point).
+//
+// light:        where the lamp is; see light_toward()
+// lamp_color:   rgb = the colour of the lamp's light
+// varnish:      x = the strength of the varnish's highlight ("Specular
+//               strength": 0 is a matt globe); y = the exponent of the
+//               highlight's lobe ("Specular exponent": the higher, the
+//               smaller and sharper the highlight)
+// terrain:      x and y as for ground_radius(), z as for sunlight(),
+//               w = the ambient light's share of the light on level ground
+// heights_size: xy = the size of the heights texture; z = 0 when there is
+//               no height map to light the terrain from (nothing is done);
+//               w = the level of that texture which the highest-ground
+//               texture was made from (heights_file.zig)
+// `level` is the mip level of the heights that suits the screen.
+vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, vec4 light, vec4 lamp_color, vec4 varnish, vec4 terrain, vec4 heights_size) {
+    if (heights_size.z < 0.5) return color;
+    vec3 toward_light = light_toward(point, light);
+    vec3 light_from_ground = east_north_up(toward_light, point);
+
+    float lat = (0.5 - uv.y) * PI;
+    vec3 normal = ground_normal(uv, level, terrain, heights_size);
     normal = fine_normal(normal, uv, lat, terrain, heights_size);
 
     // The lamp's light: by how squarely the surface faces the lamp, and
@@ -555,7 +589,17 @@ vec3 terrain_light(vec3 point, vec2 uv, float level, vec4 light, vec4 terrain, v
     if (direct > 0.0) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
 
     vec3 ambient = AMBIENT_COLOR * terrain.w;
-    return ambient + (vec3(1.0) - ambient) * direct;
+    vec3 lamp = lamp_color.rgb * (vec3(1.0) - ambient);
+    vec3 lit = color * (ambient + lamp * direct);
+    if (direct > 0.0 && varnish.x > 0.0) {
+        vec3 eye_from_ground = east_north_up(normalize(camera - point), point);
+        vec3 halfway = normalize(light_from_ground + eye_from_ground);
+        float mirrored = VARNISH_REFLECTANCE + (1.0 - VARNISH_REFLECTANCE) * pow(1.0 - max(dot(eye_from_ground, halfway), 0.0), 5.0);
+        vec3 film = ground_normal(uv, level + VARNISH_LEVELLING, terrain, heights_size);
+        float lobe = VARNISH_STRENGTH * varnish.x * pow(max(dot(film, halfway), 0.0), varnish.y);
+        lit += lamp * (direct * mirrored * lobe);
+    }
+    return lit;
 }
 @end
 
@@ -701,6 +745,8 @@ layout(binding=0) uniform sphere_params {
     vec4 options;         // x = base map opacity; yzw: see picture_color()
     vec4 look;            // see shade_surface()
     vec4 light;           // where the lamp is; see light_toward()
+    vec4 lamp_color;      // see terrain_light()
+    vec4 varnish;         // see terrain_light()
     vec4 terrain;         // see terrain_light(); y, how far the sea floor is sunk, is 0 for a level sea
     vec4 heights_size;    // see terrain_light()
     vec4 heights_tiles;   // see fine_normal()
@@ -744,7 +790,7 @@ float floor_radius(vec3 position, float level) {
 vec3 sea_color(vec3 point, vec2 uv, vec2 uv_dx, vec2 uv_dy, float level) {
     vec3 map_color = picture_color(uv, uv_dx, uv_dy, options.yzw);
     vec3 color = mix(ocean_color.rgb, map_color, options.x);
-    return color * terrain_light(point, uv, level, light, terrain, heights_size);
+    return terrain_light(color, point, uv, level, camera_position.xyz, light, lamp_color, varnish, terrain, heights_size);
 }
 
 // Lays the graticule over `color`, for the pixel that equirect_uv() gave
@@ -940,6 +986,8 @@ layout(binding=1) uniform fill_fs_params {
     vec4 camera_position;
     vec4 look;         // see shade_surface()
     vec4 light;        // where the lamp is; see light_toward()
+    vec4 lamp_color;   // see terrain_light()
+    vec4 varnish;      // see terrain_light()
     vec4 terrain;      // see terrain_light()
     vec4 heights_size; // see terrain_light()
     vec4 heights_tiles; // see fine_normal()
@@ -993,7 +1041,7 @@ void main() {
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
     vec3 land = mix(vertex_color.rgb, tint.rgb, tint.a);
     if (picture.x > 0.0) land = mix(land, picture_color(uv, uv_dx, uv_dy, picture.yzw), picture.x);
-    vec3 color = land * terrain_light(point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), light, terrain, heights_size);
+    vec3 color = terrain_light(land, point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), camera_position.xyz, light, lamp_color, varnish, terrain, heights_size);
     vec3 shaded = shade_surface(color, point, camera_position.xyz, look);
     if (graticule_color.a > 0.0) {
         vec4 ink = graticule_ink(uv, uv_dx, uv_dy, graticule_color, graticule_equator, graticule_grid, graticule_named);
@@ -1298,6 +1346,7 @@ void main() {
 
 layout(binding=1) uniform cursor_fs_params {
     vec4 cursor_light_toward; // xyz = toward the lamp, in cursor space; w = the ambient light's share
+    vec4 cursor_lamp_color;   // rgb = the colour of the lamp's light
     vec4 cursor_look;         // see tone()
     vec4 cursor_toward_eye;   // xyz = the direction the model is seen from, in cursor space
 };
@@ -1329,7 +1378,7 @@ void main() {
     bool sheet = textured || uv.x < -1.5;
     float direct = facing > 0.0 ? facing : (sheet ? -SHEET_TRANSMITTANCE * facing : 0.0);
     vec3 ambient = AMBIENT_COLOR * cursor_light_toward.w;
-    vec3 lit = ambient + (vec3(1.0) - ambient) * direct;
+    vec3 lit = ambient + cursor_lamp_color.rgb * (vec3(1.0) - ambient) * direct;
     frag_color = vec4(tone(paint.rgb * lit, cursor_look), paint.a);
 }
 @end

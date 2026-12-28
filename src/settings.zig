@@ -52,6 +52,14 @@ pub const Settings = struct {
         /// above the globe's surface in globe radii.
         lamp_direction: [3]f64 = .{ 0.1902, 0.4083, 0.8928 },
         lamp_height: f64 = 0.75,
+        /// The colour of the lamp's light (red, green and blue as sRGB, 0
+        /// to 1). Null for white, which shows the map in its own colours.
+        lamp_color: ?[3]f64 = null,
+        /// The highlight that the globe's varnish mirrors the lamp in: how
+        /// strong it is (0 for a matt globe), and the exponent of its
+        /// Blinn-Phong lobe: the higher, the smaller and sharper.
+        specular_strength: f64 = 1,
+        specular_exponent: f64 = 250,
         /// How strong the light and shade are: 0 leaves the map in flat
         /// colours, 1 leaves whatever the lamp does not reach black. (The
         /// rest of the light is ambient light, which comes from everywhere

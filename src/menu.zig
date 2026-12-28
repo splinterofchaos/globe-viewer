@@ -500,6 +500,9 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
         // The ball is the globe as the camera sees it, with the lamp
         // standing on it: roll it to move the lamp.
         column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, 1 - render.lighting_intensity);
+        column.colorField("Lamp colour", &render.lamp_color, .{ 1, 1, 1 });
+        column.number("Specular strength", &render.specular_strength, .{ .max = 4 });
+        column.number("Specular exponent", &render.specular_exponent, .{ .min = 4, .max = 1000, .unit = .count });
     }
     column.divider();
     column.number("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
