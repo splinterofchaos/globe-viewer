@@ -50,16 +50,16 @@ pub const Settings = struct {
         /// globe's centre as the camera sees it (x toward the right of the
         /// screen, y toward the top, z toward the camera), and its height
         /// above the globe's surface in globe radii.
-        lamp_direction: [3]f64 = .{ 0.1902, 0.4083, 0.8928 },
-        lamp_height: f64 = 0.75,
+        lamp_direction: [3]f64 = .{ 0.5400, 0.2485, 0.8041 },
+        lamp_height: f64 = 3.01,
         /// The colour of the lamp's light (red, green and blue as sRGB, 0
-        /// to 1). Null for white, which shows the map in its own colours.
-        lamp_color: ?[3]f64 = null,
+        /// to 1): a warm white. Null for white.
+        lamp_color: ?[3]f64 = .{ 0.925, 0.817, 0.725 },
         /// The highlight that the globe's varnish mirrors the lamp in: how
         /// strong it is (0 for a matt globe), and the exponent of its
         /// Blinn-Phong lobe: the higher, the smaller and sharper.
-        specular_strength: f64 = 1,
-        specular_exponent: f64 = 250,
+        specular_strength: f64 = 1.31,
+        specular_exponent: f64 = 36,
         /// The strengths of the three lights. Ground that all of 1 falls
         /// squarely on is drawn in the map's own colour. The ambient light
         /// is the same on everything. The overhead light is the room's
@@ -67,9 +67,9 @@ pub const Settings = struct {
         /// lights what faces up more than what faces down. The lamp casts
         /// the shadows and the highlight; what it does not reach still has
         /// the little of its light that the room's walls send back.
-        ambient_light: f64 = 0.67,
-        overhead_light: f64 = 0,
-        lamp_light: f64 = 0.33,
+        ambient_light: f64 = 0.19,
+        overhead_light: f64 = 0.42,
+        lamp_light: f64 = 0.6,
         /// The ground is lit as its shape is at this size, in pixels of
         /// the screen, and relief smaller than that as roughness: its
         /// slopes are not drawn one by one, but dull the highlight and
