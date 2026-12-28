@@ -1,4 +1,5 @@
-"""Fetches the flag of every country on the map into assets/flags.
+"""Fetches the flag of every country on the map, and of every state and
+province that has one, into assets/flags.
 
     python tools/fetch_flags.py [--refresh]
 
@@ -12,11 +13,24 @@ Wikidata says which flag is a country's, Wikimedia Commons has the file:
 3. Commons renders that file, nearly always an SVG, as a PNG `WIDTH` pixels
    wide, and reports its author and licence.
 
+States and provinces (data/ne/ne_10m_admin_1_states_provinces.geojson,
+`wikidataid`) go the same way, by rules that need no judgement:
+
+- Of a region's flag statements the one used is the best-ranked; among
+  those, one with no end time (P582) before one with; then the one with the
+  latest start time (P580); then the one with the lowest statement id.
+- A region whose flag is the file of its country's flag has no flag of its
+  own, and neither has one whose Wikidata item is another region's too
+  (the item is then the wrong one for at least one of them).
+- A file with no licence stated, or under the GFDL alone, is not used.
+
 Written to assets/flags:
 
-    <ADM0_A3>.png   the rendering, as Commons made it
-    CREDITS.md      file, author, licence and revision of every flag, which
-                    the app shows in its "Sources and licences" dialogue
+    <ADM0_A3>.png           a country's flag, as Commons rendered it
+    regions/<item>.png      a region's, by its Wikidata item (Q...)
+    CREDITS.md              file, author, licence and revision of every
+                            flag, which the app shows in its "Sources and
+                            licences" dialogue
 
 A flag already there is not downloaded again without --refresh; CREDITS.md
 is rewritten every time, from what Commons says now. Countries with no
@@ -38,6 +52,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
 COUNTRIES = PROJECT / "data" / "ne" / "ne_10m_admin_0_countries.geojson"
+REGIONS = PROJECT / "data" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
 FLAGS = PROJECT / "assets" / "flags"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
@@ -96,6 +111,62 @@ def flag_files(items):
     return files
 
 
+def regions():
+    """Every state and province of the map with a Wikidata item of its own,
+    as {item: (English name, ADM0_A3 of its country)}."""
+    names = {}
+    with open(REGIONS, encoding="utf-8") as file:
+        features = json.load(file)["features"]
+    for feature in features:
+        properties = feature["properties"]
+        item = properties.get("wikidataid") or ""
+        if re.fullmatch(r"Q[0-9]+", item):
+            names.setdefault(item, set()).add(properties.get("name") or "")
+    found = {}
+    for feature in features:
+        properties = feature["properties"]
+        item = properties.get("wikidataid") or ""
+        if len(names.get(item, ())) == 1:
+            found[item] = (properties.get("name_en") or properties.get("name") or item, properties["adm0_a3"])
+    return found
+
+
+def time_of(statement, qualifier):
+    """A statement's time qualifier, as text that sorts by time; "" for none."""
+    for snak in statement.get("qualifiers", {}).get(qualifier, []):
+        if snak["snaktype"] == "value":
+            sign, rest = snak["datavalue"]["value"]["time"][0], snak["datavalue"]["value"]["time"][1:]
+            # Years are padded to a fixed width; none here is before the era.
+            return ("0" if sign == "-" else "1") + rest.rjust(40, "0")
+    return ""
+
+
+def regional_flag_files(items):
+    """{item: Commons file name}, by the rules at the top of this file."""
+    files = {}
+    for batch in batches(sorted(items)):
+        entities = api(WIKIDATA, action="wbgetentities", ids="|".join(batch), props="claims")["entities"]
+        for item, entity in entities.items():
+            statements = [s for s in entity.get("claims", {}).get("P41", [])
+                          if s["rank"] != "deprecated" and s["mainsnak"]["snaktype"] == "value"]
+            preferred = [s for s in statements if s["rank"] == "preferred"]
+            best = preferred or statements
+            if not best:
+                continue
+            current = [s for s in best if "P582" not in s.get("qualifiers", {})] or best
+            latest = max(time_of(s, "P580") for s in current)
+            chosen = min((s for s in current if time_of(s, "P580") == latest), key=lambda s: s["id"])
+            files[item] = chosen["mainsnak"]["datavalue"]["value"]
+    return files
+
+
+def usable(record):
+    """Whether a file's licence lets the app carry it: one is stated, and it
+    is not the GFDL alone."""
+    licence = record["licence"]
+    return bool(licence) and not re.fullmatch(r"GFDL( [0-9.]+)?", licence, flags=re.IGNORECASE)
+
+
 def plain(markup):
     """Commons gives authors as HTML; this is the text of it on one line."""
     text = re.sub(r"<(style|script)\b.*?</\1>", "", markup, flags=re.DOTALL)
@@ -133,7 +204,7 @@ def commons_records(names):
     return records
 
 
-def credits(rows):
+def credits(rows, regional_rows):
     """CREDITS.md, in the Markdown subset the app's dialogue reads."""
     lines = [
         "## Flag credits",
@@ -144,6 +215,22 @@ def credits(rows):
         "its author as Commons gives it, its licence, and the revision rendered.",
         "",
     ]
+    lines += credit_lines(rows)
+    lines += [
+        "",
+        "## Regional flag credits",
+        "",
+        "The flags of states and provinces are found and rendered the same way, each through "
+        "the Wikidata item that Natural Earth records for the region. Below: the region, "
+        "its Wikidata item, and the same particulars.",
+        "",
+    ]
+    lines += credit_lines(regional_rows)
+    return "\n".join(lines) + "\n"
+
+
+def credit_lines(rows):
+    lines = []
     for code, name, file, record in rows:
         author = record["author"].rstrip(". ") or "author not stated"
         # Characters that would read as markup in the app's Markdown subset.
@@ -152,7 +239,7 @@ def credits(rows):
             author = author[:157].rstrip() + "..."
         lines.append(f"- **{name}** (`{code}`): `{file}`, {author}. {record['licence'] or 'Licence not stated'}. "
                      f"Revision of {record['revision'][:10]}. <{record['page']}>")
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def main():
@@ -175,7 +262,34 @@ def main():
             target.write_bytes(download(record["rendering"]))
         rows.append((code, name, file, record))
 
-    (FLAGS / "CREDITS.md").write_text(credits(rows), encoding="utf-8", newline="\n")
+    # The states and provinces.
+    (FLAGS / "regions").mkdir(exist_ok=True)
+    wanted_regions = regions()
+    regional_files = regional_flag_files(set(wanted_regions))
+    regional_records = commons_records(set(regional_files.values()))
+    country_file = {code: files.get(item) for code, (_, item) in wanted.items()}
+    regional_rows, dropped = [], {}
+    kept = set()
+    for item, (name, country) in sorted(wanted_regions.items(), key=lambda entry: (entry[1][1], entry[1][0], entry[0])):
+        file = regional_files.get(item)
+        record = regional_records.get(file) if file else None
+        reason = ("no flag statement" if not file else "file is not on Commons" if record is None
+                  else "its country's flag" if file == country_file.get(country)
+                  else "no licence stated, or the GFDL alone" if not usable(record) else None)
+        if reason:
+            dropped[reason] = dropped.get(reason, 0) + 1
+            continue
+        target = FLAGS / "regions" / f"{item}.png"
+        if refresh or not target.exists():
+            target.write_bytes(download(record["rendering"]))
+        kept.add(target.name)
+        regional_rows.append((item, f"{name}, {wanted[country][0] if country in wanted else country}", file, record))
+    # A region that no longer has a flag loses its file.
+    for stale in (FLAGS / "regions").glob("*.png"):
+        if stale.name not in kept:
+            stale.unlink()
+
+    (FLAGS / "CREDITS.md").write_text(credits(rows, regional_rows), encoding="utf-8", newline="\n")
 
     licences = {}
     for _, _, _, record in rows:
@@ -184,6 +298,8 @@ def main():
     report += [f"  {count:4d}  {licence or '(not stated)'}" for licence, count in sorted(licences.items(), key=lambda entry: -entry[1])]
     report += ["attribution required: " + ", ".join(code for code, _, _, record in rows if record["attribution_required"])]
     report += [f"{len(without)} without a flag:"] + ["  " + line for line in without]
+    report += [f"{len(regional_rows)} regional flags of {len(wanted_regions)} regions with an item of their own"]
+    report += [f"  {count:4d} without: {reason}" for reason, count in sorted(dropped.items())]
     sys.stdout.buffer.write(("\n".join(report) + "\n").encode("utf-8"))
 
 

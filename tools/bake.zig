@@ -195,6 +195,7 @@ const Baker = struct {
             .bbox = .{ 0, 0, 0, 0 },
             .min_zoom = 0,
             .type_name = .empty,
+            .item = 0,
         });
         try b.feature_bounds.append(b.gpa, .{});
         return index;
@@ -706,6 +707,11 @@ fn addRegions(b: *Baker, arena: Allocator, features: []const Json, labels: regio
         b.features.items[feature].min_zoom = @floatCast(region.min_zoom);
         b.features.items[feature].type_name = try b.addName(stringProperty(json, "type_en") orelse "");
         const item = stringProperty(json, "wikidataid") orelse "";
+        // An item that is another region's too is the wrong one for at
+        // least one of them: it gives neither a flag nor an endonym.
+        if (!ambiguous.contains(item) and item.len > 1 and item[0] == 'Q') {
+            b.features.items[feature].item = std.fmt.parseInt(u32, item[1..], 10) catch 0;
+        }
         if (ambiguous.contains(item)) {
             num_ambiguous += 1;
         } else if (region_endonyms.of(labels, item, name)) |label| {

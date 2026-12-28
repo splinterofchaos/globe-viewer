@@ -24,7 +24,7 @@
 
 const std = @import("std");
 
-pub const magic: [8]u8 = "GLOBE\x00\x00\x05".*;
+pub const magic: [8]u8 = "GLOBE\x00\x00\x06".*;
 pub const no_group: u32 = 0xFFFF_FFFF;
 
 pub const FeatureKind = enum(u32) {
@@ -101,6 +101,10 @@ pub const Feature = extern struct {
     /// What kind of division a region is, in English ("State", "Province");
     /// empty for anything else.
     type_name: Str,
+    /// The number of a region's Wikidata item (Q...), which its flag's
+    /// file is named by. 0 for anything else, and for a region that has
+    /// no item of its own.
+    item: u32,
 
     /// The code without its padding; empty for a sea or lake.
     pub fn codeText(feature: *const Feature) []const u8 {
