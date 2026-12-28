@@ -229,7 +229,7 @@ pub const Settings = struct {
 
     /// City markers and names; cities.zig.
     pub const Cities = struct {
-        show: bool = true,
+        show: bool = false,
         /// Whether a city is shown where it overlaps a country's or a
         /// region's name. When off, a city whose marker lies on such a
         /// name's glyphs is left out, and a city's name moves to a side of
