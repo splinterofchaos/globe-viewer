@@ -1043,6 +1043,9 @@ pub const Renderer = struct {
                 .camera_position = camera_position,
                 .viewport = viewport,
                 .relief_shape = .{ raise_scale, relief_level, style.depth_nudge * 3, 0 },
+                .line_light = .{ light[0], light[1], light[2], if (lit) ambient else -1 },
+                .line_lamp_color = lamp_color,
+                .line_room_up = room_up,
                 // In the order of `LineStyle`.
                 .colors = .{
                     dimmed(style.coast, full_brightness),

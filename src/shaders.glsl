@@ -1150,9 +1150,15 @@ void main() {
 // Each instance is one segment between two points on the sphere. The four
 // vertices of a quad are pushed out sideways in screen space, so lines keep
 // the same width in pixels at every zoom level.
+//
+// A line is ink on the map, and is lit as the map is: by the room and the
+// lamp as level ground at each of its ends would be (terrain_light(), less
+// the slopes, the cast shadows and the varnish's highlight, which a line a
+// pixel or two wide does not show).
 
 @vs line_vs
 @include_block globe
+@include_block surface_shading
 @include_block raised_relief
 
 layout(binding=0) uniform line_vs_params {
@@ -1160,6 +1166,12 @@ layout(binding=0) uniform line_vs_params {
     vec4 camera_position;
     vec4 viewport;       // xy = size in pixels
     vec4 relief_shape;   // as in fill_vs_params, so lines stay on the raised land
+    // As terrain_light()'s light, lamp_color and room_up, with the
+    // strength of the ambient light in line_light.w: -1 leaves the lines
+    // unlit.
+    vec4 line_light;
+    vec4 line_lamp_color;
+    vec4 line_room_up;
     // Per line style (coast, border, lake shore, border between regions):
     vec4 colors[4];
     vec4 half_widths[4]; // x = half the line's width in pixels
@@ -1178,6 +1190,11 @@ void main() {
     int style_index = int(style + 0.5);
     half_width = half_widths[style_index].x;
     line_color = colors[style_index];
+    if (line_light.w >= 0.0) {
+        vec3 ground = corner.x < 0.5 ? start_point : end_point;
+        float direct = max(dot(ground, normalize(line_light.xyz - ground)), 0.0);
+        line_color.rgb *= AMBIENT_COLOR * line_light.w + vec3(line_room_up.w * overhead_light(ground, line_room_up.xyz)) + line_lamp_color.rgb * mix(direct, 1.0, LAMP_BOUNCE);
+    }
 
     // Raise both ends exactly as the land's own vertices are raised.
     vec3 raised_start = raise(start_point, textureLod(sampler2D(line_heights, line_sampler), sphere_uv(start_point), relief_shape.y).r, relief_shape.x);
