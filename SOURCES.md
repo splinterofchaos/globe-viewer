@@ -287,7 +287,11 @@ Line Breaking Algorithm.
 
 Slopes are shaded by Lambert's cosine law. The glossy highlight of the
 globe's varnish is the Blinn-Phong lobe, weighted by Schlick's
-approximation of Fresnel reflectance. Cast shadows are ray marched
+approximation of Fresnel reflectance. Seen from far off, ground that is
+rough at a scale smaller than a pixel has a wider and dimmer highlight
+and softer shading: the variance of its slope is kept in a mipmap, as in
+Olano and Baker's LEAN mapping, and lowers the lobe's exponent as in
+Toksvig's method. Cast shadows are ray marched
 through the height field, skipping empty space with the maximum mipmap of
 Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams (1983).
 The mouse cursor's shadow is cast by shadow mapping, after Williams
@@ -299,12 +303,17 @@ shadows, sampled along Vogel's spiral.
 - Fernando, R. (2005). *Percentage-closer soft shadows*. ACM SIGGRAPH 2005
   Sketches. <https://doi.org/10.1145/1187112.1187153>
 - Lambert, J.H. (1760). *Photometria*.
+- Olano, M., and Baker, D. (2010). *LEAN mapping*. Symposium on
+  Interactive 3D Graphics and Games, 181-188.
+  <https://doi.org/10.1145/1730804.1730834>
 - Schlick, C. (1994). *An inexpensive BRDF model for physically-based
   rendering*. Computer Graphics Forum 13(3), 233-246.
   <https://doi.org/10.1111/1467-8659.1330233>
 - Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
   fast, accurate, and scalable dynamic height field rendering*. Symposium
   on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>
+- Toksvig, M. (2005). *Mipmapping normal maps*. Journal of Graphics
+  Tools 10(3), 65-71. <https://doi.org/10.1080/2151237X.2005.10129203>
 - Vogel, H. (1979). *A better way to construct the sunflower head*.
   Mathematical Biosciences 44(3-4), 179-189.
   <https://doi.org/10.1016/0025-5564(79)90080-4>

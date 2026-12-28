@@ -116,12 +116,15 @@ fn resize(gpa: Allocator, source: []const u8, source_size: [2]u32, dest_size: [2
     return dest;
 }
 
-/// The two textures made from the height map (heights_file.zig).
+/// The textures made from the height map (heights_file.zig).
 pub const HeightTextures = struct {
     /// Land heights and sea depths.
     heights: Texture,
     /// The highest ground round about each place; see highest_ground.zig.
     highest_ground: Texture,
+    /// How rough the ground is; see slope_variance.zig. Null until the
+    /// whole height map has been read.
+    slope_variance: ?Texture = null,
     /// How many of the height map's finest levels `heights` is without:
     /// its level 0 is the map's level `missing_levels`. Not 0 while only
     /// the coarse part of the file has been read.

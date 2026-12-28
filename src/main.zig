@@ -9,7 +9,8 @@
 //!   picking.zig    which country/sea/lake is at a longitude/latitude
 //!   renderer.zig   all drawing (shaders are in shaders.glsl)
 //!   texture.zig    images and the height map as GPU textures (with
-//!                  mipmap.zig and, for cast shadows, highest_ground.zig)
+//!                  mipmap.zig, for cast shadows highest_ground.zig, and
+//!                  for the ground's roughness slope_variance.zig)
 //!   lamp.zig       where the lamp that lights the terrain is
 //!   labels.zig     country names fitted to their countries (with
 //!                  skeleton.zig for each country's medial axis,
@@ -492,6 +493,13 @@ fn loadCoarseHeights() !void {
 /// Takes the whole height map from its loader in the frame it is ready.
 fn finishLoadingHeights() void {
     const loader = &(app.heights_loader orelse return);
+    // The ground's roughness is small, and goes to the GPU as soon as the
+    // loader's thread has made it.
+    if (loader.thread == null) if (loader.whole) |*whole| if (whole.slope_variance) |chain| {
+        app.renderer.terrain.?.slope_variance = texture.fromHeights(chain);
+        chain.deinit(app.gpa);
+        whole.slope_variance = null;
+    };
     if (loader.poll(sapp.getEnvironment().d3d11, style.upload_bytes_per_frame)) |heights| {
         const terrain = &app.renderer.terrain.?;
         terrain.heights.deinit();

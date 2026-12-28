@@ -781,12 +781,14 @@ pub const Renderer = struct {
         // shaders want it in the world's.
         const light = math.toFloat4(axes.toWorld(lamp_zig.position(render.lamp_direction, render.lamp_height)), 0);
         const lamp_color = math.toFloat4(render.lamp_color orelse .{ 1, 1, 1 }, 0);
-        // The highlight of the globe's varnish; see terrain_light() in shaders.glsl.
-        const varnish = [4]f32{ narrow(@max(render.specular_strength, 0)), narrow(@max(render.specular_exponent, 1)), 0, 0 };
+        // The highlight of the globe's varnish, and the ground's roughness
+        // where it has been made; see terrain_light() in shaders.glsl.
+        const units_per_radius: f32 = if (terrain.slope_variance != null) style.earth_radius_m / 65535.0 else 0;
+        const varnish = [4]f32{ narrow(@max(render.specular_strength, 0)), narrow(@max(render.specular_exponent, 1)), units_per_radius, highest_first_level };
         // The varnish is the printed map's. The picture from space is of
         // the Earth itself, where water mirrors the light and land does
         // not: the land loses the highlight as far as it is the picture's.
-        const land_varnish = [4]f32{ varnish[0] * (1 - picture_share), varnish[1], 0, 0 };
+        const land_varnish = [4]f32{ varnish[0] * (1 - picture_share), varnish[1], varnish[2], varnish[3] };
 
         // Raised relief: how far land is pushed out and the sea floor sunk,
         // in globe radii per unit of the heights texture (which spans
@@ -847,6 +849,7 @@ pub const Renderer = struct {
             bindings.index_buffer = mesh.indices;
             bindings.views[shd.VIEW_land_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_land_highest_ground] = terrain.highest_ground.view;
+            bindings.views[shd.VIEW_land_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
             bindings.views[shd.VIEW_shape_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_land_cursor_shadow_map] = cursor_shadow_map;
             bindings.samplers[shd.SMP_shape_sampler] = r.map_sampler;
@@ -951,6 +954,7 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
             bindings.views[shd.VIEW_heights] = terrain.heights.view;
             bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
+            bindings.views[shd.VIEW_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
             bindings.views[shd.VIEW_cursor_shadow_map] = cursor_shadow_map;
             bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
             bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;

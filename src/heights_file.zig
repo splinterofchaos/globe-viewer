@@ -19,6 +19,7 @@
 const std = @import("std");
 const mipmap = @import("mipmap.zig");
 const highest_ground = @import("highest_ground.zig");
+const slope_variance = @import("slope_variance.zig");
 const Allocator = std.mem.Allocator;
 const Chain = mipmap.Chain(u16);
 
@@ -137,11 +138,25 @@ pub fn readCoarse(gpa: Allocator, io: std.Io, file: std.Io.File) !Coarse {
     };
 }
 
-/// The whole chain of the heights, for fine_levels.zig.
-pub const Whole = Chain;
+/// The globe's radius in the heights' unit, which is a metre.
+const radius = 6_371_000.0;
+
+/// The whole chain of the heights, for fine_levels.zig, and what is made
+/// from all of it.
+pub const Whole = struct {
+    heights: Chain,
+    /// How rough the ground is, from level `coarse_level` of the heights
+    /// on (slope_variance.zig). Whoever takes it sets this to null.
+    slope_variance: ?Chain,
+
+    pub fn deinit(whole: Whole, gpa: Allocator) void {
+        whole.heights.deinit(gpa);
+        if (whole.slope_variance) |chain| chain.deinit(gpa);
+    }
+};
 
 pub fn pyramid(whole: Whole) mipmap.Pyramid {
-    return .of(whole);
+    return .of(whole.heights);
 }
 
 /// The whole chain of the heights: the fine levels from the file, and the
@@ -153,7 +168,9 @@ pub fn readWhole(gpa: Allocator, io: std.Io, file: std.Io.File, coarse: Coarse) 
     errdefer gpa.free(pixels);
     try readAt(io, file, std.mem.sliceAsBytes(pixels[0..fine_pixels]), parts.fine.at);
     @memcpy(pixels[fine_pixels..], coarse.heights.pixels);
-    return .{ .pixels = pixels, .size = .{ coarse.head.width, coarse.head.height }, .num_levels = coarse.head.num_levels, .channels = 1 };
+    const heights: Chain = .{ .pixels = pixels, .size = .{ coarse.head.width, coarse.head.height }, .num_levels = coarse.head.num_levels, .channels = 1 };
+    // Without it the ground is lit as if it were smooth.
+    return .{ .heights = heights, .slope_variance = slope_variance.build(gpa, heights, coarse.head.coarse_level, radius) catch null };
 }
 
 fn readAt(io: std.Io, file: std.Io.File, buffer: []u8, offset: u64) !void {

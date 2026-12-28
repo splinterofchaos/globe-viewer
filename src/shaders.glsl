@@ -154,11 +154,24 @@ bool behind_globe(vec3 point, vec3 camera) {
 // faces half way between the lamp and the eye. The highlight is the lamp's
 // light too, so shadows put it out as they do the rest.
 //
+// Seen from far off, a pixel of the screen covers ridges and valleys that
+// the level of the heights it is lit from has averaged away. They are not
+// lost to the light: slope_variance.zig keeps how much the ground's slope
+// varies inside each pixel of a level, and the pixel is lit as that many
+// small slopes, normally distributed about its own. Over rough ground the
+// highlight is wider and dimmer by it, as a matt surface's is, and the edge
+// between slopes the lamp reaches and those it does not is soft; over
+// smooth ground nothing changes.
+//
 // The mouse cursor is lit by the same lamp, and its shadow falls on the
 // same surface: see cursor_light().
 //
 // The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
-// Photometria. The highlight is the Blinn-Phong lobe: Blinn, J.F. (1977).
+// Photometria. The ground's roughness widens the highlight as in LEAN
+// mapping: Olano, M., and Baker, D. (2010). LEAN mapping. Symposium on
+// Interactive 3D Graphics and Games; and Toksvig, M. (2005). Mipmapping
+// normal maps. Journal of Graphics Tools 10(3). The highlight is the
+// Blinn-Phong lobe: Blinn, J.F. (1977).
 // Models of light reflection for computer synthesized pictures. SIGGRAPH
 // '77. How much the varnish mirrors, by the angle the light strikes it at,
 // is Schlick's approximation of Fresnel's equations: Schlick, C. (1994). An
@@ -169,9 +182,11 @@ bool behind_globe(vec3 point, vec3 camera) {
 // surface_shading blocks and defines
 //     float terrain_height(vec2 uv, float level)
 //     float terrain_highest(vec2 uv, float level)
+//     float terrain_roughness(vec2 uv, float level)
 //     vec2 cursor_occluder(vec2 at)
-// to read its heights texture, its highest-ground texture and the cursor's
-// shadow map, and has among its uniforms camera_position and the five
+// to read its heights texture, its highest-ground texture, its roughness
+// texture and the cursor's shadow map, and has among its uniforms
+// camera_position and the five
 // cursor_ vectors that cursor_light() describes.
 @block terrain_lighting
 // The most looks at the ground one pixel's shadow ray may take.
@@ -196,12 +211,11 @@ const int FINE_STEPS = 4;
 const float VARNISH_REFLECTANCE = 0.04;
 // The height of the highlight's lobe at a "Specular strength" of 1.
 const float VARNISH_STRENGTH = 10.0;
-// The varnish is a film that fills the fine grain of the relief and follows
-// only its broad shape: its normal is the ground's this many levels of the
-// heights coarser than the one the ground is lit by. (With the ground's own
-// normal, each pixel's slope mirrors the lamp or does not, and the highlight
-// breaks up into glitter.)
-const float VARNISH_LEVELLING = 4.0;
+// The level of the heights that the roughness texture's first level is of
+// (heights_file.zig's coarse_level), and the standard deviation of the
+// slope that its largest value stands for (slope_variance.zig's span).
+const float ROUGHNESS_FIRST_LEVEL = 3.0;
+const float ROUGHNESS_SPAN = 2.0;
 
 // The direction toward the lamp from `point` of the globe, in world space.
 // light.xyz is where the lamp is: a point of light at some height above
@@ -564,7 +578,10 @@ vec3 ground_normal(vec2 uv, float level, vec4 terrain, vec4 heights_size) {
 // varnish:      x = the strength of the varnish's highlight ("Specular
 //               strength": 0 is a matt globe); y = the exponent of the
 //               highlight's lobe ("Specular exponent": the higher, the
-//               smaller and sharper the highlight)
+//               smaller and sharper the highlight); z = how many of the
+//               heights' units a globe radius is, or 0 while there is no
+//               roughness texture; w = the level of the heights texture
+//               that the roughness texture's first level is of
 // terrain:      x and y as for ground_radius(), z as for sunlight(),
 //               w = the ambient light's share of the light on level ground
 // heights_size: xy = the size of the heights texture; z = 0 when there is
@@ -581,12 +598,36 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
     vec3 normal = ground_normal(uv, level, terrain, heights_size);
     normal = fine_normal(normal, uv, lat, terrain, heights_size);
 
+    // The variance of the slope inside this pixel: of the ground as it is
+    // drawn, raised or sunk. The texture has it from its first level on.
+    // Between that level and the heights' finest, where there is none, it
+    // goes as the share of the relief that is smaller than a pixel: each
+    // level of the heights halves what is left of it.
+    float variance = 0.0;
+    if (varnish.z > 0.0) {
+        float raised = (terrain_height(uv, level) > SEA_LEVEL ? terrain.x : terrain.y) * varnish.z;
+        float deviation = terrain_roughness(uv, level - varnish.w) * ROUGHNESS_SPAN * raised;
+        float map_level = level + ROUGHNESS_FIRST_LEVEL - varnish.w;
+        float share = min((1.0 - exp2(-map_level)) / (1.0 - exp2(-ROUGHNESS_FIRST_LEVEL)), 1.0);
+        variance = deviation * deviation * share;
+    }
+
     // The lamp's light: by how squarely the surface faces the lamp, and
     // only as far as nothing is in the way: the cursor (the cheaper to
     // ask), then the mountains.
-    float direct = max(dot(normal, light_from_ground), 0.0);
-    if (direct > 0.0) direct *= cursor_light(point, uv, toward_light, terrain);
-    if (direct > 0.0) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
+    //
+    // A pixel's slopes face the lamp by the cosine of Lambert's law each,
+    // cut off at zero for those turned from it. Their mean is that of a
+    // normal distribution cut off at zero, which is nearly
+    // (x + sqrt(x * x + 2/pi * s * s)) / 2 for a mean x and a standard
+    // deviation s. The roughness does not shorten the normal, as it would
+    // on the ground itself: relief that is not drawn does not darken the
+    // map either.
+    float facing = dot(normal, light_from_ground) / normal.z;
+    float spread = 0.5 * variance * dot(light_from_ground.xy, light_from_ground.xy);
+    float direct = 0.5 * (facing + sqrt(facing * facing + 2.0 / PI * spread)) * normal.z;
+    if (direct > 1e-4) direct *= cursor_light(point, uv, toward_light, terrain);
+    if (direct > 1e-4) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
 
     vec3 ambient = AMBIENT_COLOR * terrain.w;
     vec3 lamp = lamp_color.rgb * (vec3(1.0) - ambient);
@@ -595,8 +636,11 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
         vec3 eye_from_ground = east_north_up(normalize(camera - point), point);
         vec3 halfway = normalize(light_from_ground + eye_from_ground);
         float mirrored = VARNISH_REFLECTANCE + (1.0 - VARNISH_REFLECTANCE) * pow(1.0 - max(dot(eye_from_ground, halfway), 0.0), 5.0);
-        vec3 film = ground_normal(uv, level + VARNISH_LEVELLING, terrain, heights_size);
-        float lobe = VARNISH_STRENGTH * varnish.x * pow(max(dot(film, halfway), 0.0), varnish.y);
+        // The lobe's own width, as a variance of the slope along each
+        // axis, is one over its exponent; the ground's is half of
+        // `variance` along each. The wider lobe is as much lower.
+        float exponent = 1.0 / (1.0 / varnish.y + 0.5 * variance);
+        float lobe = VARNISH_STRENGTH * varnish.x * exponent / varnish.y * pow(max(dot(normal, halfway), 0.0), exponent);
         lit += lamp * (direct * mirrored * lobe);
     }
     return lit;
@@ -759,6 +803,7 @@ layout(binding=0) uniform sphere_params {
 layout(binding=1) uniform texture2D heights;        // land heights and sea depths
 layout(binding=2) uniform texture2D highest_ground; // see highest_ground.zig
 layout(binding=4) uniform texture2D cursor_shadow_map; // see cursor_light()
+layout(binding=10) uniform texture2D slope_variance; // see slope_variance.zig
 layout(binding=0) uniform sampler map_sampler;
 layout(binding=2) uniform sampler cursor_sampler;
 
@@ -767,6 +812,9 @@ float terrain_height(vec2 uv, float level) {
 }
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(highest_ground, map_sampler), uv, level).r;
+}
+float terrain_roughness(vec2 uv, float level) {
+    return textureLod(sampler2D(slope_variance, map_sampler), uv, level).r;
 }
 vec2 cursor_occluder(vec2 at) {
     return textureLod(sampler2D(cursor_shadow_map, cursor_sampler), at, 0.0).rg;
@@ -1014,6 +1062,7 @@ layout(binding=1) uniform fill_fs_params {
 layout(binding=0) uniform texture2D land_heights;
 layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
 layout(binding=4) uniform texture2D land_cursor_shadow_map; // see cursor_light()
+layout(binding=10) uniform texture2D land_slope_variance; // see slope_variance.zig
 layout(binding=0) uniform sampler land_sampler;
 layout(binding=2) uniform sampler land_cursor_sampler;
 
@@ -1022,6 +1071,9 @@ float terrain_height(vec2 uv, float level) {
 }
 float terrain_highest(vec2 uv, float level) {
     return textureLod(sampler2D(land_highest_ground, land_sampler), uv, level).r;
+}
+float terrain_roughness(vec2 uv, float level) {
+    return textureLod(sampler2D(land_slope_variance, land_sampler), uv, level).r;
 }
 vec2 cursor_occluder(vec2 at) {
     return textureLod(sampler2D(land_cursor_shadow_map, land_cursor_sampler), at, 0.0).rg;
