@@ -159,9 +159,6 @@ const App = struct {
     /// The country that is drawn as entered, and how far (0 to 1). It
     /// follows `entered`: one country fades out before the next fades in.
     entered_shown: ?[4]u8 = null,
-    /// The entered country for whose regions' names the glyph atlas was
-    /// started again (`layOutRegionNames`).
-    atlas_emptied_for: ?[4]u8 = null,
     entered_amount: f32 = 0,
     /// The cap height of the largest name among that country's regions
     /// that has been laid out so far, in radians of arc.
@@ -258,6 +255,8 @@ const App = struct {
     /// already on screen. While it runs, `name_font`'s atlas and
     /// `name_vertices` are its own.
     names_thread: ?std.Thread = null,
+    /// The thread has drawn every name's glyphs in the font in use.
+    glyphs_drawn: bool = false,
     /// Set by that thread when it has finished.
     names_done: std.atomic.Value(bool) = .init(false),
     /// The countries as that thread prepared them, until `countries` takes them.
@@ -386,7 +385,7 @@ fn start() !void {
     app.places = try places_zig.list(app.arena, app.meshes[1].world, app.regions, towns);
 
     app.names_arena = .init(app.gpa);
-    app.region_names = try .init(app.gpa, app.arena, app.regions);
+    app.region_names = try .init(app.gpa, app.io, app.regions);
 
     // The map works without the height map (smooth and unlit).
     loadCoarseHeights() catch |err| std.log.err("could not use the height map: {s}", .{@errorName(err)});
@@ -584,9 +583,18 @@ const country_fills = fills: {
 /// changed (at start-up, or from the menu).
 fn syncNames() void {
     if (!takeNamesLaidOutApart()) return;
+    if (app.menu.atlases_deletion_requested) {
+        app.menu.atlases_deletion_requested = false;
+        deleteKeptAtlases();
+        // The font is loaded again, with an empty atlas.
+        app.name_font_name = "";
+        app.names_shown = null;
+    }
     const wanted = app.settings.names;
     const regions_wanted = app.settings.regions.names;
     if (app.names_shown) |shown| if (shown.sameAs(wanted) and regions_wanted == app.region_names_shown) return;
+    // The names are laid out again, and the font may be another.
+    dropRegionNames();
     app.names_shown = wanted;
     app.region_names_shown = regions_wanted;
     if (!wanted.show) return;
@@ -608,9 +616,9 @@ fn syncNames() void {
     // With no font at all (not even the previous one) there are no names.
     const font = if (app.name_font) |*loaded| loaded else return;
 
-    startRegionNames();
     if (font_changed) {
         app.names_done.store(false, .release);
+        app.glyphs_drawn = false;
         if (std.Thread.spawn(.{}, layOutNamesApart, .{ font, wanted })) |thread| {
             app.names_thread = thread;
             return;
@@ -624,6 +632,16 @@ fn syncNames() void {
 fn layOutNamesApart(font: *SdfFont, wanted: Settings.Names) void {
     defer app.names_done.store(true, .release);
     layOutNames(font, wanted);
+}
+
+/// Runs on the names' thread, once the countries' names are shown: draws
+/// every glyph that any name in the map data can need, so that entering a
+/// country or changing the display name finds them all in the atlas. Quick
+/// when the atlas kept from an earlier run has them.
+fn drawGlyphsApart(font: *SdfFont) void {
+    defer app.names_done.store(true, .release);
+    labels.drawGlyphs(app.meshes[1].world, font.forLabels());
+    labels.drawGlyphs(app.regions, font.forLabels());
     font.save();
 }
 
@@ -634,8 +652,16 @@ fn takeNamesLaidOutApart() bool {
     if (!app.names_done.load(.acquire)) return false;
     thread.join();
     app.names_thread = null;
-    if (app.name_font) |*font| showNames(font, app.names_shown.?, true);
-    return true;
+    const font = if (app.name_font) |*loaded| loaded else return true;
+    if (app.glyphs_drawn) {
+        font.upload();
+        return true;
+    }
+    showNames(font, app.names_shown.?, true);
+    app.glyphs_drawn = true;
+    app.names_done.store(false, .release);
+    app.names_thread = std.Thread.spawn(.{}, drawGlyphsApart, .{font}) catch return true;
+    return false;
 }
 
 /// Hands names that have been laid out to the renderer.
@@ -678,49 +704,49 @@ const name_colors: labels.Colors = .{
     .bounds = style.toBytes(style.name_bounds),
 };
 
-/// How long a frame may spend laying out regions' names, in milliseconds.
-const region_names_budget_ms = 4;
+/// The country whose regions' names are laid out: the one drawn as
+/// entered, and with none entered the one the cursor is on, so that its
+/// names are ready by the time a click enters it.
+fn regionNamesCountry() ?[4]u8 {
+    if (!app.region_names_shown or !app.settings.names.show) return null;
+    if (app.entered_shown) |code| return code;
+    const hit = app.hovered orelse return null;
+    const feature = app.meshes[1].world.features[hit.feature];
+    return if (feature.kind == .country) feature.code else null;
+}
 
-/// Has the names of the regions of the country that is drawn as entered
-/// laid out from the first, a few in each frame (`layOutRegionNames`).
-fn startRegionNames() void {
-    app.region_names.startAgain(if (app.region_names_shown and app.settings.names.show) app.entered_shown else null);
+/// Stops the regions' names being laid out and forgets the ones that have
+/// been. To be called before anything else uses the names' font.
+fn dropRegionNames() void {
+    app.region_names.clear();
     app.renderer.clearRegionLabels();
     app.largest_region_name = 0;
 }
 
-/// Lays out a few more of the regions' names, until all have been.
-fn layOutRegionNames() void {
+/// Has the names of the regions of the country that wants them laid out
+/// (regions.zig does it on a thread of its own), and gives the renderer the
+/// ones laid out since the last frame.
+fn syncRegionNames() void {
     const names = &app.region_names;
-    if (names.done() or app.names_thread != null) return;
+    // The names' thread has the font while it runs.
+    if (app.names_thread != null) return;
     const font = if (app.name_font) |*loaded| loaded else return;
-    if (app.atlas_emptied_for != null and !std.meta.eql(app.atlas_emptied_for, app.entered_shown)) app.atlas_emptied_for = null;
-    if (font.full) {
-        // The atlas, which is kept from one run to the next, has filled up
-        // with the glyphs of regions shown before. It is started again
-        // with the countries' names and then this country's regions; once
-        // for a country, in case its regions alone are too many.
-        if (app.atlas_emptied_for != null) return;
-        app.atlas_emptied_for = app.entered_shown;
-        font.startAgain();
-        startRegionNames();
-        layOutNames(font, app.names_shown.?);
-        showNames(font, app.names_shown.?, false);
-        return;
-    }
+    // Names laid out for a country stay until another country wants them.
+    if (regionNamesCountry()) |code| if (!std.meta.eql(names.code, @as(?[4]u8, code))) {
+        dropRegionNames();
+        const view = if (app.flight) |flight| flight.to else app.camera;
+        const middle: [2]f32 = .{ @floatCast(std.math.radiansToDegrees(view.lon)), @floatCast(std.math.radiansToDegrees(view.lat)) };
+        names.start(code, middle, font.forLabels(), app.settings.names, name_colors);
+    };
 
-    const began = stm.now();
-    while (!names.done() and stm.ms(stm.since(began)) < region_names_budget_ms) {
-        const cap_height = (names.step(font.forLabels(), app.settings.names, name_colors) catch break) orelse continue;
-        // The country's own name gives way to the largest of its regions' names.
-        app.largest_region_name = @max(app.largest_region_name, cap_height);
-        if (font.full) {
-            std.log.warn("the font atlas is too small for all the regions' names; some are left out", .{});
-            break;
-        }
-    }
-    for (names.finished()) |chunk| app.renderer.addRegionLabels(app.gpa, chunk) catch {};
-    font.upload();
+    const new = names.take() catch return;
+    // A glyph the atlas lacked has been drawn into it, if the names'
+    // thread could not draw them all beforehand.
+    if (names.worker == null) font.upload();
+    if (new.len == 0) return;
+    app.renderer.addRegionLabels(app.gpa, new) catch {};
+    // The country's own name gives way to the largest of its regions' names.
+    for (new) |vertex| app.largest_region_name = @max(app.largest_region_name, vertex.size);
 }
 
 /// Makes the names' font from the font file of that name.
@@ -762,6 +788,18 @@ fn loadNameFont(name: []const u8, country_fonts: []const Settings.Names.CountryF
         }
     }
     return error.FontNotFound;
+}
+
+/// Deletes every glyph atlas kept between runs (`SdfFont.save`).
+fn deleteKeptAtlases() void {
+    const path = std.fs.path.join(app.gpa, &.{ app.exe_dir, "cache" }) catch return;
+    defer app.gpa.free(path);
+    const folder = std.Io.Dir.cwd().openDir(app.io, path, .{ .iterate = true }) catch return;
+    defer folder.close(app.io);
+    var entries = folder.iterate();
+    while (entries.next(app.io) catch null) |entry| {
+        if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".sdf")) folder.deleteFile(app.io, entry.name) catch {};
+    }
 }
 
 /// Says which countries keep their English names (seen in a debug build's
@@ -807,6 +845,7 @@ fn onCleanup() callconv(.c) void {
     };
     saveSettings();
     // Glyphs that came later (regions' names, another display name) are kept too.
+    app.region_names.stop();
     if (app.names_thread == null) if (app.name_font) |*font| font.save();
     sg.shutdown();
 }
@@ -1205,7 +1244,7 @@ fn onFrame() callconv(.c) void {
     }
 
     syncNames();
-    layOutRegionNames();
+    syncRegionNames();
     const cursor_drawn = syncCursor(dt);
     app.font.upload();
     const entered = enteredFrame();
@@ -1408,11 +1447,9 @@ fn updateEntered(dt: f32) void {
         std.log.err("could not show the regions of a country: {s}", .{@errorName(err)});
         app.entered = null;
         app.entered_shown = null;
-        startRegionNames();
         return;
     };
     app.entered_shown = wanted;
-    startRegionNames();
 }
 
 /// The country a place is in, or is: the one that going to the place enters.
@@ -1537,17 +1574,18 @@ fn update(dt: f64) void {
     }
 
     // What is the cursor on? Names always come from the detailed map, so
-    // that small seas and countries can be found from far away too.
+    // that small seas and countries can be found from far away too. It is
+    // wanted for the name tag and for `regionNamesCountry`.
     app.hovered = null;
     app.hovered_region = null;
-    if (app.settings.tooltip.enabled and app.grabbed == null and !overMenu()) {
+    if (app.grabbed == null and !overMenu()) {
         if (cursor()) |at| if (camera.pick(at, aspect())) |point| {
             const lon_lat = camera_zig.toLonLatDegrees(point);
             const world = app.meshes[1].world;
             app.hovered = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
             // In the country that has been entered, the region is named too.
             const regions = app.settings.regions;
-            if (app.hovered) |hit| if (app.entered_shown) |code| if (regions.in_name_tag) {
+            if (app.hovered) |hit| if (app.entered_shown) |code| if (regions.in_name_tag and app.settings.tooltip.enabled) {
                 const feature = world.features[hit.feature];
                 if (feature.kind == .country and std.mem.eql(u8, &feature.code, &code)) {
                     app.hovered_region = picking.pickRegion(app.regions, code, @floatCast(lon_lat[0]), @floatCast(lon_lat[1]));
@@ -1599,7 +1637,7 @@ fn drawCities(dt: f32) void {
             names = .{
                 .vertices = app.name_vertices.items,
                 // The regions' names that the renderer draws.
-                .regions = if (shown != null) app.region_names.chunks.items else &.{},
+                .regions = if (shown != null) app.region_names.taken.items else &.{},
                 .entered_owner = if (shown) |e| e.name_owner else -1,
                 .largest_region_name = app.largest_region_name,
                 .faded_opacity = if (app.region_names_shown) @floatCast(app.settings.regions.country_name_opacity) else 1,
@@ -1633,6 +1671,7 @@ fn enteredFrame() ?renderer_zig.Entered {
 
 /// Puts the name of what the cursor is on next to the cursor.
 fn drawNameTag() void {
+    if (!app.settings.tooltip.enabled) return;
     const hit = app.hovered orelse return;
     const mouse = mousePixels() orelse return;
     const world = app.meshes[1].world;

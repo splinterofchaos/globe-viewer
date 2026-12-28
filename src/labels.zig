@@ -582,6 +582,22 @@ fn writeName(country: Country, names: Names, font: Font, buffer: *[codepoints_zi
     return english[0..0];
 }
 
+/// Has the font draw the glyphs of every name in `world`, English and
+/// endonym, in capitals and not, so that no name laid out later waits for
+/// a glyph's picture.
+pub fn drawGlyphs(world: wf.World, font: Font) void {
+    var buffer: [codepoints_zig.longest]Codepoint = undefined;
+    var line: Line = .{};
+    for (world.features) |feature| {
+        for ([_]wf.Str{ feature.name, feature.endonym, feature.endonym_capitals }) |name| {
+            for ([_]bool{ false, true }) |capitals| {
+                const text = codepoints_zig.spell(&buffer, world.str(name), capitals);
+                if (text.len > 0) _ = font.write(feature.code, text, &line);
+            }
+        }
+    }
+}
+
 /// Sets out a country's endonym. False if it has none or the font cannot
 /// write all of it.
 pub fn writeEndonym(country: Country, capitals: bool, font: Font, line: *Line) bool {

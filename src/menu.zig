@@ -130,6 +130,9 @@ pub const Menu = struct {
     /// Set on the frame the Config section's "Sources and licences" button
     /// is clicked. The app opens that dialogue (sources.zig) and clears it.
     sources_requested: bool = false,
+    /// Set when the button that deletes the font atlases kept between
+    /// runs is pressed; the app clears it.
+    atlases_deletion_requested: bool = false,
 
     /// Where the menu was drawn last frame, so the app can tell whether a
     /// click belongs to the menu or to the globe.
@@ -259,7 +262,7 @@ pub const Menu = struct {
                 .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
-                .config => configSection(&column, settings, &menu.sources_requested),
+                .config => configSection(&column, settings, menu),
             }
             changed = changed or column.changed;
 
@@ -563,7 +566,7 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys. From the globe, + or Ctrl+V pastes the clipboard into it.");
 }
 
-fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bool) void {
+fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.number("Zoom speed", &settings.config.zoom_speed, .{ .min = 0.25, .max = 3 });
     column.toggle("Hide UI", &settings.config.hide_ui);
     if (settings.config.hide_ui) column.note("The gear and the magnifying glass show while the cursor is near the top-left corner.");
@@ -581,7 +584,8 @@ fn configSection(column: *ui.Column, settings: *Settings, sources_requested: *bo
         column.changed = true;
     }
     column.note("Settings are kept in settings.json, next to the program.");
+    if (column.button("Reset font atlases")) menu.atlases_deletion_requested = true;
     column.divider();
-    if (column.button(documents.title)) sources_requested.* = true;
+    if (column.button(documents.title)) menu.sources_requested = true;
     column.note("Credits and licences for the map data, height data, fonts, libraries and methods.");
 }

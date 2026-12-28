@@ -28,7 +28,7 @@ const Codepoint = codepoints_zig.Codepoint;
 const Faces = faces_zig.Faces;
 const Allocator = std.mem.Allocator;
 
-const atlas_size = 2048;
+const atlas_size = 4096;
 /// The size the glyphs are drawn at in the atlas.
 const em_pixels = 64;
 /// How many pixels beyond a glyph's outline its picture extends, which is
