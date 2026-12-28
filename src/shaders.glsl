@@ -1251,6 +1251,9 @@ void main() {
 // textured from a font atlas that stores, for each character, the distance
 // to its outline rather than its picture (see sdf_font.zig). Half and above
 // is inside the character.
+//
+// A name is ink printed on the map, under the varnish: its glyphs and their
+// halos are lit as the ground they lie on is, by terrain_light().
 
 @vs label_vs
 @include_block globe
@@ -1316,19 +1319,54 @@ void main() {
 @fs label_fs
 @include_block globe
 @include_block surface_shading
+@include_block equirect
 @include_block raised_relief
 
 layout(binding=1) uniform label_fs_params {
-    vec4 eye;  // the camera's position
+    vec4 camera_position;
     // x = the halo's strength, y = how far it is lightened toward white,
     // z = 1 to draw the halos and 0 to draw the glyphs
     vec4 halo;
     // rgb = a halo colour to use instead of the countries' own, when a = 1
     vec4 plain_halo;
     vec4 look; // see tone(): the halo is coloured as the land is
+    vec4 light;         // these seven: see terrain_light()
+    vec4 lamp_color;
+    vec4 varnish;
+    vec4 relief;
+    vec4 room_up;
+    vec4 terrain;
+    vec4 heights_size;
+    vec4 heights_tiles; // see fine_normal()
+    vec4 cursor_ray;    // these five: see cursor_light()
+    vec4 cursor_ground;
+    vec4 cursor_u;
+    vec4 cursor_v;
+    vec4 cursor_w;
 };
-layout(binding=1) uniform texture2D label_atlas;
-layout(binding=1) uniform sampler label_sampler;
+layout(binding=12) uniform texture2D label_ground_heights;
+layout(binding=1) uniform texture2D label_highest_ground; // see highest_ground.zig
+layout(binding=4) uniform texture2D label_cursor_shadow_map; // see cursor_light()
+layout(binding=10) uniform texture2D label_slope_variance; // see slope_variance.zig
+layout(binding=11) uniform texture2D label_atlas;
+layout(binding=3) uniform sampler label_ground_sampler;
+layout(binding=2) uniform sampler label_cursor_sampler;
+layout(binding=6) uniform sampler label_sampler;
+
+float terrain_height(vec2 uv, float level) {
+    return textureLod(sampler2D(label_ground_heights, label_ground_sampler), uv, level).r;
+}
+float terrain_highest(vec2 uv, float level) {
+    return textureLod(sampler2D(label_highest_ground, label_ground_sampler), uv, level).r;
+}
+float terrain_roughness(vec2 uv, float level) {
+    return textureLod(sampler2D(label_slope_variance, label_ground_sampler), uv, level).r;
+}
+vec2 cursor_occluder(vec2 at) {
+    return textureLod(sampler2D(label_cursor_shadow_map, label_cursor_sampler), at, 0.0).rg;
+}
+@include_block terrain_lighting
+
 in vec2 uv;
 in vec4 color;
 in vec4 halo_color;
@@ -1336,8 +1374,8 @@ in vec3 raised_position;
 out vec4 frag_color;
 
 // The halo is a soft patch of the country's own colour under each glyph,
-// which covers the shading of the mountains there, so that dark glyphs
-// are not lost among dark slopes. It is solid at a glyph's outline and
+// lightened, so that dark glyphs are not lost among dark slopes. It is
+// paint as the glyph is, and lit with it. It is solid at a glyph's outline and
 // fades out toward where the atlas holds HALO_REACH.
 //
 // Halos and glyphs are drawn in two goes, all the halos first: otherwise
@@ -1349,16 +1387,22 @@ void main() {
     // The triangles are flat, so between its corners a point can be a
     // little under the globe's surface; it is judged as if on it.
     vec3 on_surface = raised_position / min(length(raised_position), 1.0);
-    if (color.a < 0.004 || behind_globe(on_surface, eye.xyz)) discard;
+    if (color.a < 0.004 || behind_globe(on_surface, camera_position.xyz)) discard;
     float inside = texture(sampler2D(label_atlas, label_sampler), uv).r;
     // How much `inside` changes across one pixel: the width of a soft edge.
     float soft = max(fwidth(inside) * 0.75, 0.002);
+    vec3 point = normalize(raised_position);
+    vec2 map_dx, map_dy;
+    vec2 map_uv = equirect_uv(point, map_dx, map_dy);
+    float level = detail_level(map_dx, map_dy, heights_size.xy);
     if (halo.z < 0.5) {
-        frag_color = vec4(color.rgb, smoothstep(0.5 - soft, 0.5 + soft, inside) * color.a);
+        vec3 ink = terrain_light(color.rgb, point, map_uv, level, camera_position.xyz, light, lamp_color, varnish, relief, room_up, terrain, heights_size);
+        frag_color = vec4(ink, smoothstep(0.5 - soft, 0.5 + soft, inside) * color.a);
         return;
     }
     vec3 ground = mix(halo_color.rgb, plain_halo.rgb, plain_halo.a);
     ground = tone(mix(ground, vec3(1.0), halo.y), look);
+    ground = terrain_light(ground, point, map_uv, level, camera_position.xyz, light, lamp_color, varnish, relief, room_up, terrain, heights_size);
     float glow = smoothstep(HALO_REACH, HALO_SOLID, inside) * halo.x * halo_color.a;
     frag_color = vec4(ground, glow * color.a);
 }

@@ -1090,6 +1090,16 @@ pub const Renderer = struct {
             bindings.samplers[shd.SMP_label_heights_sampler] = r.map_sampler;
             bindings.views[shd.VIEW_label_atlas] = atlas.view;
             bindings.samplers[shd.SMP_label_sampler] = r.label_sampler;
+            // What the ink is lit with: as the land's fill.
+            bindings.views[shd.VIEW_label_ground_heights] = terrain.heights.view;
+            bindings.samplers[shd.SMP_label_ground_sampler] = r.map_sampler;
+            bindings.views[shd.VIEW_label_highest_ground] = terrain.highest_ground.view;
+            bindings.views[shd.VIEW_label_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
+            bindings.views[shd.VIEW_label_cursor_shadow_map] = cursor_shadow_map;
+            bindings.samplers[shd.SMP_label_cursor_sampler] = r.shadow_sampler;
+            bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
+            bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
+            bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
             const pixels_per_radian = frame.height / @as(f32, @floatCast(2 * @tan(Camera.fov_y / 2)));
             const smallest = narrow(names.smallest) * frame.dpi_scale;
             // The entered country's own name gives way only to names.
@@ -1107,13 +1117,26 @@ pub const Renderer = struct {
             };
             const plain = style.name_halo;
             var fs_params: shd.LabelFsParams = .{
-                .eye = camera_position,
+                .camera_position = camera_position,
                 .halo = .{ narrow(names.halo), style.name_halo_lightening, 1, 0 },
                 // Where the countries are not painted, a halo of their
                 // colours would make no sense. Over the satellite picture
                 // the names are as they are on the political map.
                 .plain_halo = .{ plain[0], plain[1], plain[2], if (land_painted) 0 else 1 },
                 .look = look,
+                .light = light,
+                .lamp_color = lamp_color,
+                .varnish = land_varnish,
+                .relief = relief,
+                .room_up = room_up,
+                .terrain = .{ raise_scale, sink_scale, relief_level, ambient },
+                .heights_size = heights_size,
+                .heights_tiles = heights_tiles,
+                .cursor_ray = cursor.ray,
+                .cursor_ground = cursor.ground,
+                .cursor_u = cursor.u,
+                .cursor_v = cursor.v,
+                .cursor_w = cursor.w,
             };
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);
             sg.applyBindings(bindings);
