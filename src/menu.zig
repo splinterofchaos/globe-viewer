@@ -341,7 +341,7 @@ fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.pictureChoice("Capital marker", @typeInfo(Settings.Cities.Mark).@"enum".fields.len, &mark, drawCapitalMark);
     cities.capital_mark = @enumFromInt(mark);
     column.toggle("Only display in selected region", &cities.only_in_entered_country);
-    column.number("Show sooner (zoom levels)", &cities.sooner, .{ .min = -3, .max = 3, .unit = .count });
+    column.number("Show sooner by zoom levels", &cities.sooner, .{ .min = -3, .max = 3, .unit = .count });
     column.dropdownEnum("Minimum population", &.{
         .{ .label = "Any" },
         .{ .label = "100,000" },
@@ -376,19 +376,19 @@ fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists) vo
     column.divider();
 
     column.number("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
-    column.number("Baseline end trim (of the width there)", &names.end_trim, .{ .max = 4 });
+    column.number("Baseline end trim", &names.end_trim, .{ .max = 4 });
     column.number("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
     column.number("Maximum turn per grapheme cluster", &names.max_turn_per_cluster, .{ .max = 45, .unit = .degrees });
     column.number("Maximum tilt from level", &names.max_tilt, .{ .max = 90, .unit = .degrees });
-    column.number("Height limit on a bend (of its radius)", &names.bend_limit, .{ .min = 0.1, .max = 1.5 });
+    column.number("Bend height limit", &names.bend_limit, .{ .min = 0.1, .max = 1.5 });
     column.number("Bounds overlap past the border", &names.overlap, .{ .max = 0.5 });
     column.number("Margin", &names.margin, .{ .max = 0.8 });
     column.number("Maximum cap height", &names.tallest, .{ .min = 0.05, .max = 1 });
     column.number("Weight of span against cap height", &names.span_weight, .{});
-    column.number("Maximum tracking (of cap height)", &names.max_tracking, .{ .max = 4 });
+    column.number("Maximum tracking in cap heights", &names.max_tracking, .{ .max = 4 });
     column.number("Maximum lines", &names.max_lines, .{ .min = 1, .max = 4, .unit = .count });
     column.number("Line break penalty", &names.line_break_penalty, .{});
-    column.number("Line gap (of cap height)", &names.line_gap, .{ .max = 1.5 });
+    column.number("Line gap in cap heights", &names.line_gap, .{ .max = 1.5 });
     column.number("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
@@ -531,7 +531,7 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.note("The shadow is cast by the lamp of Display, Graphics, Terrain lighting, which is off.");
     } else if (cursor.shadow) {
         // The occluder is the cursor made taller, from its hot spot.
-        column.number("Shadow exaggeration (height)", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
+        column.number("Shadow height exaggeration", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
     }
     if (cursor.model) {
         column.divider();
@@ -576,7 +576,7 @@ fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
 
 fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
-    column.number("Mid-flight climb (of the distance)", &search.climb, .{ .max = 1.5 });
+    column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });
     column.divider();
     var zoom: usize = @intFromEnum(search.zoom);
     column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);

@@ -1677,7 +1677,7 @@ void main() {
 // covers, and green is that times the height at which it does. Where the
 // cursor is on a ray more than once the map keeps the highest (the
 // pipeline blends by taking the maximum). The cursor is drawn once, made
-// taller ("Shadow exaggeration"): on the flat map that is the shadow the
+// taller ("Shadow height exaggeration"): on the flat map that is the shadow the
 // cursor as drawn would cast under a lamp that many times lower, a shear
 // of its true shadow, so it stays joined to the cursor where the cursor
 // meets the map.
@@ -1691,7 +1691,7 @@ layout(binding=0) uniform cursor_shadow_vs_params {
     vec4 along;
     vec4 toward;
     // xyz = the direction the cursor is tall in; w = how many times its
-    // height is added to it ("Shadow exaggeration" less one)
+    // height is added to it ("Shadow height exaggeration" less one)
     vec4 taller;
     // x = -1 where the first row of a texture is the top of what is drawn
     // into it, +1 where it is the bottom

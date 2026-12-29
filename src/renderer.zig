@@ -354,7 +354,7 @@ const CursorShadow = struct {
 
 /// The side of the cursor's shadow map, in pixels; matches
 /// CURSOR_SHADOW_MAP_SIZE in shaders.glsl. The map holds the cursor as
-/// the lamp sees it, stretched by "Shadow exaggeration (height)", so a
+/// the lamp sees it, stretched by "Shadow height exaggeration", so a
 /// large cursor's shadow is many pixels of the screen to one of the map,
 /// and no sharper than that. At this size (4 MB) a cursor of size 4 has
 /// more of the map's pixels than of the screen's.
