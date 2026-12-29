@@ -298,7 +298,8 @@ The mouse cursor's shadow is cast by shadow mapping, after Williams
 (1978), and its edge is softened by Fernando's percentage-closer soft
 shadows, sampled along Vogel's spiral. The motion blur of the opening
 flight takes its samples at moments that differ from pixel to pixel by
-Jimenez's interleaved gradient noise.
+Jimenez's interleaved gradient noise, and the cursor's soft shadow turns
+its samples by that noise.
 
 - Blinn, J.F. (1977). *Models of light reflection for computer synthesized
   pictures*. SIGGRAPH '77. <https://doi.org/10.1145/563858.563893>

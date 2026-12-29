@@ -416,6 +416,10 @@ float height_over_pole(vec2 uv, float level, float pixel) {
 //   Vogel, H. (1979). A better way to construct the sunflower head.
 //   Mathematical Biosciences 44(3-4), 179-189.
 //   https://doi.org/10.1016/0025-5564(79)90080-4
+//   Jimenez, J. (2014). Next generation post processing in Call of Duty:
+//   Advanced Warfare. Advances in Real-Time Rendering in Games, SIGGRAPH
+//   2014 course. (Interleaved gradient noise, which turns the samples.)
+//   https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/
 //
 // The cursor keeps its size on the screen, so lengths here are in pixels
 // as they are at the tip (the point of the ground under the hot spot),
@@ -441,7 +445,13 @@ const int CURSOR_SEARCH_SAMPLES = 24;
 const int CURSOR_SHADOW_SAMPLES = 32;
 // The side of the shadow map in pixels; matches `shadow_map_size` in
 // renderer.zig.
-const float CURSOR_SHADOW_MAP_SIZE = 128.0;
+const float CURSOR_SHADOW_MAP_SIZE = 1024.0;
+// The cursor's own share of the light's height for its penumbra (see
+// SHADOW_SOFTNESS): the cursor stands hundreds of pixels tall where a
+// mountain stands a few, and at the mountains' share its shadow's edge
+// would be tens of pixels wide. Matches `cursor_shadow_softness` in
+// renderer.zig.
+const float CURSOR_SHADOW_SOFTNESS = 0.03;
 
 // The nth of `count` points of Vogel's spiral in the unit disc.
 vec2 vogel_disc(int nth, int count) {
@@ -492,13 +502,20 @@ float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
     if (found == 0.0) return 1.0;
 
     // The penumbra widens with that height at the rate the mountains'
-    // shadows do, and is never narrower than the map's own pixels.
-    float soft = max(SHADOW_SOFTNESS * dot(point, light), SHADOW_NARROWEST);
-    float narrowest = 1.5 / (CURSOR_SHADOW_MAP_SIZE * min(per_pixel.x, per_pixel.y));
+    // shadows do, and is never narrower than the map's own pixels, nor
+    // than the screen's: a map finer than the screen would otherwise be
+    // sampled at points, and the shadow's edge would be jagged.
+    float soft = max(CURSOR_SHADOW_SOFTNESS * dot(point, light), SHADOW_NARROWEST);
+    float narrowest = max(1.5 / (CURSOR_SHADOW_MAP_SIZE * min(per_pixel.x, per_pixel.y)), 0.75);
     float penumbra = clamp(soft * (height / found) * cursor_ground.y, narrowest, max(cursor_ground.z, narrowest));
+    // The disc is turned by a different angle at each pixel (interleaved
+    // gradient noise), so that the steps between so few samples show as
+    // fine grain and not as bands along the shadow's edge.
+    float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    mat2 turned = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
     float covered = 0.0;
     for (int i = 0; i < CURSOR_SHADOW_SAMPLES; i++) {
-        vec2 occluder = cursor_occluder(at + vogel_disc(i, CURSOR_SHADOW_SAMPLES) * penumbra * per_pixel);
+        vec2 occluder = cursor_occluder(at + (turned * vogel_disc(i, CURSOR_SHADOW_SAMPLES)) * penumbra * per_pixel);
         if (occluder.y > clear_above * occluder.x) covered += occluder.x;
     }
     return 1.0 - covered / float(CURSOR_SHADOW_SAMPLES);
@@ -1632,7 +1649,10 @@ void main() {
 // cursor_light() reads: red is how much of the lamp's ray the cursor
 // covers, and green is that times the height at which it does. Where the
 // cursor is on a ray more than once the map keeps the highest (the
-// pipeline blends by taking the maximum).
+// pipeline blends by taking the maximum). The cursor is drawn twice: as
+// it is, and made taller ("Shadow exaggeration"). Made taller alone, what
+// overhangs the map (a boat's bow) is lifted clear of it, and the light
+// would pass beneath.
 
 @vs cursor_shadow_vs
 layout(binding=0) uniform cursor_shadow_vs_params {

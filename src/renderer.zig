@@ -351,10 +351,14 @@ const CursorShadow = struct {
 };
 
 /// The side of the cursor's shadow map, in pixels; matches
-/// CURSOR_SHADOW_MAP_SIZE in shaders.glsl.
-const shadow_map_size = 128;
-/// Match SHADOW_SOFTNESS and SHADOW_NARROWEST in shaders.glsl.
-const shadow_softness = 0.12;
+/// CURSOR_SHADOW_MAP_SIZE in shaders.glsl. The map holds the cursor as
+/// the lamp sees it, stretched by "Shadow exaggeration (height)", so a
+/// large cursor's shadow is many pixels of the screen to one of the map,
+/// and no sharper than that. At this size (4 MB) a cursor of size 4 has
+/// more of the map's pixels than of the screen's.
+const shadow_map_size = 1024;
+/// Match CURSOR_SHADOW_SOFTNESS and SHADOW_NARROWEST in shaders.glsl.
+const cursor_shadow_softness = 0.03;
 const shadow_narrowest = 0.015;
 /// How much higher than the ground the cursor must be to shade it, in
 /// pixels: the shadow map's heights are only so exact.
@@ -704,7 +708,7 @@ pub const Renderer = struct {
         // the model as drawn has it, not widened by the exaggeration: a
         // pole's shadow would otherwise fade out long before it reached
         // its flag's.
-        const soft = @max(shadow_softness * elevation, shadow_narrowest);
+        const soft = @max(cursor_shadow_softness * elevation, shadow_narrowest);
         const widest = @max(@min(soft * tallest / elevation, 0.5 * @max(half[0], half[1])), 1);
         // The map has that much room around the model for the penumbra.
         const extent = [2]f64{ half[0] + widest + 1, half[1] + widest + 1 };
@@ -724,17 +728,20 @@ pub const Renderer = struct {
         bindings.vertex_buffers[0] = r.cursor_vertices;
         bindings.views[shd.VIEW_caster_picture] = (r.cursor_picture orelse r.blank_map).view;
         bindings.samplers[shd.SMP_caster_sampler] = r.cursor_sampler;
-        const params: shd.CursorShadowVsParams = .{
-            .across = math.toFloat4(u_axis, u_offset),
-            .along = math.toFloat4(v_axis, v_offset),
-            .toward = math.toFloat4(light, height_offset),
-            .taller = math.toFloat4(cursor.tall, narrow(taller - 1)),
-            .target = .{ if (sg.queryFeatures().origin_top_left) -1 else 1, 0, 0, 0 },
-        };
         sg.applyPipeline(r.cursor_shadow_pipeline);
         sg.applyBindings(bindings);
-        sg.applyUniforms(shd.UB_cursor_shadow_vs_params, sg.asRange(&params));
-        sg.draw(0, count, 1);
+        // As it is drawn, then made taller: see the cursor_shadow program.
+        for ([2]f64{ 1, taller }) |times| {
+            const params: shd.CursorShadowVsParams = .{
+                .across = math.toFloat4(u_axis, u_offset),
+                .along = math.toFloat4(v_axis, v_offset),
+                .toward = math.toFloat4(light, height_offset),
+                .taller = math.toFloat4(cursor.tall, narrow(times - 1)),
+                .target = .{ if (sg.queryFeatures().origin_top_left) -1 else 1, 0, 0, 0 },
+            };
+            sg.applyUniforms(shd.UB_cursor_shadow_vs_params, sg.asRange(&params));
+            sg.draw(0, count, 1);
+        }
         sg.endPass();
 
         // The land and sea look the map up by a point's offset from the
