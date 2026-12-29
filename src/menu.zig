@@ -70,6 +70,9 @@ pub const Lists = struct {
     /// The countries, in the order of their English names.
     countries: []const Country = &.{},
     country_options: []const ui.Option = &.{},
+    /// Whether the flag's pole is a model: the settings that only shape
+    /// the built pole are not offered then.
+    pole_modelled: bool = false,
     /// For the lists among the settings, which the menu makes anew to
     /// change.
     arena: std.mem.Allocator = undefined,
@@ -260,7 +263,7 @@ pub const Menu = struct {
             };
             switch (section) {
                 .display => displaySection(&column, settings, lists, &menu.groups),
-                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting),
+                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists.pole_modelled),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
                 .startup => startupSection(&column, &settings.startup, &settings.config),
@@ -515,7 +518,7 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
 
 /// The cursor over the globe: its model, and the shadow that the terrain's
 /// lamp makes it cast.
-fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool) void {
+fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, pole_modelled: bool) void {
     column.toggle("Model cursor", &cursor.model);
     column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
@@ -540,10 +543,13 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
 
         column.heading("Flag");
         const model = @import("cursor_model.zig");
-        column.number("Pole height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
-        column.number("Pole diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
-        column.number("Pole top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
-        column.number("Pole taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+        // A model has its own shaft, and its own place for the cleat.
+        if (!pole_modelled) {
+            column.number("Pole height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
+            column.number("Pole diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
+            column.number("Pole top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
+            column.number("Pole taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+        }
         column.toggle("Finial", &cursor.finial);
         column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
         column.compass("Halyard side", &cursor.halyard_side);
@@ -553,7 +559,7 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
         column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
         column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
-        column.number("Halyard cleat height", &cursor.cleat_height, .{ .max = @import("cursor_model.zig").highest_cleat, .unit = .percent });
+        if (!pole_modelled) column.number("Halyard cleat height", &cursor.cleat_height, .{ .max = @import("cursor_model.zig").highest_cleat, .unit = .percent });
         column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
         column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
 

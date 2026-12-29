@@ -414,6 +414,7 @@ fn start() !void {
         if (feature.kind == .country) try countries.append(app.arena, .{ .name = app.meshes[1].world.str(feature.name), .code = std.mem.sliceTo(&feature.code, 0) });
     }
     app.menu_lists = try .init(app.arena, app.fonts, app.country_fonts, countries.items);
+    app.menu_lists.pole_modelled = app.pole_model != null;
     app.places = try places_zig.list(app.arena, app.meshes[1].world, app.regions, towns);
 
     app.names_arena = .init(app.gpa);
