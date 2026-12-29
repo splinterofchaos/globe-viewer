@@ -370,9 +370,10 @@ const fastest_trim = 260.0;
 const draught = 3.0;
 const heave = 1.3;
 /// How far from the middle of the boat's waterplane the water's surface
-/// (`addMapSurface`) reaches, in the boat's units: past all of the hull,
-/// which is 36 long.
-const water_reach = 40.0;
+/// (`addMapSurface`) reaches, in the boat's units: far past the hull,
+/// which is 36 long, so that the surface still hides the keel where it
+/// is seen nearly edge on, at the globe's limb.
+const water_reach = 2000.0;
 /// How far the crab walks for one cycle of its legs.
 const stride_length = 9.0;
 
