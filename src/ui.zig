@@ -288,11 +288,20 @@ pub const Overlay = struct {
     /// The open list has a field at its top, and lists only the options
     /// whose labels have what is typed there. The app sends the keyboard
     /// here while `typing()`.
+    /// A list with no field is scrolled to the first option whose label
+    /// starts with what is typed (incremental type-ahead find), and
+    /// `filter` then has what has been typed since the last pause.
     filtered: bool = false,
     filter: text_field.TextField(longest_filter) = .{},
+    /// The option that the typing has found in a list with no field.
+    sought: ?usize = null,
+    /// That option, until its dropdown has taken it as the one chosen:
+    /// what the typing finds is chosen at once, and the list stays open.
+    sought_now: ?usize = null,
     /// Seconds since the last keystroke, for the caret's blinking.
     since_key: f32 = 0,
-    /// Enter was pressed: the first option listed is to be picked.
+    /// Enter was pressed: the first option listed is to be picked, or
+    /// in a list with no field the option that the typing has found.
     take_first: bool = false,
     /// How many of the options listed are scrolled past.
     first_row: usize = 0,
@@ -314,23 +323,45 @@ pub const Overlay = struct {
     const hint_delay = 0.35;
     const option_height = 32;
     const longest_filter = 32;
+    /// Seconds without a key after which typing in a list with no field
+    /// starts a new search.
+    const type_ahead_pause = 1.0;
     /// A longer list scrolls.
     const most_rows = 10;
 
     /// Whether the keyboard is the open list's.
     pub fn typing(overlay: *const Overlay) bool {
-        return overlay.open != null and overlay.filtered;
+        return overlay.open != null;
     }
 
     /// A character was typed.
     pub fn insert(overlay: *Overlay, code_point: u32) void {
         if (code_point < 0x20 or code_point == 0x7F or code_point > 0x10FFFF) return;
+        if (!overlay.filtered) return overlay.seek(@intCast(code_point));
         if (overlay.filter.typeCodepoint(@intCast(code_point))) overlay.typed();
     }
 
     pub fn press(overlay: *Overlay, key: text_field.Key, held: text_field.Modifiers) void {
+        // A list with no field has nothing to edit.
+        if (!overlay.filtered) return;
         _ = overlay.filter.press(key, held);
         overlay.typed();
+    }
+
+    /// A character was typed at a list with no field: the list scrolls
+    /// to the first option whose label starts with what has been typed
+    /// since the last pause, and stays where it is if none does.
+    fn seek(overlay: *Overlay, code_point: u21) void {
+        if (overlay.since_key > type_ahead_pause) overlay.filter = .{};
+        overlay.since_key = 0;
+        if (!overlay.filter.typeCodepoint(code_point)) return;
+        for (overlay.options, 0..) |option, index| {
+            if (!std.ascii.startsWithIgnoreCase(option.label, overlay.filter.text())) continue;
+            overlay.sought = index;
+            overlay.sought_now = index;
+            overlay.first_row = index;
+            return;
+        }
     }
 
     fn typed(overlay: *Overlay) void {
@@ -427,7 +458,7 @@ pub const Overlay = struct {
             for (options, 0..) |option, i| {
                 if (!overlay.lists(option)) continue;
                 defer nth += 1;
-                if (nth == 0 and overlay.take_first) overlay.picked = i;
+                if (overlay.take_first and (if (overlay.filtered) nth == 0 else overlay.sought == i)) overlay.picked = i;
                 if (nth < overlay.first_row or nth >= overlay.first_row + rows) continue;
                 const row: Rect = .{ .x = list.x, .y = list.y + 4 * s + field_height + @as(f32, @floatFromInt(nth - overlay.first_row)) * option_height * s, .w = list.w, .h = option_height * s };
                 const hovered = input.mouse != null and row.contains(input.mouse.?);
@@ -438,8 +469,18 @@ pub const Overlay = struct {
                 }
                 const is_chosen = i == overlay.chosen;
                 if (is_chosen) canvas.disc(.{ row.x + 16 * s, row.y + row.h / 2 }, 3 * s, style.menu_accent);
-                canvas.textInRow(.{ .x = row.x + 30 * s, .y = row.y, .w = row.w - 30 * s, .h = row.h }, option.label, if (hovered or is_chosen) style.menu_text_bright else style.menu_text);
+                // What has been typed is marked in the option that it
+                // found, as a selection is, until the pause that ends it.
+                const found = !overlay.filtered and overlay.sought == i and overlay.since_key <= type_ahead_pause;
+                if (found) {
+                    const matched = @min(overlay.filter.text().len, option.label.len);
+                    const font = canvas.font;
+                    canvas.rect(.{ .x = row.x + 30 * s, .y = row.y + (row.h - font.line_height) / 2, .w = font.measure(option.label[0..matched]), .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
+                }
+                canvas.textInRow(.{ .x = row.x + 30 * s, .y = row.y, .w = row.w - 30 * s, .h = row.h }, option.label, if (hovered or is_chosen or found) style.menu_text_bright else style.menu_text);
             }
+            // Enter with nothing found shuts a list with no field as it is.
+            if (overlay.take_first and !overlay.filtered and overlay.picked == null) overlay.open = null;
             // A click anywhere else shuts the list (and does whatever else it does).
             if (input.pressed and overlay.picked == null) {
                 const mouse = input.mouse orelse Point{ -1, -1 };
@@ -598,6 +639,8 @@ pub const Column = struct {
             overlay.picked = null;
             overlay.filtered = true;
             overlay.filter = .{};
+            overlay.sought = null;
+            overlay.sought_now = null;
             overlay.first_row = 0;
             overlay.since_key = 0;
         }
@@ -650,12 +693,20 @@ pub const Column = struct {
                 overlay.picked = null;
             } else if (hovered and c.input.pressed) {
                 overlay.open = null;
+            } else if (overlay.sought_now) |found| {
+                if (found < options.len and found != chosen.*) {
+                    chosen.* = found;
+                    c.changed = true;
+                }
             }
+            overlay.sought_now = null;
         } else if (hovered and c.input.pressed) {
             overlay.open = id;
             overlay.picked = null;
             overlay.filtered = filtered;
             overlay.filter = .{};
+            overlay.sought = null;
+            overlay.sought_now = null;
             overlay.first_row = 0;
             overlay.since_key = 0;
         }
@@ -1429,4 +1480,21 @@ test "a typed number is written in the value's own scale, within its limits" {
     for ("7.6") |digit| entry.insert(digit);
     entry.commit();
     try std.testing.expectEqual(@as(f64, 8), count);
+}
+
+test "typing at a list with no field scrolls it to the option that starts with what was typed" {
+    const options = [_]Option{ .{ .label = "Earth" }, .{ .label = "Uganda" }, .{ .label = "Ukraine" }, .{ .label = "United Kingdom" }, .{ .label = "Uruguay" } };
+    var overlay: Overlay = .{ .open = 1, .options = &options };
+    overlay.insert('u');
+    try std.testing.expectEqual(@as(?usize, 1), overlay.sought);
+    overlay.insert('N');
+    try std.testing.expectEqual(@as(?usize, 3), overlay.sought);
+    try std.testing.expectEqual(@as(usize, 3), overlay.first_row);
+    // Nothing starts with "unx": the list stays where it is.
+    overlay.insert('x');
+    try std.testing.expectEqual(@as(?usize, 3), overlay.sought);
+    // After a pause the typing starts a new search.
+    overlay.since_key = 2;
+    overlay.insert('e');
+    try std.testing.expectEqual(@as(?usize, 0), overlay.sought);
 }
