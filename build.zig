@@ -70,6 +70,8 @@ pub fn build(b: *std.Build) !void {
         .source_dir = b.path("assets"),
         .install_dir = .bin,
         .install_subdir = "assets",
+        // A model's Blender file is its source; the app reads the export.
+        .exclude_extensions = &.{ ".blend", ".blend1" },
     });
     if (maps_missing) install_assets.step.dependOn(bake_step);
     if (cities_missing) install_assets.step.dependOn(cities_step);
@@ -113,7 +115,7 @@ pub fn build(b: *std.Build) !void {
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/slope_variance.zig", "src/heights_file.zig", "src/bc1.zig", "src/satellite_file.zig", "src/satellite_tiles.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/air.zig", "src/cloth.zig", "src/cursor_model.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
+    for ([_][]const u8{ "src/camera.zig", "src/flight.zig", "src/spin.zig", "src/places.zig", "src/picking.zig", "src/text_field.zig", "src/search_box.zig", "src/ui.zig", "src/settings.zig", "src/skeleton.zig", "src/labels.zig", "src/cities.zig", "src/codepoints.zig", "src/unicode.zig", "src/line_breaks.zig", "src/mipmap.zig", "src/highest_ground.zig", "src/slope_variance.zig", "src/heights_file.zig", "src/bc1.zig", "src/satellite_file.zig", "src/satellite_tiles.zig", "src/lamp.zig", "src/cursor_shape.zig", "src/air.zig", "src/cloth.zig", "src/cursor_model.zig", "src/obj_model.zig", "src/rope.zig", "src/frame_pacing.zig", "src/graticule.zig", "src/hsv.zig", "src/word_wrap.zig", "src/markdown.zig", "src/documents.zig" }) |file| {
         const test_module = b.createModule(.{
             .root_source_file = b.path(file),
             .target = b.graph.host,

@@ -544,7 +544,9 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.number("Pole diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
         column.number("Pole top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
         column.number("Pole taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+        column.toggle("Finial", &cursor.finial);
         column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
+        column.compass("Halyard side", &cursor.halyard_side);
         column.number("Halyard diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
         column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
         column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });

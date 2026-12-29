@@ -40,6 +40,8 @@
 const std = @import("std");
 const math = @import("math.zig");
 const cloth_zig = @import("cloth.zig");
+const obj_model = @import("obj_model.zig");
+const rope_zig = @import("rope.zig");
 const Camera = @import("camera.zig").Camera;
 const Allocator = std.mem.Allocator;
 const Vec3 = math.Vec3;
@@ -313,6 +315,10 @@ pub const Options = struct {
     /// The "Wind direction" setting: where the wind blows to, in degrees
     /// clockwise from the top of the screen.
     wind_direction: f64 = 90,
+    /// The "Halyard side" setting: the side of the pole that its halyard
+    /// and its cleat are on, in degrees clockwise from the top of the
+    /// screen.
+    halyard_side: f64 = 90,
     /// The "Show the air" setting.
     show_air: bool = false,
     /// The "Wind variation" and "Wind veer" settings.
@@ -333,6 +339,11 @@ pub const Options = struct {
     /// is made fast, as a share of the pole. The halyard is as long as
     /// reaches there, and the "Halyard slack" longer.
     cleat_height: f64 = 0.1,
+    /// The pole as a model, in metres, standing on the origin along z with
+    /// its halyard's side toward y. It is drawn at its own size in place of
+    /// the shaft and the finial that the pole's settings describe. The halyard runs over
+    /// its object named "Sheave" and down to its object named "Cleat".
+    pole_model: ?*const obj_model.Model = null,
     /// The "Pole height" setting, in feet, and the "Pole diameter"
     /// setting, in inches.
     pole_height: f64 = 18.5,
@@ -347,6 +358,8 @@ pub const Options = struct {
     /// pole, so that the ball keeps its proportion to whatever pole it
     /// tops.
     finial_diameter: f64 = 1.3,
+    /// The "Finial" setting: whether the pole has one.
+    finial: bool = true,
     /// The "Halyard diameter" setting, in inches.
     halyard_diameter: f64 = 0.25,
     /// The "Cloth mesh columns" setting.
@@ -378,6 +391,74 @@ pub const finial_diameters = [2]f64{ 0.5, 4 };
 /// The "Halyard diameter" setting's range, in inches.
 pub const halyard_diameters = [2]f64{ 0.25, 4 };
 
+/// The most points that a model's halyard can have.
+const most_route = 32;
+
+/// A model's halyard as a loop: its path without the last point, where
+/// that is the first again.
+fn loopOf(path: []const Vec3) []const Vec3 {
+    if (path.len > 1 and math.length(path[path.len - 1] - path[0]) == 0) return path[0 .. path.len - 1];
+    return path;
+}
+
+/// The two long spans of a model's halyard, each by the place of its
+/// first point in the loop: the fall that carries the flags, which is the
+/// one farther from the pole's axis, and the fall that returns.
+const Falls = struct {
+    carrying: usize,
+    returning: usize,
+
+    /// Null unless the loop has exactly two spans that are half as long
+    /// as its longest or longer, and no two neighbours in one place.
+    fn of(path: []const Vec3) ?Falls {
+        const points = loopOf(path);
+        if (points.len < 3 or points.len > most_route) return null;
+        var longest: f64 = 0;
+        for (points, 0..) |from, nth| {
+            const long = math.length(points[(nth + 1) % points.len] - from);
+            if (!(long > 0)) return null;
+            longest = @max(longest, long);
+        }
+        var found: [2]usize = undefined;
+        var out: [2]f64 = undefined;
+        var count: usize = 0;
+        for (points, 0..) |from, nth| {
+            const to = points[(nth + 1) % points.len];
+            if (math.length(to - from) < 0.5 * longest) continue;
+            if (count == 2) return null;
+            const middle = math.scale(from + to, 0.5);
+            found[count] = nth;
+            out[count] = @sqrt(middle[0] * middle[0] + middle[1] * middle[1]);
+            count += 1;
+        }
+        if (count != 2) return null;
+        const outer = @intFromBool(out[1] > out[0]);
+        return .{ .carrying = found[outer], .returning = found[1 - outer] };
+    }
+};
+
+/// The requirement of a flagpole's model that `model` does not meet, in
+/// words for the log; null if it meets them all. The requirements are
+/// those of "The flagpole model", the document beside the model's file.
+pub fn poleModelFault(model: *const obj_model.Model) ?[]const u8 {
+    const shaft = model.object("pole") orelse return "it has no object named Pole";
+    if (shaft.count == 0) return "its Pole has no faces";
+    const size = shaft.bounds.greatest - shaft.bounds.least;
+    if (!(size[2] > 2 * @max(size[0], size[1]))) return "its Pole does not stand along Z";
+    const middle = shaft.bounds.middle();
+    if (@abs(middle[0]) > 0.05 * size[0] or @abs(middle[1]) > 0.05 * size[1]) return "its Pole's axis is not the Z axis";
+    if (@abs(shaft.bounds.least[2]) > 0.01 * size[2]) return "its Pole's foot is not at z = 0";
+    const halyard = model.object("halyard") orelse return "it has no object named Halyard";
+    if (halyard.path.len < 3) return "its Halyard is not one chain of loose edges";
+    if (loopOf(halyard.path).len > most_route) return "its Halyard has more than 32 points";
+    const falls = Falls.of(halyard.path) orelse return "its Halyard does not have two long spans, or has two points in one place";
+    const points = loopOf(halyard.path);
+    const ends = [2]Vec3{ points[falls.carrying], points[(falls.carrying + 1) % points.len] };
+    const upper = ends[@intFromBool(ends[1][2] > ends[0][2])];
+    if (!(upper[1] > @abs(upper[0]))) return "its Halyard is not on the +Y side of the Pole";
+    return null;
+}
+
 /// The pole's measures in the model's units.
 const Pole = struct {
     length: f64,
@@ -388,6 +469,33 @@ const Pole = struct {
     /// to narrow to that: straight below, a frustum above.
     top_radius: f64,
     shoulder: f64,
+    /// Where the halyard leaves the top of the pole and where it is made
+    /// fast, each as how far out from the pole's axis, toward the flag,
+    /// and how high; null for the axis at the top, and for the "Cleat
+    /// height" setting.
+    hook: ?[2]f64 = null,
+    cleat: ?[2]f64 = null,
+    /// The halyard's path in the model's own coordinates, and which of
+    /// its spans carries the flags: that one is simulated, and the rest,
+    /// round the cleat and the sheave and back up the pole, are drawn as
+    /// they are.
+    route: [most_route]Vec3 = undefined,
+    route_len: usize = 0,
+    carrying: usize = 0,
+    /// The span that is the halyard's other fall, back up from the cleat
+    /// to the sheave: a rope of its own, simulated between its two ends.
+    /// Null if the path has no second long span.
+    returning: ?usize = null,
+
+    /// The halyard's route: a loop, whose last point goes on to its first.
+    fn path(pole: *const Pole) []const Vec3 {
+        return pole.route[0..pole.route_len];
+    }
+
+    /// How far out from the pole's axis a flag's hoist is, at a height.
+    fn hoistAt(pole: Pole, height: f64) f64 {
+        return if (pole.hook) |hook| hook[0] else pole.radiusAt(height);
+    }
 
     /// The shaft's radius at a height.
     fn radiusAt(pole: Pole, height: f64) f64 {
@@ -397,20 +505,110 @@ const Pole = struct {
     }
 
     fn of(options: Options) Pole {
-        const radius = 0.5 * inch * std.math.clamp(options.pole_diameter, pole_diameters[0], pole_diameters[1]);
-        const length = feet * std.math.clamp(options.pole_height, pole_heights[0], pole_heights[1]);
+        var radius = 0.5 * inch * std.math.clamp(options.pole_diameter, pole_diameters[0], pole_diameters[1]);
+        var length = feet * std.math.clamp(options.pole_height, pole_heights[0], pole_heights[1]);
+        var hook: ?[2]f64 = null;
+        var cleat: ?[2]f64 = null;
+        var route: [most_route]Vec3 = undefined;
+        var route_len: usize = 0;
+        var carrying: usize = 0;
+        var returning: ?usize = null;
+        var top_radius = radius * std.math.clamp(options.pole_top_diameter, 0.1, 1);
+        var shoulder: ?f64 = null;
+        const rope_width = @max(0.5 * inch * std.math.clamp(options.halyard_diameter, halyard_diameters[0], halyard_diameters[1]), 0.75 / options.scale);
+        if (options.pole_model) |model| {
+            // Its fittings are on the y side, so x measures the shaft.
+            radius = 0.5 * metre * (model.greatest[0] - model.least[0]);
+            length = metre * model.greatest[2];
+            // The shaft's own shape, where the model names it: it is
+            // straight up to its highest ring of the full radius, and its
+            // top ring's radius is the top's.
+            if (model.object("pole")) |shaft| if (shaft.count > 0) {
+                var widest: f64 = 0;
+                for (model.trianglesOf(shaft)) |triangle| for (triangle.positions) |position| {
+                    widest = @max(widest, @sqrt(position[0] * position[0] + position[1] * position[1]));
+                };
+                var straight: f64 = 0;
+                var top: f64 = 0;
+                for (model.trianglesOf(shaft)) |triangle| for (triangle.positions) |position| {
+                    const out = @sqrt(position[0] * position[0] + position[1] * position[1]);
+                    if (out >= 0.99 * widest) straight = @max(straight, position[2]);
+                    if (position[2] >= shaft.bounds.greatest[2] - 1e-6) top = @max(top, out);
+                };
+                radius = metre * widest;
+                length = metre * shaft.bounds.greatest[2];
+                top_radius = metre * top;
+                shoulder = metre * straight;
+            };
+            // The halyard's path is drawn in the model: a loop over the
+            // sheave, down, round the cleat and back up. Its two long
+            // spans are its falls, and the flags hang on the one farther
+            // from the pole's axis: from that span's upper end, with its
+            // lower end where the halyard comes to the cleat.
+            if (model.object("halyard")) |halyard| if (Falls.of(halyard.path)) |falls| {
+                const points = loopOf(halyard.path);
+                carrying = falls.carrying;
+                returning = falls.returning;
+                // The model's points are on what the rope goes round. A
+                // rope has its thickness, so its middle is half of that
+                // out from each: away from the inside of the bend that
+                // the route makes there, and clear of the shaft.
+                const clear = 0.5 * rope_width / metre;
+                const own: rope_zig.Pole = .{ .axis = .{ 0, 0, 1 }, .length = length / metre, .radius = radius / metre, .top_radius = top_radius / metre, .shoulder = (shoulder orelse length) / metre };
+                route_len = points.len;
+                for (route[0..route_len], points, 0..) |*point, at, nth| {
+                    const before = points[(nth + points.len - 1) % points.len];
+                    const after = points[(nth + 1) % points.len];
+                    const outward = math.normalize(at - before) + math.normalize(at - after);
+                    point.* = at;
+                    if (math.length(outward) > 1e-6) point.* += math.scale(math.normalize(outward), clear);
+                    point.* = own.keptOut(point.*, clear);
+                }
+                const ends = [2]Vec3{ route[carrying], route[(carrying + 1) % route_len] };
+                const upper = ends[@intFromBool(ends[1][2] > ends[0][2])];
+                const lower = ends[@intFromBool(ends[1][2] <= ends[0][2])];
+                hook = .{ metre * upper[1], metre * upper[2] };
+                cleat = .{ metre * lower[1], metre * lower[2] };
+            };
+        }
         return .{
-            .top_radius = radius * std.math.clamp(options.pole_top_diameter, 0.1, 1),
-            .shoulder = length * (1 - std.math.clamp(options.pole_taper, 0, 1)),
+            .hook = hook,
+            .cleat = cleat,
+            .route = route,
+            .route_len = route_len,
+            .carrying = carrying,
+            .returning = returning,
+            .top_radius = top_radius,
+            .shoulder = shoulder orelse length * (1 - std.math.clamp(options.pole_taper, 0, 1)),
             .length = length,
             .radius = radius,
             .finial = radius * std.math.clamp(options.finial_diameter, finial_diameters[0], finial_diameters[1]),
             // Never under 1.5 pixels across: a thinner tube falls between
             // the samples of some pixels and is drawn in steps.
-            .halyard = @max(0.5 * inch * std.math.clamp(options.halyard_diameter, halyard_diameters[0], halyard_diameters[1]), 0.75 / options.scale),
+            .halyard = rope_width,
         };
     }
+
+    /// The shaft as the rope meets it, standing along `axis`.
+    fn shape(pole: Pole, axis: Vec3) rope_zig.Pole {
+        return .{ .axis = axis, .length = pole.length, .radius = pole.radius, .top_radius = pole.top_radius, .shoulder = pole.shoulder };
+    }
+
+    /// The two ends of the halyard's returning fall, in the cursor's
+    /// measure, on a pole that stands as `flag` has it; null if the
+    /// halyard has none.
+    fn returningEnds(pole: Pole, flag: Flag) ?[2]Vec3 {
+        const span = pole.returning orelse return null;
+        const side = math.cross(flag.halyard_side, flag.pole);
+        var ends: [2]Vec3 = undefined;
+        for (&ends, [2]Vec3{ pole.route[span], pole.route[(span + 1) % pole.route_len] }) |*end, point| {
+            end.* = math.scale(math.scale(side, point[0]) + math.scale(flag.halyard_side, point[1]) + math.scale(flag.pole, point[2]), metre);
+            end.* = pole.shape(flag.pole).keptOut(end.*, 0.5 * pole.halyard);
+        }
+        return ends;
+    }
 };
+const metre = feet / 0.3048;
 const country_hoist = 5 * feet;
 const region_hoist = 4 * feet;
 /// The cleat stays under a region's flag.
@@ -420,8 +618,22 @@ pub const highest_cleat = 0.2;
 const hook_drop = 2.0;
 /// The length of halyard between the country's flag and the region's.
 const flag_gap = 3.0;
+/// How much longer the halyard's returning fall is than the straight line
+/// from the cleat to the sheave, as a share of that: it is hauled taut.
+const fall_slack = 0.00005;
 const halyard_color: Color = .{ 226, 222, 208, 255 };
 const pole_color: Color = .{ 61, 61, 69, 255 };
+
+/// A linear colour, as a model's material has its base colour, in sRGB.
+fn encoded(linear: [3]f32) Color {
+    var color: Color = .{ 0, 0, 0, 255 };
+    for (color[0..3], linear) |*channel, value| {
+        const light = std.math.clamp(value, 0, 1);
+        const curved = if (light <= 0.0031308) 12.92 * light else 1.055 * std.math.pow(f32, light, 1.0 / 2.4) - 0.055;
+        channel.* = @intFromFloat(@round(255 * curved));
+    }
+    return color;
+}
 const finial_color: Color = .{ 237, 194, 77, 255 };
 
 /// Pixels a second, and a second squared.
@@ -465,9 +677,11 @@ const stride_length = 9.0;
 
 const Flag = struct {
     /// Unit vectors: the pole, from its foot; the way the cloth lies at
-    /// rest, at right angles to the pole; the wind.
+    /// rest, at right angles to the pole; the wind; the side of the pole
+    /// that its halyard is on.
     pole: Vec3,
     fly_direction: Vec3,
+    halyard_side: Vec3,
     wind: Vec3,
     hoist: cloth_zig.Hoist,
     /// The cloth's length.
@@ -524,16 +738,23 @@ fn flagPose(space: Space, flags: Flags, options: Options) Flag {
     const bearing = std.math.degreesToRadians(wind_direction);
     const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
     const fly_direction = alongSurface(pole, wind);
+    const side_bearing = std.math.degreesToRadians(options.halyard_side);
+    const halyard_side = alongSurface(pole, alongSurface(space.up, .{ @sin(side_bearing), @cos(side_bearing), 0 }));
 
     // The pole has room under the country's flag for a region's, so that
     // the country's is the same with and without one.
     const size = flagSize(flags.country.aspect, country_hoist);
-    const hook = math.scale(pole, pole_length);
-    const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, shaft.radiusAt(pole_length - hook_drop));
-    const cleat = math.scale(pole, pole_length * std.math.clamp(cleat_height, 0, highest_cleat));
+    const hook_height = if (shaft.hook) |from| from[1] else pole_length;
+    const hook = math.scale(pole, hook_height) + math.scale(halyard_side, if (shaft.hook) |from| from[0] else 0);
+    const top = math.scale(pole, hook_height - hook_drop) + math.scale(halyard_side, shaft.hoistAt(hook_height - hook_drop));
+    const cleat = if (shaft.cleat) |fast|
+        math.scale(pole, fast[1]) + math.scale(halyard_side, fast[0])
+    else
+        math.scale(pole, pole_length * std.math.clamp(cleat_height, 0, highest_cleat));
     var flag: Flag = .{
         .pole = pole,
         .fly_direction = fly_direction,
+        .halyard_side = halyard_side,
         .wind = wind,
         .hoist = .{ .hook = hook, .top = top, .bottom = top - math.scale(pole, size.hoist), .cleat = cleat },
         .fly = size.fly,
@@ -541,10 +762,10 @@ fn flagPose(space: Space, flags: Flags, options: Options) Flag {
     if (flags.region) |region| {
         // Where it hangs when the country's flag hangs straight down.
         const under = flagSize(region.aspect, region_hoist);
-        const height = pole_length - hook_drop - size.hoist;
-        const region_top = math.scale(pole, height - flag_gap) + math.scale(fly_direction, shaft.radiusAt(height - flag_gap));
+        const height = hook_height - hook_drop - size.hoist;
+        const region_top = math.scale(pole, height - flag_gap) + math.scale(halyard_side, shaft.hoistAt(height - flag_gap));
         flag.region = .{
-            .hoist = .{ .hook = math.scale(pole, height), .top = region_top, .bottom = region_top - math.scale(pole, under.hoist), .cleat = cleat },
+            .hoist = .{ .hook = math.scale(pole, height) + math.scale(halyard_side, shaft.hoistAt(height)), .top = region_top, .bottom = region_top - math.scale(pole, under.hoist), .cleat = cleat },
             .fly = under.fly,
         };
     }
@@ -575,6 +796,8 @@ pub const Actor = struct {
     /// of the region's flag while there is one.
     cloth: ?cloth_zig.Cloth = null,
     region_cloth: ?cloth_zig.Cloth = null,
+    /// The halyard's returning fall, where the pole's model has one.
+    fall: ?rope_zig.Rope = null,
     /// Unit vectors of the world, along the map: the way the boat's bow
     /// points, and the way the crab faces. Null until first wanted.
     heading: ?Vec3 = null,
@@ -598,6 +821,7 @@ pub const Actor = struct {
         actor.velocity = .{ 0, 0, 0 };
         actor.cloth = null;
         actor.region_cloth = null;
+        actor.fall = null;
     }
 
     /// Advances the model by `dt` seconds. `place` is the point of the
@@ -663,6 +887,15 @@ pub const Actor = struct {
                 if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
                     actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
                 }
+                // The returning fall is in the flag's air, once the cloth
+                // has made it.
+                defer {
+                    const shaft: Pole = .of(options);
+                    if (shaft.returningEnds(flag)) |ends| {
+                        if (actor.fall == null) actor.fall = .init(ends);
+                        actor.fall.?.advance(cloth_seconds, ends, math.length(ends[1] - ends[0]) * (1 + fall_slack), shaft.halyard, space.fromWorld(moved), air.gravity, &actor.cloth.?, shaft.shape(flag.pole));
+                    } else actor.fall = null;
+                }
                 const region = flag.region orelse {
                     actor.region_cloth = null;
                     actor.cloth.?.advance(cloth_seconds, flag.hoist, space.fromWorld(moved), flag.fly, air, options.fabric);
@@ -696,10 +929,46 @@ pub const Actor = struct {
                 const flag = flagPose(space, flags, options);
                 mesh.pose = .{ .scale = options.scale };
                 const pole: Pole = .of(options);
-                const shoulder = math.scale(flag.pole, pole.shoulder);
-                if (pole.shoulder > 0) mesh.tube(.{ 0, 0, 0 }, shoulder, pole.radius, pole.radius, 32, pole_color);
-                if (pole.length > pole.shoulder) mesh.tube(shoulder, math.scale(flag.pole, pole.length), pole.radius, pole.top_radius, 32, pole_color);
-                mesh.ellipsoid(math.scale(flag.pole, pole.length + 0.7 * pole.finial), @splat(pole.finial), finial_color);
+                if (options.pole_model) |model| {
+                    // Its truck and cleat are on the halyard's side.
+                    mesh.pose = .{ .x = math.cross(flag.halyard_side, flag.pole), .y = flag.halyard_side, .z = flag.pole, .scale = options.scale * metre };
+                    // A model's finial stands with its foot on the place
+                    // that the model marks, and its bolt, which joins it
+                    // to the truck, is there only with the finial.
+                    const base = model.object("finial_base");
+                    const finial = options.finial and base != null;
+                    const bolt = model.object("finial_bolt");
+                    for (model.triangles, 0..) |triangle, nth| {
+                        if (!finial) if (bolt) |part| if (nth >= part.first and nth < part.first + part.count) continue;
+                        mesh.smoothTriangle(triangle.positions, triangle.normals, @splat(Vertex.untextured), if (triangle.color) |paint| encoded(paint) else pole_color);
+                    }
+                    // The spans of halyard that carry no flag, as the
+                    // model has them. The rope's width is in the cursor's
+                    // measure, not the model's.
+                    // Straight from point to point: a spline through spans
+                    // as unequal as a pole's height and a cleat's width
+                    // swings far wide of the short ones.
+                    const width = pole.halyard / metre;
+                    for (pole.path(), 0..) |from, span| {
+                        if (span == pole.carrying or (span == pole.returning and actor.fall != null)) continue;
+                        mesh.tube(from, pole.path()[(span + 1) % pole.route_len], width, width, 8, halyard_color);
+                    }
+                    mesh.pose = .{ .scale = options.scale };
+                    if (actor.fall) |*fall| mesh.rope(&fall.positions, pole.halyard, halyard_color);
+                    if (finial) if (base) |marked| {
+                        const foot = marked.bounds.middle();
+                        if (std.math.isFinite(foot[0] + foot[1] + foot[2])) {
+                            const side = math.cross(flag.halyard_side, flag.pole);
+                            const place = math.scale(math.scale(side, foot[0]) + math.scale(flag.halyard_side, foot[1]) + math.scale(flag.pole, foot[2]), metre);
+                            mesh.ellipsoid(place + math.scale(flag.pole, pole.finial), @splat(pole.finial), finial_color);
+                        }
+                    };
+                } else {
+                    const shoulder = math.scale(flag.pole, pole.shoulder);
+                    if (pole.shoulder > 0) mesh.tube(.{ 0, 0, 0 }, shoulder, pole.radius, pole.radius, 32, pole_color);
+                    if (pole.length > pole.shoulder) mesh.tube(shoulder, math.scale(flag.pole, pole.length), pole.radius, pole.top_radius, 32, pole_color);
+                    if (options.finial) mesh.ellipsoid(math.scale(flag.pole, pole.length + 0.7 * pole.finial), @splat(pole.finial), finial_color);
+                }
                 const cloths = [2]?*const cloth_zig.Cloth{ if (actor.cloth) |*cloth| cloth else null, if (actor.region_cloth) |*cloth| cloth else null };
                 const pictures = [2]?Picture{ flags.country, flags.region };
                 for (cloths, pictures, 0..) |flown, picture, which| {
@@ -1317,4 +1586,62 @@ test "the system cursor's cut-out is seen as its bitmap, and rises along its bod
     var limb = overhead;
     limb.up = .{ std.math.sqrt1_2, -std.math.sqrt1_2, 0 };
     try testing.expectEqual(@as(?Vec3, null), cutOut(&mesh, silhouette, limb, 35));
+}
+
+const conforming_pole =
+    \\o Pole
+    \\v -0.5 -0.5 0
+    \\v 0.5 -0.5 0
+    \\v 0.5 0.5 0
+    \\v -0.5 0.5 0
+    \\v -0.5 -0.5 10
+    \\v 0.5 -0.5 10
+    \\v 0.5 0.5 10
+    \\v -0.5 0.5 10
+    \\f 1 2 6 5
+    \\f 2 3 7 6
+    \\f 3 4 8 7
+    \\f 4 1 5 8
+    \\o Halyard
+    \\v 0 0.8 9.8
+    \\v 0 0.6 2
+    \\v 0 0.55 2.2
+    \\v 0 0.52 9.8
+    \\l 9 10
+    \\l 10 11
+    \\l 11 12
+;
+
+test "a flagpole's model that meets the requirements has no fault, and its outer fall carries the flags" {
+    var model = try obj_model.parse(testing.allocator, conforming_pole);
+    defer model.deinit(testing.allocator);
+    try testing.expectEqual(@as(?[]const u8, null), poleModelFault(&model));
+    const falls = Falls.of(model.object("halyard").?.path).?;
+    try testing.expectEqual(@as(usize, 0), falls.carrying);
+    try testing.expectEqual(@as(usize, 2), falls.returning);
+    // The route is clear of the shaft by half the rope's width.
+    const pole: Pole = .of(.{ .pole_model = &model });
+    try testing.expectEqual(@as(usize, 4), pole.path().len);
+    for (pole.path()) |point| try testing.expect(@sqrt(point[0] * point[0] + point[1] * point[1]) >= pole.radius / metre);
+}
+
+test "a flagpole's model that lies along Y, or has no halyard, has a fault" {
+    const lying =
+        \\o Pole
+        \\v -0.5 0 -0.5
+        \\v 0.5 0 -0.5
+        \\v 0.5 0 0.5
+        \\v -0.5 10 -0.5
+        \\v 0.5 10 0.5
+        \\f 1 2 3
+        \\f 1 4 5
+    ;
+    var model = try obj_model.parse(testing.allocator, lying);
+    defer model.deinit(testing.allocator);
+    try testing.expect(poleModelFault(&model) != null);
+
+    const end = std.mem.indexOf(u8, conforming_pole, "o Halyard").?;
+    var bare = try obj_model.parse(testing.allocator, conforming_pole[0..end]);
+    defer bare.deinit(testing.allocator);
+    try testing.expectEqualStrings("it has no object named Halyard", poleModelFault(&bare).?);
 }

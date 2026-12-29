@@ -328,6 +328,7 @@ pub const Settings = struct {
         /// Where that wind blows to, in degrees clockwise from the top
         /// of the screen.
         wind_direction: f64 = 72,
+        halyard_side: f64 = 72,
         /// The air about the flag is shown, as motes that it carries.
         show_air: bool = false,
         /// How far that wind's speed rises and falls in its gusts, and how
@@ -370,6 +371,8 @@ pub const Settings = struct {
         /// and the share of the pole's height that narrows to it.
         pole_top_diameter: f64 = 0.58,
         pole_taper: f64 = 0.54,
+        /// Whether the pole has a finial, the gilded ball on its top.
+        finial: bool = true,
         /// The ball's diameter, in diameters of the pole.
         finial_scale: f64 = 1.3,
         /// The halyard's diameter as drawn, in inches.

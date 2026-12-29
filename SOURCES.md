@@ -82,6 +82,11 @@ lists for a pole of that height: from 6 inches to 3 1/2. The pole itself is
 drawn about half as tall as that, so that the flags are large enough to
 read.
 
+A flagpole modelled by hand is read from a Wavefront OBJ file, by the
+format's description in Wavefront's Advanced Visualizer manual, appendix B1
+(<https://paulbourke.net/dataformats/obj/>). Its colours are the base
+colours of its materials, from the MTL file that goes with it.
+
 ## Height data
 
 ### Terrain Tiles
@@ -356,7 +361,10 @@ shear and flexion links of Provot's mass-spring model, moved by Verlet
 integration and held together by relaxing the links, which is Jakobsen's
 scheme. The flag hangs from a halyard, a rope simulated the same way, and
 the line of halyard and hoist is kept from stretching by long-range
-attachments, the method of Kim, Chentanez and Müller-Fischer.
+attachments, the method of Kim, Chentanez and Müller-Fischer. On a
+modelled flagpole the halyard's other fall, from the cleat back up to the
+sheave, is a rope simulated by Jakobsen's scheme too, in the same air,
+and kept taut by the same long-range attachments.
 
 The air about the flag is simulated as well: its velocity on a grid, moved
 by the method of Stam's "Stable Fluids", with the vorticity confinement of

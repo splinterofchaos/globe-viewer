@@ -46,6 +46,7 @@ const sg = sokol.gfx;
 const stm = sokol.time;
 const wf = @import("worldfile.zig");
 const math = @import("math.zig");
+const obj_model = @import("obj_model.zig");
 const camera_zig = @import("camera.zig");
 const picking = @import("picking.zig");
 const renderer_zig = @import("renderer.zig");
@@ -242,6 +243,8 @@ const App = struct {
     cursor_silhouette: ?cursor_model.Silhouette = null,
     /// The model's motion from frame to frame, and its triangles.
     cursor_actor: cursor_model.Actor = .{},
+    /// The flagpole's model (assets/models/flagpole.obj), if there is one.
+    pole_model: ?obj_model.Model = null,
     cursor_mesh: cursor_model.Mesh = .{},
     /// Seconds since the app started.
     clock: f64 = 0,
@@ -359,6 +362,23 @@ fn start() !void {
     app.settings_path = try std.fs.path.join(app.arena, &.{ app.exe_dir, settings_zig.file_name });
     app.assets_dir = try findAssets();
     app.settings = settings_zig.load(app.io, app.arena, app.settings_path);
+    if (readAsset("models/flagpole.obj")) |obj| {
+        defer app.gpa.free(obj);
+        // A model that is not as the flagpole's has to be is not used:
+        // the pole is the built one.
+        // Its materials' base colours, where it has the file of them.
+        const mtl = readAsset("models/flagpole.mtl") catch null;
+        defer if (mtl) |named| app.gpa.free(named);
+        const materials: []obj_model.Material = if (mtl) |named| obj_model.parseMaterials(app.gpa, named) catch &.{} else &.{};
+        defer app.gpa.free(materials);
+        if (obj_model.parseWith(app.gpa, obj, materials)) |parsed| {
+            var model = parsed;
+            if (cursor_model.poleModelFault(&model)) |fault| {
+                std.log.warn("models/flagpole.obj is not used: {s}", .{fault});
+                model.deinit(app.gpa);
+            } else app.pole_model = model;
+        } else |err| std.log.warn("models/flagpole.obj is not used: {s}", .{@errorName(err)});
+    } else |_| {}
 
     app.renderer = try Renderer.init(app.gpa);
     app.cursor_mesh = try .init(app.gpa);
@@ -1419,6 +1439,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .scale = sapp.dpiScale() * std.math.clamp(settings.size, 0.5, 20),
             .wind = std.math.clamp(settings.wind, 0, 10),
             .wind_direction = settings.wind_direction,
+            .halyard_side = settings.halyard_side,
             .show_air = settings.show_air,
             .turbulence = std.math.clamp(settings.turbulence, 0, 10),
             .gravity = std.math.clamp(settings.gravity, 0, 5),
@@ -1440,8 +1461,10 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .pole_diameter = settings.pole_diameter,
             .pole_top_diameter = settings.pole_top_diameter,
             .pole_taper = settings.pole_taper,
+            .finial = settings.finial,
             .finial_diameter = settings.finial_scale,
             .halyard_diameter = settings.halyard_diameter,
+            .pole_model = if (app.pole_model) |*model| model else null,
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };
