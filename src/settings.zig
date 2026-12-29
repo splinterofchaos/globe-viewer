@@ -320,24 +320,24 @@ pub const Settings = struct {
         /// floor when that is shown.
         model: bool = true,
         /// The scale of that model; at 1 a flag is 18 logical pixels high.
-        size: f64 = 4,
+        size: f64 = 3,
         /// The speed of the wind that the flag's cloth flies in: 1 lifts
         /// the flag off its pole and 10 holds it straight out. At 0 the
         /// flag hangs.
-        wind: f64 = 4,
+        wind: f64 = 3,
         /// Where that wind blows to, in degrees clockwise from the top
         /// of the screen.
-        wind_direction: f64 = 90,
+        wind_direction: f64 = 72,
         /// The air about the flag is shown, as motes that it carries.
         show_air: bool = false,
         /// How far that wind's speed rises and falls in its gusts, and how
         /// far it veers to either side of its direction, each as a
         /// multiple of the designed measure. At 0 it does not.
-        wind_variation: f64 = 1,
-        wind_veer: f64 = 1,
+        wind_variation: f64 = 2,
+        wind_veer: f64 = 2,
         /// How turbulent that wind is, as a multiple of the designed
         /// measure. At 0 it only gusts.
-        turbulence: f64 = 1,
+        turbulence: f64 = 2,
         /// The air's density, as a multiple of the designed one.
         air_density: f64 = 1,
         /// Cells along each edge of the grid on which the air is simulated.
@@ -346,24 +346,24 @@ pub const Settings = struct {
         pole_obstructs_air: bool = false,
         /// How many particles the cloth's mesh has along the fly; down
         /// the hoist it has as many as make its cells square.
-        cloth_columns: f64 = 13,
+        cloth_columns: f64 = 26,
         /// The cloth's mass per unit of area, as a multiple of the
         /// designed one.
         cloth_weight: f64 = 1,
         /// How much the cloth resists a gentle bend, 0 to 1.
-        cloth_stiffness: f64 = 0.2,
+        cloth_stiffness: f64 = 0,
         /// How readily the cloth stretches, 0 to 1.
-        cloth_stretch: f64 = 0,
+        cloth_stretch: f64 = 0.03,
         /// How much longer the halyard is than the straight line from the
         /// cloth's lower corner to the cleat, as a share of the hoist's
         /// length.
-        halyard_slack: f64 = 0.06,
+        halyard_slack: f64 = 0,
         /// How far up the pole the halyard's cleat is, as a share of the
         /// pole.
         cleat_height: f64 = 0.1,
         /// The gravity that the flag's cloth is under, as a multiple of
         /// the designed one.
-        gravity: f64 = 1,
+        gravity: f64 = 2,
         /// How fast the flag's cloth and the air are simulated, as a
         /// multiple of real time.
         simulation_speed: f64 = 1,
