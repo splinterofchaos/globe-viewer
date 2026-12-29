@@ -659,6 +659,7 @@ fn syncNames() void {
 fn layOutNamesApart(font: *SdfFont, wanted: Settings.Names) void {
     defer app.names_done.store(true, .release);
     layOutNames(font, wanted);
+    font.prepareUpload();
 }
 
 /// Runs on the names' thread, once the countries' names are shown: draws
@@ -669,6 +670,7 @@ fn drawGlyphsApart(font: *SdfFont) void {
     defer app.names_done.store(true, .release);
     labels.drawGlyphs(app.meshes[1].world, font.forLabels());
     labels.drawGlyphs(app.regions, font.forLabels());
+    font.prepareUpload();
     font.save();
 }
 

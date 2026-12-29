@@ -77,6 +77,12 @@ pub fn fromPixels(gpa: Allocator, pixels: []const u8, size: [2]u32, format: Form
     return upload(u8, chain, if (format == .gray) .R8 else .RGBA8);
 }
 
+/// Uploads a chain of one-byte pixels that was made beforehand
+/// (mipmap.build, which any thread can do). Main thread only.
+pub fn fromGrayChain(chain: mipmap.Chain(u8)) Texture {
+    return upload(u8, chain, .R8);
+}
+
 fn upload(comptime T: type, chain: mipmap.Chain(T), pixel_format: sg.PixelFormat) Texture {
     const image = sg.makeImage(.{
         .width = @intCast(chain.size[0]),

@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const texture = @import("texture.zig");
+const mipmap = @import("mipmap.zig");
 const labels = @import("labels.zig");
 const codepoints_zig = @import("codepoints.zig");
 const shaping = @import("shaping.zig");
@@ -58,6 +59,11 @@ pub const SdfFont = struct {
     texture: texture.Texture,
     /// Glyphs have been drawn that the atlas on the GPU does not have.
     out_of_date: bool = false,
+    /// The atlas with its mipmaps, as the GPU takes it, made ahead of
+    /// `upload` by `prepareUpload`; and whether glyphs have been drawn
+    /// since, which it does not have.
+    prepared: ?mipmap.Chain(u8) = null,
+    prepared_is_stale: bool = false,
     /// A glyph was wanted that there was no room left for.
     full: bool = false,
 
@@ -159,6 +165,7 @@ pub const SdfFont = struct {
         font.pen_y = head.pen_y;
         font.row_height = head.row_height;
         font.out_of_date = true;
+        font.prepared_is_stale = true;
     }
 
     /// Keeps the atlas for the next run, if it has glyphs the file lacks.
@@ -198,6 +205,7 @@ pub const SdfFont = struct {
     pub fn deinit(font: *SdfFont) void {
         font.pictures.deinit(font.gpa);
         font.gpa.free(font.pixels);
+        if (font.prepared) |chain| chain.deinit(font.gpa);
         font.faces.deinit();
         font.texture.deinit();
     }
@@ -219,6 +227,7 @@ pub const SdfFont = struct {
         font.row_height = 0;
         font.full = false;
         font.out_of_date = true;
+        font.prepared_is_stale = true;
         font.unsaved = true;
     }
 
@@ -226,10 +235,23 @@ pub const SdfFont = struct {
     /// To be called after names have been laid out and before they are drawn.
     pub fn upload(font: *SdfFont) void {
         if (!font.out_of_date) return;
-        const new = texture.fromPixels(font.gpa, font.pixels, .{ atlas_size, atlas_size }, .gray) catch return;
+        if (font.prepared == null or font.prepared_is_stale) font.prepareUpload();
+        const chain = font.prepared orelse return;
+        font.prepared = null;
+        defer chain.deinit(font.gpa);
+        const new = texture.fromGrayChain(chain);
         font.texture.deinit();
         font.texture = new;
         font.out_of_date = false;
+    }
+
+    /// Makes the atlas's mipmaps, which takes tens of milliseconds: for
+    /// the thread that drew the glyphs to call when it is done, so that
+    /// `upload` has only to hand them over.
+    pub fn prepareUpload(font: *SdfFont) void {
+        if (font.prepared) |old| old.deinit(font.gpa);
+        font.prepared = mipmap.build(u8, 1, font.gpa, font.pixels, .{ atlas_size, atlas_size }, .average) catch null;
+        font.prepared_is_stale = false;
     }
 
     /// This font as labels.zig sees it. The font must stay where it is in
@@ -292,6 +314,7 @@ pub const SdfFont = struct {
             }
             for (0..height) |row| @memcpy(font.pixels[(font.pen_y + row) * atlas_size + font.pen_x ..][0..width], sdf[row * width ..][0..width]);
             font.out_of_date = true;
+            font.prepared_is_stale = true;
             font.unsaved = true;
 
             // stb gives the picture's top-left corner relative to the pen, y downward.
