@@ -92,11 +92,14 @@ const stretchiest = 0.1;
 /// By what share of its length the stretchiest fabric can be drawn out.
 const most_stretch = 0.3;
 const shear_stiffness = 0.08;
-/// The share of those that is left where a constraint is shorter than its
-/// rest length. Cloth resists being stretched and hardly resists being
+/// The share of its rest length down to which a constraint shortens
+/// freely. Cloth resists being stretched and does not resist being
 /// pushed together: it buckles, in wrinkles finer than this grid, and so
-/// here it shortens.
-const compression = 0.1;
+/// here it shortens, until those wrinkles are packed and it can no more.
+/// A lesser stiffness for the shorter constraint would not do: relaxed
+/// step after step it holds its length against any steady load, as a
+/// strut does.
+const buckled = 0.6;
 /// The same for the flexion constraint of a cloth folded back on itself,
 /// and of a gently bent cloth of the stiffest fabric.
 const fold_stiffness = 0.6;
@@ -894,14 +897,17 @@ pub const Cloth = struct {
     }
 
     /// Moves two particles along the line between them until they are
-    /// `rest` apart, by `stiffness` of the way. A tied particle stays, and
-    /// the other moves for both.
+    /// `rest` apart, by `stiffness` of the way; two that are nearer than
+    /// that are left, unless they are nearer than `buckled` of it, and
+    /// are then moved that far apart. A tied particle stays, and the
+    /// other moves for both.
     fn constrain(cloth: *Cloth, a: usize, b: usize, rest: f64, stiffness: f64) void {
         const between = cloth.positions[b] - cloth.positions[a];
         const distance = math.length(between);
         if (distance < 1e-9) return;
-        const share = if (distance < rest) stiffness * compression else stiffness;
-        const correction = math.scale(between, share * (distance - rest) / distance);
+        const kept = if (distance < rest) rest * buckled else rest;
+        if (distance < rest and distance >= kept) return;
+        const correction = math.scale(between, stiffness * (distance - kept) / distance);
         const a_tied = cloth.tied(a);
         const b_tied = cloth.tied(b);
         if (a_tied and b_tied) return;
