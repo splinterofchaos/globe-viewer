@@ -169,8 +169,12 @@ const mote_reach = 1.3;
 /// in cells of the grid.
 const thickness = 1.0;
 /// A cloth folded flat on itself for this many seconds is caught in
-/// itself.
-const caught_after = 0.5;
+/// itself, and two neighbouring cells are folded flat where the cosine of
+/// the angle between their normals is under `flat_fold`. A cloth that
+/// only lies or rubs against itself is not caught: its creases are
+/// rounder than that, or do not last.
+const caught_after = 1.0;
+const flat_fold = -0.8;
 /// How far above the ground a particle is kept, and the share of its
 /// sliding speed it loses per step while it lies there.
 const ground_clearance = 0.5;
@@ -549,8 +553,8 @@ pub const Cloth = struct {
                         cloth.constrain(i, i + columns + 1, diagonal, shear_stiffness);
                         cloth.constrain(i + 1, i + columns, diagonal, shear_stiffness);
                     }
-                    if (column + 2 < columns) cloth.bend(i, i + 1, i + 2, along, gentle_bend);
-                    if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, down, gentle_bend);
+                    if (column + 2 < columns) cloth.bend(i, i + 1, i + 2, gentle_bend);
+                    if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, gentle_bend);
                 }
             }
             // The halyard: from the hook to the cloth's upper corner,
@@ -767,11 +771,15 @@ pub const Cloth = struct {
         for (0..cloth.rows - 1) |row| {
             for (0..cloth.columns - 1) |column| {
                 const normal = cloth.cellNormal(row, column);
-                if (column + 2 < cloth.columns and math.dot(normal, cloth.cellNormal(row, column + 1)) < 0) found += 1;
-                if (row + 2 < cloth.rows and math.dot(normal, cloth.cellNormal(row + 1, column)) < 0) found += 1;
+                if (column + 2 < cloth.columns and foldedFlat(normal, cloth.cellNormal(row, column + 1))) found += 1;
+                if (row + 2 < cloth.rows and foldedFlat(normal, cloth.cellNormal(row + 1, column))) found += 1;
             }
         }
         return found;
+    }
+
+    fn foldedFlat(normal: Vec3, next: Vec3) bool {
+        return math.dot(normal, next) < flat_fold * math.length(normal) * math.length(next);
     }
 
     /// Keeps the cloth from passing through itself. Each particle is a
@@ -921,15 +929,19 @@ pub const Cloth = struct {
         }
     }
 
-    /// Straightens three particles in a row, `spacing` apart, by drawing
-    /// the middle one and the midpoint of the other two together: by
-    /// `gentle` of the way where they are nearly straight, rising to
-    /// `fold_stiffness` where the cloth is folded back on itself and the
-    /// middle one is a whole `spacing` from that midpoint.
-    fn bend(cloth: *Cloth, a: usize, middle: usize, b: usize, spacing: f64, gentle: f64) void {
+    /// Straightens three particles in a row by drawing the middle one and
+    /// the midpoint of the other two together: by `gentle` of the way
+    /// where they are nearly straight, rising to `fold_stiffness` where
+    /// the cloth is folded back on itself and the middle one is as far
+    /// from that midpoint as from the other two. The measure is of the
+    /// angle, whatever the lengths: a cloth pushed together (`buckled`)
+    /// is unfolded as one at its full length is.
+    fn bend(cloth: *Cloth, a: usize, middle: usize, b: usize, gentle: f64) void {
         const positions = &cloth.positions;
         const off = positions[middle] - math.scale(positions[a] + positions[b], 0.5);
-        const folded = @min(math.length(off) / spacing, 1);
+        const arms = (math.length(positions[a] - positions[middle]) + math.length(positions[b] - positions[middle])) / 2;
+        if (arms < 1e-9) return;
+        const folded = @min(math.length(off) / arms, 1);
         // Cloth takes a sharp crease as readily as a gentle bend: only a
         // fold nearly flat on itself is resisted.
         const stiffness = gentle + (fold_stiffness - gentle) * std.math.pow(f64, folded, 8);
@@ -1118,7 +1130,12 @@ test "a cloth folded through itself comes unfolded" {
         cloth.previous = cloth.positions;
         try testing.expect(cloth.folds() > 0);
         simulate(cloth, 3, .{ 0, 0, 0 }, test_air);
-        try testing.expectEqual(@as(usize, 0), cloth.folds());
+        // A cloth that flies creases flat for a moment now and then; one
+        // that is caught stays so.
+        for (0..120) |_| {
+            simulate(cloth, 1.0 / 60.0, .{ 0, 0, 0 }, test_air);
+            try testing.expect(cloth.folded_for < 0.25);
+        }
     }
 }
 
