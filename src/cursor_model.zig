@@ -907,6 +907,9 @@ pub const Actor = struct {
     region_hoisted: f64 = 1,
     /// The halyard's returning fall, where the pole's model has one.
     fall: ?rope_zig.Rope = null,
+    /// The cursor's space as it was a frame ago, which the cloths and the
+    /// fall are still in.
+    axes: ?Space = null,
     /// Unit vectors of the world, along the map: the way the boat's bow
     /// points, and the way the crab faces. Null until first wanted.
     heading: ?Vec3 = null,
@@ -931,6 +934,7 @@ pub const Actor = struct {
         actor.cloth = null;
         actor.region_cloth = null;
         actor.fall = null;
+        actor.axes = null;
     }
 
     /// Advances the model by `dt` seconds. `place` is the point of the
@@ -973,6 +977,18 @@ pub const Actor = struct {
         const crab_right = math.cross(facing, place);
         actor.stride += math.dot(moved, crab_right) * std.math.tau / stride_length;
 
+        // The cloths are kept in the cursor's space, which turns against
+        // the world as the globe is turned under the pointer and as the
+        // pointer crosses the window. They stay as they are in the world:
+        // a pole that is carried round with the globe takes its flags
+        // with it whole, and does not swing them.
+        if (actor.axes) |was| {
+            const rows = [3]Vec3{ was.fromWorld(space.x), was.fromWorld(space.y), was.fromWorld(space.z) };
+            if (actor.cloth) |*cloth| cloth.turn(rows);
+            if (actor.region_cloth) |*cloth| cloth.turn(rows);
+            if (actor.fall) |*fall| fall.turn(rows);
+        }
+        actor.axes = space;
         switch (look) {
             .flag => |given| {
                 // A region's flag is hauled down when the pointer leaves

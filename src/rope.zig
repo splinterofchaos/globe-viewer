@@ -105,6 +105,16 @@ pub const Rope = struct {
         return rope;
     }
 
+    /// Turns the rope about the origin, with its motion: each place
+    /// becomes the three dot products of it with `rows`, the rows of a
+    /// rotation.
+    pub fn turn(rope: *Rope, rows: [3]Vec3) void {
+        for (&rope.positions, &rope.previous) |*position, *was| {
+            position.* = .{ math.dot(rows[0], position.*), math.dot(rows[1], position.*), math.dot(rows[2], position.*) };
+            was.* = .{ math.dot(rows[0], was.*), math.dot(rows[1], was.*), math.dot(rows[2], was.*) };
+        }
+    }
+
     /// Simulates `seconds`. `length` is the rope's, from end to end;
     /// `width` its thickness. The origin has moved by `shift`, and the
     /// air's velocity at a place is `air.airAt(place)`. What the rope

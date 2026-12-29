@@ -511,6 +511,27 @@ pub const Cloth = struct {
 
     /// The origin has moved by `shift`: the same places in the air are
     /// now here.
+    /// Turns the cloth about the origin, with its motion and the hoist it
+    /// last hung on: each place becomes the three dot products of it with
+    /// `rows`, the rows of a rotation. For when the space the cloth is
+    /// kept in turns under it and it is to stay as it is in the world.
+    pub fn turn(cloth: *Cloth, rows: [3]Vec3) void {
+        const turned = struct {
+            fn turned(by: [3]Vec3, place: Vec3) Vec3 {
+                return .{ math.dot(by[0], place), math.dot(by[1], place), math.dot(by[2], place) };
+            }
+        }.turned;
+        for (cloth.positions[0..cloth.total()], cloth.previous[0..cloth.total()]) |*position, *was| {
+            position.* = turned(rows, position.*);
+            was.* = turned(rows, was.*);
+        }
+        for (&cloth.motes) |*mote| mote.* = turned(rows, mote.*);
+        cloth.hoist.hook = turned(rows, cloth.hoist.hook);
+        cloth.hoist.top = turned(rows, cloth.hoist.top);
+        cloth.hoist.bottom = turned(rows, cloth.hoist.bottom);
+        cloth.hoist.cleat = turned(rows, cloth.hoist.cleat);
+    }
+
     fn carry(cloth: *Cloth, shift: Vec3) void {
         for (cloth.positions[0..cloth.total()], cloth.previous[0..cloth.total()]) |*position, *was| {
             position.* -= shift;
