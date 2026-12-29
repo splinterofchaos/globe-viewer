@@ -384,6 +384,9 @@ pub const Settings = struct {
         /// multiple of real time.
         simulation_speed: f64 = 1,
         region_hoist_time: f64 = 0.3,
+        /// Whose flag the boat flies as its ensign: Natural Earth's ADM0_A3
+        /// of a country, or "EARTH".
+        home_country: []const u8 = "EARTH",
         /// How fast the boat and the crab come round to the pointer's
         /// course, as a multiple of the designed rates. At 0 they keep
         /// the way they face.

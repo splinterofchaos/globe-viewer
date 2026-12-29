@@ -511,6 +511,16 @@ pub const Cloth = struct {
 
     /// The origin has moved by `shift`: the same places in the air are
     /// now here.
+    /// Makes the air and the motes of `other` this cloth's own, as they
+    /// are: for a cloth that takes the place of `other` as the one whose
+    /// air it is.
+    pub fn takeAir(cloth: *Cloth, other: *const Cloth) void {
+        @memcpy(std.mem.asBytes(&cloth.air), std.mem.asBytes(&other.air));
+        cloth.air_started = other.air_started;
+        @memcpy(&cloth.motes, &other.motes);
+        @memcpy(&cloth.mote_ages, &other.mote_ages);
+    }
+
     /// Turns the cloth about the origin, with its motion and the hoist it
     /// last hung on: each place becomes the three dot products of it with
     /// `rows`, the rows of a rotation. For when the space the cloth is

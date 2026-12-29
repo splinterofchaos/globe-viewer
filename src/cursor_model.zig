@@ -302,11 +302,19 @@ pub const Flags = struct {
     /// The flag of the region that the pointer has left, which is on the
     /// cloth while that is hauled down.
     left: ?Picture = null,
+    /// The ensign of the boat that the pointer has left, which is on the
+    /// upper cloth while that is struck and the country's flag goes back
+    /// up to its place.
+    struck: ?Picture = null,
 };
 
 pub const Look = union(enum) {
     flag: Flags,
-    boat,
+    /// The boat carries the same flagpole, which flies the flag of the
+    /// user's home country as its ensign and under it, as a courtesy
+    /// flag, that of the country that was last pointed at; null if there
+    /// is a picture of neither.
+    boat: ?Flags,
     crab,
 };
 
@@ -812,12 +820,14 @@ pub const Oblique = struct {
 
 /// `wind_direction` is where the wind blows to, in degrees clockwise from
 /// the top of the screen.
-fn flagPose(space: Space, flags: Flags, options: Options) Flag {
+/// `mast` is the way the pole stands where it does not stand upright on
+/// the map: in the boat, which rocks.
+fn flagPose(space: Space, flags: Flags, options: Options, mast: ?Vec3) Flag {
     const wind_direction = options.wind_direction;
     const cleat_height = options.cleat_height;
     const shaft: Pole = .of(options);
     const pole_length = shaft.length;
-    const pole = space.up;
+    const pole = mast orelse space.up;
     const bearing = std.math.degreesToRadians(wind_direction);
     const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
     const fly_direction = alongSurface(pole, wind);
@@ -895,6 +905,49 @@ fn regionGrown(hoisted: f64) f64 {
     return bent_on_size + (1 - bent_on_size) * share * share * (3 - 2 * share);
 }
 
+/// How the boat floats: where the point under the middle of its keel is,
+/// in the cursor's measure, and unit vectors toward its bow, to its port
+/// side and up its mast.
+const BoatFrame = struct {
+    origin: Vec3,
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+
+    fn at(frame: BoatFrame, point: Vec3) Vec3 {
+        return frame.origin + math.scale(frame.x, point[0]) + math.scale(frame.y, point[1]) + math.scale(frame.z, point[2]);
+    }
+};
+
+fn boatFrame(actor: *const Actor, space: Space) BoatFrame {
+    // Upright in the water: its mast is the map's normal and its bow is
+    // its heading.
+    const mast = space.up;
+    const bow = alongSurface(mast, space.fromWorld(actor.heading orelse space.x));
+    const port = math.cross(mast, bow);
+    // It rocks in the water: a roll about the bow, then a pitch about the
+    // beam, and a heave about its draught, the keel always under the
+    // surface. Under way its bow rides higher, which is also what tells
+    // bow from stern: the boat is the same at both ends.
+    const under_way = @min(math.length(actor.velocity) / fastest_trim, 1);
+    const roll = std.math.degreesToRadians(5.0) * @sin(1.7 * actor.time);
+    const pitch = std.math.degreesToRadians(3.0) * @sin(1.1 * actor.time + 0.6) + std.math.degreesToRadians(bow_trim) * under_way;
+    const rolled_port = math.scale(port, @cos(roll)) + math.scale(mast, @sin(roll));
+    const rolled_mast = math.cross(bow, rolled_port);
+    const pitched_bow = math.scale(bow, @cos(pitch)) + math.scale(rolled_mast, @sin(pitch));
+    return .{
+        .origin = math.scale(mast, heave * @sin(1.3 * actor.time) - draught),
+        .x = pitched_bow,
+        .y = rolled_port,
+        .z = math.cross(pitched_bow, rolled_port),
+    };
+}
+
+/// How much of the foot of a pole's model is left out where the pole
+/// stands in the boat: what is lower than this, which is inside the
+/// boat's peak.
+const hidden_afloat = 10.0;
+
 /// What a model keeps from one frame to the next.
 pub const Actor = struct {
     /// The flag's cloth, in logical pixels, since the flag was first the
@@ -905,6 +958,16 @@ pub const Actor = struct {
     /// How far the region's flag has been hoisted, from where it is bent
     /// on by the cleat (0) to where it flies (1).
     region_hoisted: f64 = 1,
+    /// While the upper cloth is a boat's ensign and the lower one the flag
+    /// of a country: how far the ensign has come in above that flag, from
+    /// not at all, the country's flag in its own place at the top (0), to
+    /// flying over it (1). Null while the upper cloth is a country's.
+    ensign: ?f64 = null,
+    /// How far the pole has taken on the boat's rocking, from upright on
+    /// the map (0) to standing as the boat's mast (1).
+    rocking: f64 = 0,
+    /// How far above the map the pole's foot was a frame ago.
+    lifted: f64 = 0,
     /// The halyard's returning fall, where the pole's model has one.
     fall: ?rope_zig.Rope = null,
     /// The cursor's space as it was a frame ago, which the cloths and the
@@ -925,6 +988,28 @@ pub const Actor = struct {
     /// world, in logical pixels a second.
     velocity: Vec3 = .{ 0, 0, 0 },
 
+    /// The way the pole stands where it does not stand upright on the
+    /// map: between upright and the boat's mast, as far as it has taken
+    /// on the boat's rocking.
+    fn poleAxis(actor: *const Actor, space: Space) ?Vec3 {
+        if (actor.rocking <= 0) return null;
+        const eased = actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
+        return math.normalize(space.up + math.scale(boatFrame(actor, space).z - space.up, eased));
+    }
+
+    /// How far above the map the pole's foot is: the boat's heave, as
+    /// far as the pole has taken on the boat's rocking.
+    fn poleLift(actor: *const Actor) f64 {
+        const eased = actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
+        return eased * heave * @sin(1.3 * actor.time);
+    }
+
+    /// The upper cloth for the lower one. Byte for byte: a cloth, which
+    /// has its air in it, is too large to copy by way of the stack.
+    fn exchangeCloths(actor: *Actor) void {
+        for (std.mem.asBytes(&actor.cloth), std.mem.asBytes(&actor.region_cloth)) |*upper, *lower| std.mem.swap(u8, upper, lower);
+    }
+
     /// The pointer has left the globe: wherever it comes back, it has not
     /// travelled there.
     pub fn forget(actor: *Actor) void {
@@ -933,6 +1018,7 @@ pub const Actor = struct {
         actor.velocity = .{ 0, 0, 0 };
         actor.cloth = null;
         actor.region_cloth = null;
+        actor.ensign = null;
         actor.fall = null;
         actor.axes = null;
     }
@@ -977,6 +1063,12 @@ pub const Actor = struct {
         const crab_right = math.cross(facing, place);
         actor.stride += math.dot(moved, crab_right) * std.math.tau / stride_length;
 
+        // The boat carries the flagpole, and its cloths go on as they are.
+        const carried: ?Flags = switch (look) {
+            .flag => |flags| flags,
+            .boat => |flags| flags,
+            .crab => null,
+        };
         // The cloths are kept in the cursor's space, which turns against
         // the world as the globe is turned under the pointer and as the
         // pointer crosses the window. They stay as they are in the world:
@@ -989,13 +1081,45 @@ pub const Actor = struct {
             if (actor.fall) |*fall| fall.turn(rows);
         }
         actor.axes = space;
-        switch (look) {
-            .flag => |given| {
+        if (carried) |given| {
+            {
+                // A boat's ensign goes over the flag that is flying: that
+                // flag, which is the boat's courtesy flag now, moves down
+                // the halyard to make room, and keeps its cloth.
+                const afloat = look == .boat;
+                // The pole takes on the boat's rocking, and gives it up
+                // on land, over the time that a flag is hoisted in.
+                if (actor.cloth == null and actor.region_cloth == null) actor.rocking = if (afloat) 1 else 0;
+                const rocked = seconds / std.math.clamp(options.hoist_time, hoist_times[0], hoist_times[1]);
+                actor.rocking = std.math.clamp(actor.rocking + if (afloat) rocked else -rocked, 0, 1);
+                // The cloths are kept about the pole's foot, which the
+                // pointer carries over the map and the boat's heave lifts.
+                const lifted = actor.poleLift();
+                const carried_by = space.fromWorld(moved) + math.scale(space.up, lifted - actor.lifted);
+                actor.lifted = lifted;
+                if (afloat) {
+                    if (given.region == null) {
+                        actor.ensign = null;
+                    } else if (actor.ensign == null) {
+                        actor.ensign = if (actor.cloth != null) 0 else 1;
+                        actor.exchangeCloths();
+                        actor.cloth = null;
+                    }
+                } else if (actor.ensign != null and (given.struck == null or actor.cloth == null or actor.region_cloth == null)) {
+                    // On land with no ensign to strike: the country's
+                    // flag has the pole.
+                    if (actor.region_cloth != null) actor.exchangeCloths();
+                    actor.region_cloth = null;
+                    actor.ensign = null;
+                }
                 // A region's flag is hauled down when the pointer leaves
                 // the region, and is there until it is down.
-                const lowering = given.region == null and given.left != null and actor.region_cloth != null;
-                const flags: Flags = .{ .country = given.country, .region = if (lowering) given.left else given.region };
-                const flag = flagPose(space, flags, options);
+                const lowering = actor.ensign == null and given.region == null and given.left != null and actor.region_cloth != null;
+                const flags: Flags = if (actor.ensign != null and !afloat)
+                    .{ .country = given.struck.?, .region = given.country }
+                else
+                    .{ .country = given.country, .region = if (lowering) given.left else given.region };
+                const flag = flagPose(space, flags, options, actor.poleAxis(space));
                 // The cloth's time; the pole is carried in the user's.
                 const cloth_seconds = seconds * options.simulation_speed;
                 const air: cloth_zig.Air = .{
@@ -1016,7 +1140,7 @@ pub const Actor = struct {
                 // A region's flag that joins a country's that is already
                 // flying is hoisted up to it.
                 const flying = actor.cloth != null;
-                if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
+                if (actor.ensign == null and (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns)) {
                     actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
                 }
                 // The returning fall is in the flag's air, once the cloth
@@ -1027,12 +1151,69 @@ pub const Actor = struct {
                         if (actor.fall == null) actor.fall = .init(ends);
                         // It cannot pass the model, any part of it.
                         const solid: Solid = .{ .model = options.pole_model.?, .x = math.cross(flag.halyard_side, flag.pole), .y = flag.halyard_side, .z = flag.pole };
-                        actor.fall.?.advance(cloth_seconds, ends, math.length(ends[1] - ends[0]) * (1 + fall_slack), shaft.halyard, space.fromWorld(moved), air.gravity, &actor.cloth.?, solid);
+                        actor.fall.?.advance(cloth_seconds, ends, math.length(ends[1] - ends[0]) * (1 + fall_slack), shaft.halyard, carried_by, air.gravity, &actor.cloth.?, solid);
                     } else actor.fall = null;
+                }
+                if (actor.ensign) |was| {
+                    const under_it = flag.region.?;
+                    // In the user's time, as a region's flag is hoisted.
+                    const hauled = seconds / std.math.clamp(options.hoist_time, hoist_times[0], hoist_times[1]);
+                    const hoisted = std.math.clamp(was + if (afloat) hauled else -hauled, 0, 1);
+                    const eased = hoisted * hoisted * (3 - 2 * hoisted);
+                    // The ensign hangs from the hook and grows down from
+                    // it; the flag under it is the size of a country's
+                    // while it has the top of the pole, and of a region's
+                    // in a region's place.
+                    const grown = bent_on_size + (1 - bent_on_size) * eased;
+                    const size = 1 + (country_hoist / region_hoist - 1) * (1 - eased);
+                    var upper = flag.hoist;
+                    upper.bottom = upper.top + math.scale(upper.bottom - upper.top, grown);
+                    if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
+                        actor.cloth = .init(upper, flag.fly_direction, flag.fly * grown, options.cloth_columns);
+                        // The air about the pole is the upper cloth's to
+                        // keep, and it is the same air as it was.
+                        if (actor.region_cloth) |*under_cloth| actor.cloth.?.takeAir(under_cloth);
+                    }
+                    const corner = actor.cloth.?.halyard()[0];
+                    const height = size * math.length(under_it.hoist.top - under_it.hoist.bottom);
+                    // The ensign is never smaller than it is bent on at.
+                    // What is left of it when it is struck, the flag
+                    // under it overlaps, so that this flag is in its own
+                    // place at the top when the ensign is gone.
+                    const overlap = (1 - eased) * bent_on_size * math.length(flag.hoist.top - flag.hoist.bottom);
+                    const top = corner - math.scale(flag.pole, flag_gap * eased - overlap);
+                    const bottom = top - math.scale(flag.pole, height);
+                    const under: cloth_zig.Hoist = .{
+                        .hook = corner,
+                        .top = top,
+                        .bottom = bottom,
+                        .cleat = under_it.hoist.cleat,
+                        // As long as reaches the cleat where the two hang
+                        // straight down, not where they have blown to.
+                        .rope = @max(math.length(upper.bottom - math.scale(flag.pole, flag_gap * eased - overlap + height) - under_it.hoist.cleat), least_rope) + std.math.clamp(options.fabric.halyard_slack, 0, 1) * height,
+                        .above = .{ .end = upper.hook, .length = math.length(upper.hook - upper.top) + math.length(upper.top - upper.bottom) },
+                    };
+                    if (actor.region_cloth == null or actor.region_cloth.?.columns != options.cloth_columns) {
+                        actor.region_cloth = .init(under, flag.fly_direction, under_it.fly * size, options.cloth_columns);
+                    }
+                    upper.cleat = actor.region_cloth.?.upperHalyard()[1];
+                    upper.rope = @max(flag_gap * eased, overlap + 0.1);
+                    upper.below = .{ .end = under.cleat, .length = height + under.rope.? };
+                    cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, carried_by, .{ flag.fly * grown, under_it.fly * size }, air, options.fabric);
+                    actor.region_hoisted = 1;
+                    actor.ensign = hoisted;
+                    // Struck: the country's flag is at the top again.
+                    if (!afloat and hoisted <= 0) {
+                        actor.region_cloth.?.takeAir(&actor.cloth.?);
+                        actor.exchangeCloths();
+                        actor.region_cloth = null;
+                        actor.ensign = null;
+                    }
+                    return;
                 }
                 const region = flag.region orelse {
                     actor.region_cloth = null;
-                    actor.cloth.?.advance(cloth_seconds, flag.hoist, space.fromWorld(moved), flag.fly, air, options.fabric);
+                    actor.cloth.?.advance(cloth_seconds, flag.hoist, carried_by, flag.fly, air, options.fabric);
                     return;
                 };
                 // Both flags are on the one halyard, which goes from the
@@ -1051,11 +1232,9 @@ pub const Actor = struct {
                 upper.cleat = actor.region_cloth.?.upperHalyard()[1];
                 upper.rope = flag_gap + regionLowered(region.hoist, actor.region_hoisted);
                 upper.below = .{ .end = under.cleat, .length = math.length(under.top - under.bottom) + under.rope.? };
-                cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, space.fromWorld(moved), .{ flag.fly, region.fly * regionGrown(actor.region_hoisted) }, air, options.fabric);
+                cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, carried_by, .{ flag.fly, region.fly * regionGrown(actor.region_hoisted) }, air, options.fabric);
                 if (lowering and actor.region_hoisted <= 0) actor.region_cloth = null;
-            },
-            // The cloth is kept as it is, for when the flag is back.
-            .boat, .crab => {},
+            }
         }
     }
 
@@ -1064,16 +1243,48 @@ pub const Actor = struct {
     pub fn build(actor: *const Actor, mesh: *Mesh, look: Look, space: Space, options: Options) void {
         mesh.clear();
         switch (look) {
-            .flag => |given| {
+            .flag => |given| actor.buildFlags(mesh, given, space, options, false),
+            .boat => |flown| {
+                const frame = boatFrame(actor, space);
+                mesh.pose = .{ .origin = math.scale(frame.origin, options.scale), .x = frame.x, .y = frame.y, .z = frame.z, .scale = options.scale };
+                const hull_count = addPaperBoat(mesh);
+                // The flagpole stands in it where it stands on the map,
+                // and rocks with it.
+                if (flown) |given| actor.buildFlags(mesh, given, space, options, true);
+                mesh.pose = .{};
+                addMapSurface(mesh, mesh.vertices.items[0..hull_count], space.up, water_reach * options.scale);
+            },
+            .crab => {
+                const up = space.up;
+                const forward = alongSurface(up, space.fromWorld(actor.facing orelse -space.y));
+                mesh.pose = .{ .x = math.cross(forward, up), .y = forward, .z = up, .scale = options.scale };
+                addCrab(mesh, actor.stride);
+            },
+        }
+    }
+
+    /// Adds the flagpole and its flags to the mesh. `afloat` is whether
+    /// it stands in the boat: its foot, which is inside the boat's peak,
+    /// is then left out.
+    fn buildFlags(actor: *const Actor, mesh: *Mesh, given: Flags, space: Space, options: Options, afloat: bool) void {
+        {
+            {
                 // A region's flag that is being hauled down is still
                 // there.
-                const flags: Flags = .{ .country = given.country, .region = if (given.region == null and actor.region_cloth != null) given.left else given.region };
-                const flag = flagPose(space, flags, options);
-                mesh.pose = .{ .scale = options.scale };
+                // And an ensign that is being struck is still over the
+                // country's flag.
+                const flags: Flags = if (actor.ensign != null and !afloat and given.struck != null)
+                    .{ .country = given.struck.?, .region = given.country }
+                else
+                    .{ .country = given.country, .region = if (given.region == null and actor.region_cloth != null) given.left else given.region };
+                const flag = flagPose(space, flags, options, actor.poleAxis(space));
+                // Its foot rises and falls with the boat.
+                const lift = math.scale(space.up, actor.poleLift() * options.scale);
+                mesh.pose = .{ .origin = lift, .scale = options.scale };
                 const pole: Pole = .of(options);
                 if (options.pole_model) |model| {
                     // Its truck and cleat are on the halyard's side.
-                    mesh.pose = .{ .x = math.cross(flag.halyard_side, flag.pole), .y = flag.halyard_side, .z = flag.pole, .scale = options.scale * metre };
+                    mesh.pose = .{ .origin = lift, .x = math.cross(flag.halyard_side, flag.pole), .y = flag.halyard_side, .z = flag.pole, .scale = options.scale * metre };
                     // A model's finial stands with its foot on the place
                     // that the model marks, and its bolt, which joins it
                     // to the truck, is there only with the finial.
@@ -1082,6 +1293,7 @@ pub const Actor = struct {
                     const bolt = model.object("finial_bolt");
                     for (model.triangles, 0..) |triangle, nth| {
                         if (!finial) if (bolt) |part| if (nth >= part.first and nth < part.first + part.count) continue;
+                        if (afloat and @max(triangle.positions[0][2], triangle.positions[1][2], triangle.positions[2][2]) * metre < hidden_afloat) continue;
                         mesh.smoothTriangle(triangle.positions, triangle.normals, @splat(Vertex.untextured), if (triangle.color) |paint| encoded(paint) else pole_color);
                     }
                     // The spans of halyard that carry no flag, as the
@@ -1095,7 +1307,7 @@ pub const Actor = struct {
                         if (span == pole.carrying or (span == pole.returning and actor.fall != null)) continue;
                         mesh.tube(from, pole.path()[(span + 1) % pole.route_len], width, width, 8, halyard_color);
                     }
-                    mesh.pose = .{ .scale = options.scale };
+                    mesh.pose = .{ .origin = lift, .scale = options.scale };
                     if (actor.fall) |*fall| mesh.rope(&fall.positions, pole.halyard, halyard_color);
                     if (finial) if (base) |marked| {
                         const foot = marked.bounds.middle();
@@ -1127,42 +1339,8 @@ pub const Actor = struct {
                     mesh.rope(&upper, pole.halyard, halyard_color);
                 }
                 if (options.show_air) if (actor.cloth) |*cloth| addAir(mesh, cloth);
-            },
-            .boat => {
-                // Upright in the water: its mast is the map's normal and
-                // its bow is its heading.
-                const mast = space.up;
-                const bow = alongSurface(mast, space.fromWorld(actor.heading orelse space.x));
-                const port = math.cross(mast, bow);
-                // It rocks in the water: a roll about the bow, then a
-                // pitch about the beam, and a heave about its draught, the
-                // keel always under the surface. Under way its bow rides
-                // higher, which is also what tells bow from stern: the
-                // boat is the same at both ends.
-                const under_way = @min(math.length(actor.velocity) / fastest_trim, 1);
-                const roll = std.math.degreesToRadians(5.0) * @sin(1.7 * actor.time);
-                const pitch = std.math.degreesToRadians(3.0) * @sin(1.1 * actor.time + 0.6) + std.math.degreesToRadians(bow_trim) * under_way;
-                const rolled_port = math.scale(port, @cos(roll)) + math.scale(mast, @sin(roll));
-                const rolled_mast = math.cross(bow, rolled_port);
-                const pitched_bow = math.scale(bow, @cos(pitch)) + math.scale(rolled_mast, @sin(pitch));
-                const keel_height = heave * @sin(1.3 * actor.time) - draught;
-                mesh.pose = .{
-                    .origin = math.scale(mast, options.scale * keel_height),
-                    .x = pitched_bow,
-                    .y = rolled_port,
-                    .z = math.cross(pitched_bow, rolled_port),
-                    .scale = options.scale,
-                };
-                const hull_count = addPaperBoat(mesh);
-                mesh.pose = .{};
-                addMapSurface(mesh, mesh.vertices.items[0..hull_count], mast, water_reach * options.scale);
-            },
-            .crab => {
-                const up = space.up;
-                const forward = alongSurface(up, space.fromWorld(actor.facing orelse -space.y));
-                mesh.pose = .{ .x = math.cross(forward, up), .y = forward, .z = up, .scale = options.scale };
-                addCrab(mesh, actor.stride);
-            },
+                mesh.pose = .{ .scale = options.scale };
+            }
         }
     }
 };
@@ -1509,34 +1687,34 @@ test "the boat's bow comes round to the pointer's course" {
     // The pointer travels toward the top of the screen, 240 pixels a second.
     for (0..90) |_| {
         place = math.normalize(place + Vec3{ 0, 4.0 / overhead.pixels_per_radius, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     }
     try testing.expect(actor.heading.?[1] > 0.99);
     try testing.expectApproxEqAbs(@as(f64, 0), math.dot(actor.heading.?, place), 1e-9);
     // It comes about within a fifth of a second of the pointer doubling back.
     for (0..12) |_| {
         place = math.normalize(place - Vec3{ 0, 4.0 / overhead.pixels_per_radius, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     }
     try testing.expect(actor.heading.?[1] < -0.9);
     // At a "Turn speed" of 0 it does not turn at all.
     for (0..30) |_| {
         place = math.normalize(place + Vec3{ 4.0 / overhead.pixels_per_radius, 0, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{ .turn = 0 });
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{ .turn = 0 });
     }
     try testing.expect(actor.heading.?[1] < -0.9);
     for (0..90) |_| {
         place = math.normalize(place + Vec3{ 0, 4.0 / overhead.pixels_per_radius, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     }
     // Standing still, it keeps its heading.
-    for (0..60) |_| actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+    for (0..60) |_| actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     try testing.expect(actor.heading.?[1] > 0.99);
 
     // Its bow is the vertex furthest along the heading.
     var mesh = try Mesh.init(testing.allocator);
     defer mesh.deinit(testing.allocator);
-    actor.build(&mesh, .boat, overhead, .{});
+    actor.build(&mesh, .{ .boat = null }, overhead, .{});
     var bow: Vec3 = .{ 0, 0, 0 };
     for (mesh.vertices.items[0..mesh.modelCount()]) |vertex| {
         if (vertex.position[1] > bow[1]) bow = vertex.at();
@@ -1552,8 +1730,8 @@ test "the boat floats with its keel under the water and its gunwale above, all t
     var shallowest: f64 = -std.math.inf(f64);
     // Ten seconds at rest: two periods of the heave and more.
     for (0..600) |_| {
-        actor.update(.boat, overhead, overhead_place, 1.0 / 60.0, .{});
-        actor.build(&mesh, .boat, overhead, .{});
+        actor.update(.{ .boat = null }, overhead, overhead_place, 1.0 / 60.0, .{});
+        actor.build(&mesh, .{ .boat = null }, overhead, .{});
         const range = heights(mesh.vertices.items[0..mesh.modelCount()], overhead.up);
         // The keel is under by a pixel or more; the ends of the hull and
         // the peak stand clear.
@@ -1593,8 +1771,8 @@ test "the water about the boat is the map's plane with the hull's waterplane cut
         }
     }.covers;
     for (0..300) |_| {
-        actor.update(.boat, overhead, overhead_place, 1.0 / 60.0, .{});
-        actor.build(&mesh, .boat, overhead, .{});
+        actor.update(.{ .boat = null }, overhead, overhead_place, 1.0 / 60.0, .{});
+        actor.build(&mesh, .{ .boat = null }, overhead, .{});
         const surface = mesh.vertices.items[mesh.modelCount()..];
         try testing.expect(surface.len > 0 and surface.len % 3 == 0);
         const range = heights(surface, overhead.up);
@@ -1671,19 +1849,19 @@ test "a rectangular flag gets a dark edge, and no other does" {
 test "the boat comes round however slowly the pointer travels, once it has gone the tow's length" {
     var actor: Actor = .{};
     var place = overhead_place;
-    actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+    actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     const before = actor.heading.?;
     // Three pixels a second toward the top of the screen: after a second
     // the pointer has not gone the six pixels, and nothing has turned.
     for (0..60) |_| {
         place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     }
     try testing.expectApproxEqAbs(@as(f64, 1), math.dot(before, actor.heading.?), 1e-9);
     // After three more it has, and the bow is on the course.
     for (0..180) |_| {
         place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
-        actor.update(.boat, overhead, place, 1.0 / 60.0, .{});
+        actor.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{});
     }
     try testing.expect(actor.heading.?[1] > 0.99);
     // With no travel asked for, a second is enough.
@@ -1691,16 +1869,16 @@ test "the boat comes round however slowly the pointer travels, once it has gone 
     place = overhead_place;
     for (0..60) |_| {
         place = math.normalize(place + Vec3{ 0, 0.05 / overhead.pixels_per_radius, 0 });
-        eager.update(.boat, overhead, place, 1.0 / 60.0, .{ .tow = 0 });
+        eager.update(.{ .boat = null }, overhead, place, 1.0 / 60.0, .{ .tow = 0 });
     }
     try testing.expect(eager.heading.?[1] > 0.99);
 }
 
 test "a jump of the pointer is not travel" {
     var actor: Actor = .{};
-    actor.update(.boat, overhead, overhead_place, 1.0 / 60.0, .{});
+    actor.update(.{ .boat = null }, overhead, overhead_place, 1.0 / 60.0, .{});
     const before = actor.heading.?;
-    actor.update(.boat, overhead, math.normalize(Vec3{ 0, 0.5, 1 }), 1.0 / 60.0, .{});
+    actor.update(.{ .boat = null }, overhead, math.normalize(Vec3{ 0, 0.5, 1 }), 1.0 / 60.0, .{});
     try testing.expectApproxEqAbs(@as(f64, 0), math.length(actor.velocity), 1e-12);
     try testing.expect(math.dot(before, actor.heading.?) > 0.8);
 }

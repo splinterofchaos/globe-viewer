@@ -24,9 +24,14 @@ States and provinces (data/ne/ne_10m_admin_1_states_provinces.geojson,
   (the item is then the wrong one for at least one of them).
 - A file with no licence stated, or under the GFDL alone, is not used.
 
+One flag is not found through Wikidata but named here (`CHOSEN`): Earth's,
+the International Flag of Planet Earth, which the boat flies when the
+user's home is Earth. It is no country's, so no item names it.
+
 Written to assets/flags:
 
     <ADM0_A3>.png           a country's flag, as Commons rendered it
+    EARTH.png               Earth's
     regions/<item>.png      a region's, by its Wikidata item (Q...)
     CREDITS.md              file, author, licence and revision of every
                             flag, which the app shows in its "Sources and
@@ -61,6 +66,9 @@ COMMONS = "https://commons.wikimedia.org/w/api.php"
 WIDTH = 250
 ITEMS_PER_REQUEST = 25
 USER_AGENT = "flag-fetch/1.0"
+# Flags named here and not by Wikidata: {file's name in assets/flags:
+# (what it is the flag of, its file on Commons)}.
+CHOSEN = {"EARTH": ("Earth", "International Flag of Planet Earth.svg")}
 
 
 def download(address):
@@ -248,6 +256,9 @@ def main():
 
     wanted = countries()
     files = flag_files({item for _, item in wanted.values() if item})
+    for code, (name, file) in CHOSEN.items():
+        wanted[code] = (name, "chosen " + code)
+        files["chosen " + code] = file
     records = commons_records(set(files.values()))
 
     rows, without = [], []

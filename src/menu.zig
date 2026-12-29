@@ -70,6 +70,8 @@ pub const Lists = struct {
     /// The countries, in the order of their English names.
     countries: []const Country = &.{},
     country_options: []const ui.Option = &.{},
+    /// Earth, and then the countries: what a boat's home can be.
+    home_options: []const ui.Option = &.{},
     /// Whether the flag's pole is a model: the settings that only shape
     /// the built pole are not offered then.
     pole_modelled: bool = false,
@@ -103,6 +105,7 @@ pub const Lists = struct {
             .country_font_options = country_font_options,
             .countries = countries,
             .country_options = country_options,
+            .home_options = try std.mem.concat(arena, ui.Option, &.{ &.{.{ .label = "Earth" }}, country_options }),
             .arena = arena,
         };
     }
@@ -263,7 +266,7 @@ pub const Menu = struct {
             };
             switch (section) {
                 .display => displaySection(&column, settings, lists, &menu.groups),
-                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists.pole_modelled),
+                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
                 .startup => startupSection(&column, &settings.startup, &settings.config),
@@ -516,9 +519,13 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.number("Glow around the globe", &render.glow, .{});
 }
 
+/// The "home_country" setting of a boat whose home is Earth.
+const earth_home = "EARTH";
+
 /// The cursor over the globe: its model, and the shadow that the terrain's
 /// lamp makes it cast.
-fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, pole_modelled: bool) void {
+fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, lists: Lists) void {
+    const pole_modelled = lists.pole_modelled;
     column.toggle("Model cursor", &cursor.model);
     column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
@@ -540,6 +547,15 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.divider();
         column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
+
+        // The boat flies this country's flag as its ensign.
+        column.heading("Boat");
+        var home: usize = for (lists.countries, 1..) |country, nth| {
+            if (std.mem.eql(u8, country.code, cursor.home_country)) break nth;
+        } else 0;
+        const was = home;
+        column.dropdownOfList(@intFromPtr(&cursor.home_country), "Home", lists.home_options, &home);
+        if (home != was) cursor.home_country = if (home == 0) earth_home else lists.countries[home - 1].code;
 
         column.heading("Flag");
         const model = @import("cursor_model.zig");

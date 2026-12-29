@@ -70,6 +70,16 @@ Sixteen places on the map have no flag image on their Wikidata item, among
 them Palestine, Western Sahara and Antarctica. The cursor stays the
 system's over those.
 
+Over water the paper boat carries the same flagpole. It flies the flag of
+the home that is chosen in the menu, as a ship flies its ensign, and under
+it the flag of the country that the cursor was last over, as a ship flies
+the courtesy flag of the country whose waters it is in. The home is Earth
+unless another is chosen, and Earth's flag is the International Flag of
+Planet Earth by Oskar Pernefeldt (2015), which is in the public domain:
+<https://commons.wikimedia.org/wiki/File:International_Flag_of_Planet_Earth.svg>,
+rendered by Wikimedia Commons as the other flags are. It is on the "Flag
+credits" page with them.
+
 The flagpole, the paper boat shown over water and the crab shown on the
 sea floor are models made by the program itself.
 
