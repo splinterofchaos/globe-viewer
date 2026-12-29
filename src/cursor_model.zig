@@ -234,6 +234,28 @@ pub const Mesh = struct {
         }
     }
 
+    /// A rope through `points`: a Catmull-Rom spline, so that it bends
+    /// smoothly where the points are few, drawn as short tubes.
+    fn rope(mesh: *Mesh, points: []const Vec3, radius: f64, color: Color) void {
+        if (points.len < 2) return;
+        const pieces = 4;
+        for (0..points.len - 1) |span| {
+            const p1 = points[span];
+            const p2 = points[span + 1];
+            const p0 = if (span > 0) points[span - 1] else p1 + (p1 - p2);
+            const p3 = if (span + 2 < points.len) points[span + 2] else p2 + (p2 - p1);
+            var from = p1;
+            for (1..pieces + 1) |piece| {
+                const t = @as(f64, @floatFromInt(piece)) / pieces;
+                const to = math.scale(math.scale(p1, 2) + math.scale(p2 - p0, t) +
+                    math.scale(math.scale(p0, 2) - math.scale(p1, 5) + math.scale(p2, 4) - p3, t * t) +
+                    math.scale(math.scale(p1 - p2, 3) + p3 - p0, t * t * t), 0.5);
+                if (math.length(to - from) > 1e-6) mesh.tube(from, to, radius, radius, 6, color);
+                from = to;
+            }
+        }
+    }
+
     /// An ellipsoid with its axes along the local frame's.
     fn ellipsoid(mesh: *Mesh, centre: Vec3, radii: Vec3, color: Color) void {
         const stacks = 6;
@@ -665,18 +687,12 @@ pub const Actor = struct {
                     // The halyard is one line: beside the hoist, and on
                     // down to the next flag or the cleat.
                     var beside: [cloth_zig.most_rows]Vec3 = undefined;
-                    const rope = cloth.hoistRope(&beside);
-                    for (rope[0 .. rope.len - 1], rope[1..]) |from, to| {
-                        mesh.tube(from, to, pole.halyard, pole.halyard, 4, halyard_color);
-                    }
-                    const halyard = cloth.halyard();
-                    for (halyard[0 .. halyard.len - 1], halyard[1..]) |from, to| {
-                        mesh.tube(from, to, pole.halyard, pole.halyard, 4, halyard_color);
-                    }
+                    mesh.rope(cloth.hoistRope(&beside), pole.halyard, halyard_color);
+                    mesh.rope(&cloth.halyard(), pole.halyard, halyard_color);
                     // The length above the region's flag is the country's.
                     if (which == 1) continue;
                     const upper = cloth.upperHalyard();
-                    mesh.tube(upper[0], upper[1], pole.halyard, pole.halyard, 4, halyard_color);
+                    mesh.rope(&upper, pole.halyard, halyard_color);
                 }
                 if (options.show_air) if (actor.cloth) |*cloth| addAir(mesh, cloth);
             },
