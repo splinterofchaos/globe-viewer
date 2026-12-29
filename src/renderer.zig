@@ -1134,6 +1134,24 @@ pub const Renderer = struct {
             bindings.vertex_buffers[1] = mesh.lines;
             bindings.views[shd.VIEW_line_heights] = terrain.heights.view;
             bindings.samplers[shd.SMP_line_sampler] = r.map_sampler;
+            bindings.views[shd.VIEW_line_ground_heights] = terrain.heights.view;
+            bindings.views[shd.VIEW_line_cursor_shadow_map] = cursor_shadow_map;
+            bindings.samplers[shd.SMP_line_ground_sampler] = r.map_sampler;
+            bindings.samplers[shd.SMP_line_cursor_sampler] = r.shadow_sampler;
+            // The cursor's shadow falls on the lines as on the ground
+            // under them; unlit lines take none.
+            const line_shadow: shd.LineFsParams = .{
+                .camera_position = camera_position,
+                .shadow_light = light,
+                .shadow_terrain = .{ raise_scale, raise_scale, relief_level, ambient },
+                .cursor_ray = if (lit) cursor.ray else .{ 0, 0, 0, 0 },
+                .cursor_ground = cursor.ground,
+                .cursor_u = cursor.u,
+                .cursor_v = cursor.v,
+                .cursor_w = cursor.w,
+                .cursor_x = cursor.x,
+                .cursor_y = cursor.y,
+            };
             const half_width = narrow(render.border_width) * frame.dpi_scale / 2;
             var params: shd.LineVsParams = .{
                 .view_projection = view_projection,
@@ -1160,6 +1178,7 @@ pub const Renderer = struct {
             sg.applyPipeline(r.line_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_line_vs_params, sg.asRange(&params));
+            sg.applyUniforms(shd.UB_line_fs_params, sg.asRange(&line_shadow));
             sg.draw(0, 4, mesh.num_lines);
 
             // The borders between the regions of the country that has been
