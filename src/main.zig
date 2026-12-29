@@ -1173,6 +1173,8 @@ fn listKey(event: sapp.Event) void {
     switch (event.key_code) {
         .ESCAPE => list.open = null,
         .ENTER, .KP_ENTER => list.take_first = true,
+        .UP => list.step(-1),
+        .DOWN => list.step(1),
         .F11 => sapp.toggleFullscreen(),
         else => {},
     }

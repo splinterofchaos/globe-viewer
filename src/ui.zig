@@ -348,6 +348,22 @@ pub const Overlay = struct {
         overlay.typed();
     }
 
+    /// Up or Down was pressed at a list with no field: the option before
+    /// or after the one chosen is chosen in its place, and the list
+    /// scrolls no further than brings it into sight.
+    pub fn step(overlay: *Overlay, by: isize) void {
+        if (overlay.filtered or overlay.options.len == 0) return;
+        const last: isize = @intCast(overlay.options.len - 1);
+        const from: isize = if (overlay.sought orelse overlay.chosen < overlay.options.len) @intCast(overlay.sought orelse overlay.chosen) else if (by > 0) -1 else last + 1;
+        const to: usize = @intCast(std.math.clamp(from + by, 0, last));
+        overlay.sought = to;
+        overlay.sought_now = to;
+        // What was typed found another option: it is not marked in this one.
+        overlay.filter = .{};
+        if (to < overlay.first_row) overlay.first_row = to;
+        if (to >= overlay.first_row + most_rows) overlay.first_row = to + 1 - most_rows;
+    }
+
     /// A character was typed at a list with no field: the list scrolls
     /// to the first option whose label starts with what has been typed
     /// since the last pause, and stays where it is if none does.
@@ -1497,4 +1513,12 @@ test "typing at a list with no field scrolls it to the option that starts with w
     overlay.since_key = 2;
     overlay.insert('e');
     try std.testing.expectEqual(@as(?usize, 0), overlay.sought);
+    // Down and Up choose the next option and the one before, within the list.
+    overlay.step(1);
+    try std.testing.expectEqual(@as(?usize, 1), overlay.sought);
+    overlay.step(-1);
+    overlay.step(-1);
+    try std.testing.expectEqual(@as(?usize, 0), overlay.sought);
+    for (0..9) |_| overlay.step(1);
+    try std.testing.expectEqual(@as(?usize, 4), overlay.sought);
 }
