@@ -451,7 +451,13 @@ pub const Cloth = struct {
                 now[which] = Hoist.between(from[which], hoists[which], share);
                 cloth.carry(step_shift);
             }
-            const span = [2]Vec3{ now[0].top, now[1].bottom };
+            // The air's cube is about where the two hoists hang at rest:
+            // the lower one's own place swings with the upper cloth's
+            // corner, and a cube centred by it would carry all its air
+            // about with that corner.
+            const down = now[0].bottom - now[0].top;
+            const under = math.length(now[1].hook - now[1].top) + math.length(now[1].top - now[1].bottom);
+            const span = [2]Vec3{ now[0].top, now[0].bottom + math.scale(down, under / @max(math.length(down), 1e-9)) };
             const fly = @max(flies[0], flies[1]);
             upper.blow(step_seconds, span, step_shift, fly, air, fabric.weight, &.{ upper, lower });
             upper.carryMotes(step_seconds, span, step_shift, fly, air);
