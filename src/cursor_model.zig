@@ -447,7 +447,9 @@ pub fn poleModelFault(model: *const obj_model.Model) ?[]const u8 {
     if (!(size[2] > 2 * @max(size[0], size[1]))) return "its Pole does not stand along Z";
     const middle = shaft.bounds.middle();
     if (@abs(middle[0]) > 0.05 * size[0] or @abs(middle[1]) > 0.05 * size[1]) return "its Pole's axis is not the Z axis";
-    if (@abs(shaft.bounds.least[2]) > 0.01 * size[2]) return "its Pole's foot is not at z = 0";
+    // The ground is the model's lowest point, whatever part that is of: a
+    // base plate may be under the shaft.
+    if (@abs(model.least[2]) > 0.01 * size[2]) return "its lowest point is not at z = 0";
     const halyard = model.object("halyard") orelse return "it has no object named Halyard";
     if (halyard.path.len < 3) return "its Halyard is not one chain of loose edges";
     if (loopOf(halyard.path).len > most_route) return "its Halyard has more than 32 points";
@@ -459,6 +461,48 @@ pub fn poleModelFault(model: *const obj_model.Model) ?[]const u8 {
     return null;
 }
 
+/// A pole's model as what a rope cannot pass: its triangles, every part
+/// of it, standing in the cursor's space as it is drawn there.
+const Solid = struct {
+    model: *const obj_model.Model,
+    /// Unit vectors of the cursor's space along the model's axes.
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+
+    /// How far behind a face a place can be and still be brought back out
+    /// through it, in metres: a place farther in than that is past the
+    /// face's own part of the model.
+    const depth = 0.03;
+
+    /// `place`, moved off the model's nearest face until it is `clear`
+    /// of it; as it is if it is already.
+    pub fn keptOut(solid: Solid, place: Vec3, clear: f64) Vec3 {
+        const own: Vec3 = math.scale(.{ math.dot(place, solid.x), math.dot(place, solid.y), math.dot(place, solid.z) }, 1.0 / metre);
+        const least = clear / metre;
+        var nearest: f64 = @max(least, depth);
+        var found: ?struct { on: Vec3, normal: Vec3 } = null;
+        for (solid.model.triangles) |triangle| {
+            if (math.length(own - triangle.centre) - triangle.reach >= nearest) continue;
+            const on = triangle.nearest(own);
+            const distance = math.length(own - on);
+            if (distance >= nearest) continue;
+            nearest = distance;
+            found = .{ .on = on, .normal = math.normalize(triangle.normals[0] + triangle.normals[1] + triangle.normals[2]) };
+        }
+        const face = found orelse return place;
+        const off = own - face.on;
+        const moved = if (math.dot(off, face.normal) < 0 or nearest < 1e-9)
+            face.on + math.scale(face.normal, least)
+        else if (nearest < least)
+            face.on + math.scale(off, least / nearest)
+        else
+            return place;
+        if (!std.math.isFinite(moved[0] + moved[1] + moved[2])) return place;
+        return math.scale(math.scale(solid.x, moved[0]) + math.scale(solid.y, moved[1]) + math.scale(solid.z, moved[2]), metre);
+    }
+};
+
 /// The pole's measures in the model's units.
 const Pole = struct {
     length: f64,
@@ -469,6 +513,10 @@ const Pole = struct {
     /// to narrow to that: straight below, a frustum above.
     top_radius: f64,
     shoulder: f64,
+    /// A model's shaft as it is made: its radius at each of these many
+    /// heights, evenly from 0 to `length`. Null for the built pole, which
+    /// is as `shoulder` and `top_radius` have it.
+    profile: ?[rope_zig.profile_samples]f64 = null,
     /// Where the halyard leaves the top of the pole and where it is made
     /// fast, each as how far out from the pole's axis, toward the flag,
     /// and how high; null for the axis at the top, and for the "Cleat
@@ -499,6 +547,7 @@ const Pole = struct {
 
     /// The shaft's radius at a height.
     fn radiusAt(pole: Pole, height: f64) f64 {
+        if (pole.profile) |*profile| return rope_zig.profileAt(profile, pole.length, height);
         if (height <= pole.shoulder or pole.length <= pole.shoulder) return pole.radius;
         const along = @min((height - pole.shoulder) / (pole.length - pole.shoulder), 1);
         return pole.radius + (pole.top_radius - pole.radius) * along;
@@ -513,32 +562,42 @@ const Pole = struct {
         var route_len: usize = 0;
         var carrying: usize = 0;
         var returning: ?usize = null;
-        var top_radius = radius * std.math.clamp(options.pole_top_diameter, 0.1, 1);
-        var shoulder: ?f64 = null;
+        var profile: ?[rope_zig.profile_samples]f64 = null;
         const rope_width = @max(0.5 * inch * std.math.clamp(options.halyard_diameter, halyard_diameters[0], halyard_diameters[1]), 0.75 / options.scale);
         if (options.pole_model) |model| {
             // Its fittings are on the y side, so x measures the shaft.
             radius = 0.5 * metre * (model.greatest[0] - model.least[0]);
             length = metre * model.greatest[2];
-            // The shaft's own shape, where the model names it: it is
-            // straight up to its highest ring of the full radius, and its
-            // top ring's radius is the top's.
+            // The shaft's own shape, where the model names it: at each
+            // height its radius is the farthest from the axis that an
+            // edge of it is there. A part of it that is wider, such as a
+            // base plate, is so only at its own heights.
             if (model.object("pole")) |shaft| if (shaft.count > 0) {
-                var widest: f64 = 0;
-                for (model.trianglesOf(shaft)) |triangle| for (triangle.positions) |position| {
-                    widest = @max(widest, @sqrt(position[0] * position[0] + position[1] * position[1]));
+                const top = shaft.bounds.greatest[2];
+                var made: [rope_zig.profile_samples]f64 = @splat(0);
+                for (model.trianglesOf(shaft)) |triangle| for (0..3) |corner| {
+                    const from = triangle.positions[corner];
+                    const to = triangle.positions[(corner + 1) % 3];
+                    const low = @min(from[2], to[2]);
+                    const high = @max(from[2], to[2]);
+                    if (!(top > 0) or !(high >= 0) or !(low <= top)) continue;
+                    const scale_to = (rope_zig.profile_samples - 1) / top;
+                    const first: usize = @intFromFloat(@ceil(@max(low, 0) * scale_to - 1e-9));
+                    const last: usize = @intFromFloat(@floor(@min(high, top) * scale_to + 1e-9));
+                    var nth = first;
+                    while (nth <= last and nth < rope_zig.profile_samples) : (nth += 1) {
+                        const height = @as(f64, @floatFromInt(nth)) / scale_to;
+                        const share = if (high > low) std.math.clamp((height - from[2]) / (to[2] - from[2]), 0, 1) else 0;
+                        const at = from + math.scale(to - from, share);
+                        made[nth] = @max(made[nth], @sqrt(at[0] * at[0] + at[1] * at[1]));
+                        // A level edge is all at this height.
+                        if (!(high > low)) made[nth] = @max(made[nth], @sqrt(to[0] * to[0] + to[1] * to[1]));
+                    }
                 };
-                var straight: f64 = 0;
-                var top: f64 = 0;
-                for (model.trianglesOf(shaft)) |triangle| for (triangle.positions) |position| {
-                    const out = @sqrt(position[0] * position[0] + position[1] * position[1]);
-                    if (out >= 0.99 * widest) straight = @max(straight, position[2]);
-                    if (position[2] >= shaft.bounds.greatest[2] - 1e-6) top = @max(top, out);
-                };
-                radius = metre * widest;
-                length = metre * shaft.bounds.greatest[2];
-                top_radius = metre * top;
-                shoulder = metre * straight;
+                for (&made) |*sample| sample.* *= metre;
+                length = metre * top;
+                radius = rope_zig.profileAt(&made, length, 0.5 * length);
+                profile = made;
             };
             // The halyard's path is drawn in the model: a loop over the
             // sheave, down, round the cleat and back up. Its two long
@@ -554,7 +613,11 @@ const Pole = struct {
                 // out from each: away from the inside of the bend that
                 // the route makes there, and clear of the shaft.
                 const clear = 0.5 * rope_width / metre;
-                const own: rope_zig.Pole = .{ .axis = .{ 0, 0, 1 }, .length = length / metre, .radius = radius / metre, .top_radius = top_radius / metre, .shoulder = (shoulder orelse length) / metre };
+                // The shaft in the model's own measure.
+                var own: rope_zig.Pole = if (profile) |made| .{ .axis = .{ 0, 0, 1 }, .length = length / metre, .profile = made } else .frustum(.{ 0, 0, 1 }, length / metre, radius / metre, radius / metre, length / metre);
+                if (profile != null) for (&own.profile) |*sample| {
+                    sample.* /= metre;
+                };
                 route_len = points.len;
                 for (route[0..route_len], points, 0..) |*point, at, nth| {
                     const before = points[(nth + points.len - 1) % points.len];
@@ -569,6 +632,9 @@ const Pole = struct {
                 const lower = ends[@intFromBool(ends[1][2] <= ends[0][2])];
                 hook = .{ metre * upper[1], metre * upper[2] };
                 cleat = .{ metre * lower[1], metre * lower[2] };
+                // The shaft's radius, for all that takes it as one
+                // measure, is its radius where the halyard is made fast.
+                if (profile) |*made| radius = rope_zig.profileAt(made, length, cleat.?[1]);
             };
         }
         return .{
@@ -578,8 +644,9 @@ const Pole = struct {
             .route_len = route_len,
             .carrying = carrying,
             .returning = returning,
-            .top_radius = top_radius,
-            .shoulder = shoulder orelse length * (1 - std.math.clamp(options.pole_taper, 0, 1)),
+            .top_radius = radius * std.math.clamp(options.pole_top_diameter, 0.1, 1),
+            .shoulder = length * (1 - std.math.clamp(options.pole_taper, 0, 1)),
+            .profile = profile,
             .length = length,
             .radius = radius,
             .finial = radius * std.math.clamp(options.finial_diameter, finial_diameters[0], finial_diameters[1]),
@@ -591,7 +658,8 @@ const Pole = struct {
 
     /// The shaft as the rope meets it, standing along `axis`.
     fn shape(pole: Pole, axis: Vec3) rope_zig.Pole {
-        return .{ .axis = axis, .length = pole.length, .radius = pole.radius, .top_radius = pole.top_radius, .shoulder = pole.shoulder };
+        if (pole.profile) |profile| return .{ .axis = axis, .length = pole.length, .profile = profile };
+        return .frustum(axis, pole.length, pole.radius, pole.top_radius, pole.shoulder);
     }
 
     /// The two ends of the halyard's returning fall, in the cursor's
@@ -893,7 +961,9 @@ pub const Actor = struct {
                     const shaft: Pole = .of(options);
                     if (shaft.returningEnds(flag)) |ends| {
                         if (actor.fall == null) actor.fall = .init(ends);
-                        actor.fall.?.advance(cloth_seconds, ends, math.length(ends[1] - ends[0]) * (1 + fall_slack), shaft.halyard, space.fromWorld(moved), air.gravity, &actor.cloth.?, shaft.shape(flag.pole));
+                        // It cannot pass the model, any part of it.
+                        const solid: Solid = .{ .model = options.pole_model.?, .x = math.cross(flag.halyard_side, flag.pole), .y = flag.halyard_side, .z = flag.pole };
+                        actor.fall.?.advance(cloth_seconds, ends, math.length(ends[1] - ends[0]) * (1 + fall_slack), shaft.halyard, space.fromWorld(moved), air.gravity, &actor.cloth.?, solid);
                     } else actor.fall = null;
                 }
                 const region = flag.region orelse {

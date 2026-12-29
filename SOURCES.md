@@ -364,7 +364,9 @@ the line of halyard and hoist is kept from stretching by long-range
 attachments, the method of Kim, Chentanez and Müller-Fischer. On a
 modelled flagpole the halyard's other fall, from the cleat back up to the
 sheave, is a rope simulated by Jakobsen's scheme too, in the same air,
-and kept taut by the same long-range attachments.
+and kept taut by the same long-range attachments. It collides with the
+flagpole's model face by face, by the nearest point of each triangle as
+Ericson's book finds it.
 
 The air about the flag is simulated as well: its velocity on a grid, moved
 by the method of Stam's "Stable Fluids", with the vorticity confinement of
@@ -372,6 +374,8 @@ Fedkiw, Stam and Jensen keeping its eddies alive. The air goes round the
 cloth and the pole, and the cloth is pushed by the air beside it. The wind's
 gusts and its veering follow Perlin noise.
 
+- Ericson, C. (2005). *Real-Time Collision Detection*. Morgan Kaufmann,
+  section 5.1.5, "Closest Point on Triangle to Point".
 - Fedkiw, R., Stam, J. and Jensen, H. W. (2001). *Visual Simulation of
   Smoke*. SIGGRAPH '01, 15-22. <https://doi.org/10.1145/383259.383260>
 - Jakobsen, T. (2001). *Advanced Character Physics*. Game Developers

@@ -22,8 +22,10 @@ writes the unmet requirement to its log.
 
 ## Placement
 
-- **The pole stands on the origin.** The shaft's axis is the Z axis, and
-  its foot is at z = 0, within 1% of its height.
+- **The pole stands on the origin.** The shaft's axis is the Z axis.
+- **The ground is z = 0.** The model's lowest point, of whichever object,
+  is at z = 0, within 1% of the shaft's height. A base plate stands on
+  the ground with the shaft on top of it.
 - **The halyard's side is +Y.** The truck's arm, the sheave, the cleat
   and the halyard are all on the +Y side of the shaft. The "Halyard side"
   setting turns that side about the pole.
@@ -36,11 +38,11 @@ is read as `Pole`. Blender writes a space in a name as an underscore: its
 
 | Object | Required | What it is |
 |---|---|---|
-| `Pole` | yes | The shaft alone: round about the Z axis, of one radius up to a shoulder and narrowing in a straight taper from there to its top. The rope and the cloth collide with this shape. |
+| `Pole` | yes | The shaft, round about the Z axis, of any profile: straight, tapered, stepped, with a base plate. |
 | `Halyard` | yes | The rope's route, as loose edges with no faces. See below. |
 | `Finial_Base` | no | One vertex alone, with no edges or faces: the place of the finial's foot. While the "Finial" setting is on, the app draws its gilded ball standing on this point, sized by the "Finial diameter percentage" setting. Without this object the model has no finial. |
 | `Finial_Bolt` | no | What joins the finial to the truck, for a finial that stands off from it. Drawn only while the finial is. |
-| any other | no | Drawn as it is: truck, sheave, cleat, base. Nothing collides with it. |
+| any other | no | Drawn as it is: truck, sheave, cleat, base. |
 
 ## The halyard's route
 
@@ -66,5 +68,9 @@ moves each point out by half the "Halyard diameter" setting, away from the
 inside of the bend that the route makes there, and clear of the `Pole`
 shape.
 
-Both falls are simulated as rope between their two ends, so they hang,
-take the wind and stay outside the `Pole` shape.
+Both falls are simulated as rope between their two ends, so they hang
+and take the wind. The returning fall collides with the model itself,
+every object of it, face by face. Faces must be wound so that their
+normals point out of the solid, as Blender's "Recalculate Outside"
+leaves them. The cloth and the fall that carries it collide with the
+`Pole` as a cylinder of the shaft's radius.

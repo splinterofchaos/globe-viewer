@@ -31,6 +31,43 @@ pub const Triangle = struct {
     /// blue from 0 to 1, linear. Null for a face with no material, or with
     /// one that the MTL file does not have.
     color: ?[3]f32 = null,
+    /// A ball that it is all within: the mean of its corners, and how far
+    /// the farthest of them is from that.
+    centre: Vec3 = .{ 0, 0, 0 },
+    reach: f64 = 0,
+
+    /// The point of it that is nearest to `place`.
+    ///
+    /// Reference: Christer Ericson, "Real-Time Collision Detection",
+    /// Morgan Kaufmann 2005, section 5.1.5.
+    pub fn nearest(triangle: Triangle, place: Vec3) Vec3 {
+        const a = triangle.positions[0];
+        const b = triangle.positions[1];
+        const c = triangle.positions[2];
+        const ab = b - a;
+        const ac = c - a;
+        const ap = place - a;
+        const d1 = math.dot(ab, ap);
+        const d2 = math.dot(ac, ap);
+        if (d1 <= 0 and d2 <= 0) return a;
+        const bp = place - b;
+        const d3 = math.dot(ab, bp);
+        const d4 = math.dot(ac, bp);
+        if (d3 >= 0 and d4 <= d3) return b;
+        const vc = d1 * d4 - d3 * d2;
+        if (vc <= 0 and d1 >= 0 and d3 <= 0) return a + math.scale(ab, d1 / (d1 - d3));
+        const cp = place - c;
+        const d5 = math.dot(ab, cp);
+        const d6 = math.dot(ac, cp);
+        if (d6 >= 0 and d5 <= d6) return c;
+        const vb = d5 * d2 - d1 * d6;
+        if (vb <= 0 and d2 >= 0 and d6 <= 0) return a + math.scale(ac, d2 / (d2 - d6));
+        const va = d3 * d6 - d5 * d4;
+        if (va <= 0 and d4 - d3 >= 0 and d5 - d6 >= 0) return b + math.scale(c - b, (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        const sum = va + vb + vc;
+        if (!(sum != 0)) return a;
+        return a + math.scale(ab, vb / sum) + math.scale(ac, vc / sum);
+    }
 };
 
 /// A material of an MTL file: its name and its base colour.
@@ -226,6 +263,8 @@ pub fn parseWith(gpa: Allocator, text: []const u8, materials: []const Material) 
                     for (corners, 0..) |each, nth| {
                         triangle.normals[nth] = if (each.normal) |normal| math.normalize(normals.items[normal]) else flat;
                     }
+                    triangle.centre = math.scale(triangle.positions[0] + triangle.positions[1] + triangle.positions[2], 1.0 / 3.0);
+                    for (triangle.positions) |position| triangle.reach = @max(triangle.reach, math.length(position - triangle.centre));
                     try triangles.append(gpa, triangle);
                     if (objects.items.len > 0) {
                         const last = &objects.items[objects.items.len - 1];
@@ -450,4 +489,12 @@ test "an object of one vertex alone has that place as its bounds" {
     );
     defer model.deinit(testing.allocator);
     try testing.expectEqual(Vec3{ 0.5, 0.25, 7 }, model.object("finial").?.bounds.middle());
+}
+
+test "the nearest point of a triangle is on its face, an edge or a corner" {
+    const triangle: Triangle = .{ .positions = .{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 2, 0 } }, .normals = @splat(.{ 0, 0, 1 }) };
+    try testing.expectEqual(Vec3{ 0.5, 0.5, 0 }, triangle.nearest(.{ 0.5, 0.5, 3 }));
+    try testing.expectEqual(Vec3{ 1, 0, 0 }, triangle.nearest(.{ 1, -4, 1 }));
+    try testing.expectEqual(Vec3{ 2, 0, 0 }, triangle.nearest(.{ 5, -1, 0 }));
+    try testing.expectEqual(Vec3{ 1, 1, 0 }, triangle.nearest(.{ 3, 3, 0 }));
 }

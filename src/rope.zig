@@ -36,19 +36,32 @@ const drag = 0.6;
 /// loses in a step.
 const pole_friction = 0.02;
 
-/// A round pole on the origin: straight up to `shoulder` along `axis`, a
-/// unit vector, and a frustum from there to `top_radius` at `length`.
+/// How many heights a pole's radius is kept at, evenly from its foot to
+/// its top.
+pub const profile_samples = 129;
+
+/// A round pole on the origin, along `axis`, a unit vector: its radius
+/// at each of `profile_samples` heights from 0 to `length`, whatever its
+/// shape is.
 pub const Pole = struct {
     axis: Vec3,
     length: f64,
-    radius: f64,
-    top_radius: f64,
-    shoulder: f64,
+    profile: [profile_samples]f64,
+
+    /// A pole that is straight up to `shoulder` and a frustum from there
+    /// to `top_radius` at its top.
+    pub fn frustum(axis: Vec3, length: f64, radius: f64, top_radius: f64, shoulder: f64) Pole {
+        var pole: Pole = .{ .axis = axis, .length = length, .profile = undefined };
+        for (&pole.profile, 0..) |*sample, nth| {
+            const height = length * @as(f64, @floatFromInt(nth)) / (profile_samples - 1);
+            const along = if (height <= shoulder or length <= shoulder) 0 else @min((height - shoulder) / (length - shoulder), 1);
+            sample.* = radius + (top_radius - radius) * along;
+        }
+        return pole;
+    }
 
     pub fn radiusAt(pole: Pole, height: f64) f64 {
-        if (height <= pole.shoulder or pole.length <= pole.shoulder) return pole.radius;
-        const along = @min((height - pole.shoulder) / (pole.length - pole.shoulder), 1);
-        return pole.radius + (pole.top_radius - pole.radius) * along;
+        return profileAt(&pole.profile, pole.length, height);
     }
 
     /// `place`, moved straight out from the axis until it is `clear` of
@@ -64,6 +77,17 @@ pub const Pole = struct {
         return place + math.scale(out, (least - distance) / distance);
     }
 };
+
+/// The radius at `height` of a pole `length` high whose radii are
+/// `profile`: between two of them, by how far it is from each.
+pub fn profileAt(profile: *const [profile_samples]f64, length: f64, height: f64) f64 {
+    if (!(length > 0)) return profile[0];
+    const place = std.math.clamp(height / length, 0, 1) * (profile_samples - 1);
+    const below: usize = @intFromFloat(@floor(place));
+    const above = @min(below + 1, profile_samples - 1);
+    const share = place - @floor(place);
+    return profile[below] + (profile[above] - profile[below]) * share;
+}
 
 pub const Rope = struct {
     positions: [particles]Vec3,
@@ -83,8 +107,10 @@ pub const Rope = struct {
 
     /// Simulates `seconds`. `length` is the rope's, from end to end;
     /// `width` its thickness. The origin has moved by `shift`, and the
-    /// air's velocity at a place is `air.airAt(place)`.
-    pub fn advance(rope: *Rope, seconds: f64, ends: [2]Vec3, length: f64, width: f64, shift: Vec3, gravity: Vec3, air: anytype, pole: Pole) void {
+    /// air's velocity at a place is `air.airAt(place)`. What the rope
+    /// cannot pass is `pole`: `pole.keptOut(place, clear)` is `place`,
+    /// moved out of it until it is `clear` of its surface.
+    pub fn advance(rope: *Rope, seconds: f64, ends: [2]Vec3, length: f64, width: f64, shift: Vec3, gravity: Vec3, air: anytype, pole: anytype) void {
         if (!(seconds > 0)) return;
         const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
         // A frame too long for `most_steps` is simulated in slow motion.
@@ -195,7 +221,7 @@ const StillAir = struct {
     }
 };
 
-const test_pole: Pole = .{ .axis = .{ 0, 0, 1 }, .length = 100, .radius = 2, .top_radius = 1, .shoulder = 50 };
+const test_pole: Pole = .frustum(.{ 0, 0, 1 }, 100, 2, 1, 50);
 
 test "a rope whose straight line passes through the pole lies outside it" {
     // From outside the straight part to the frustum's narrow top: the
