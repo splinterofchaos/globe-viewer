@@ -11,8 +11,12 @@
 //! particles and constraints, which is one line from a hook at the top of
 //! the pole down to a cleat. The line runs beside the hoist, and the hoist
 //! is made fast to it at its two corners (`hoist_ties`); the hoist is
-//! free of it between them. The halyard has
-//! some slack, and the wind draws it and the hoist off the pole in an arc.
+//! free of it between them. The halyard has some slack, and the wind
+//! draws it and the hoist off the pole in an arc. The hoist is the
+//! flag's heading, a doubled band of canvas: unlike the rest of the cloth
+//! it does not shorten when pushed together, and it does not bend
+//! readily. Its corners so stay as far apart as the line between them is
+//! long, and that length of the line is not left slack.
 //!
 //! The structural and shear constraints keep distances. The flexion
 //! constraint does not: it draws each particle toward the midpoint of its
@@ -104,6 +108,15 @@ const buckled = 0.6;
 /// and of a gently bent cloth of the stiffest fabric.
 const fold_stiffness = 0.6;
 const stiffest_bend = 0.1;
+/// The same for a gentle bend of the heading, the doubled band of canvas
+/// along the hoist.
+const heading_bend = 0.5;
+/// The same for the halyard, which is hauled taut and made fast at the
+/// cleat: the tension in it draws each length of it straight between
+/// the places where something pulls it aside (the cloth's corners).
+/// Its links only keep their lengths, which leaves a line of them as
+/// ready to lie crooked as straight, so the tension is given here.
+const halyard_tension = 0.5;
 /// The share of a particle's velocity that survives a second in still air
 /// with no cloth around it: numerical damping, apart from the air's drag.
 const velocity_kept_per_second = 0.35;
@@ -451,6 +464,12 @@ pub const Cloth = struct {
                 lower.positions[lower.hook()] = upper.positions[upper.lowerCorner()];
                 lower.relax(now[1], air, fabric, measures[1]);
             }
+            // The two cloths' ends of the length of halyard between them
+            // are where the other cloth's corner now is: the last
+            // relaxation of each moved its corner after the other's end
+            // had been put there.
+            upper.positions[upper.hook() - 1] = lower.positions[0];
+            lower.positions[lower.hook()] = upper.positions[upper.lowerCorner()];
             for (cloths) |cloth| cloth.finish(step_seconds);
         }
         upper.hoist = hoists[0];
@@ -558,7 +577,9 @@ pub const Cloth = struct {
                         cloth.constrain(i + 1, i + columns, diagonal, shear_stiffness);
                     }
                     if (column + 2 < columns) cloth.bend(i, i + 1, i + 2, gentle_bend);
-                    if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, gentle_bend);
+                    if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, if (column == 0) heading_bend else gentle_bend);
+                    // The heading keeps its length both ways.
+                    if (column == 0 and below) cloth.setApart(i, i + columns, down, 1);
                 }
             }
             // The halyard: from the hook to the cloth's upper corner,
@@ -575,6 +596,12 @@ pub const Cloth = struct {
             for (cloth.links()..cloth.hook()) |lower| {
                 cloth.constrain(upper, lower, link, 1);
                 upper = lower;
+            }
+            // Taut between the corners, and from the lower one down.
+            for (0..rows - 2) |row| cloth.bend(cloth.rope(row), cloth.rope(row + 1), cloth.rope(row + 2), halyard_tension);
+            for (0..halyard_links - 1) |nth| {
+                const first = if (nth == 0) cloth.lowerCorner() else cloth.links() + nth - 1;
+                cloth.bend(first, cloth.links() + nth, cloth.links() + nth + 1, halyard_tension);
             }
             cloth.tether(math.length(hoist.hook - hoist.top), down, link, hoist.above, hoist.below);
             cloth.tetherRows(along * (1 + most_stretch * std.math.clamp(fabric.stretch, 0, 1)));
@@ -919,6 +946,15 @@ pub const Cloth = struct {
         if (distance < 1e-9) return;
         const kept = if (distance < rest) rest * buckled else rest;
         if (distance < rest and distance >= kept) return;
+        cloth.setApart(a, b, kept, stiffness);
+    }
+
+    /// Moves two particles along the line between them until they are
+    /// `kept` apart, by `stiffness` of the way, whichever way that is.
+    fn setApart(cloth: *Cloth, a: usize, b: usize, kept: f64, stiffness: f64) void {
+        const between = cloth.positions[b] - cloth.positions[a];
+        const distance = math.length(between);
+        if (distance < 1e-9) return;
         const correction = math.scale(between, stiffness * (distance - kept) / distance);
         const a_tied = cloth.tied(a);
         const b_tied = cloth.tied(b);
