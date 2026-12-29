@@ -428,12 +428,14 @@ fn start() !void {
     // The globe comes in to that view from far off, which also gives the
     // names and the height map's fine levels the time they take to arrive.
     // A view asked for on the command line is shown as it is.
-    const opening = app.settings.config.opening_flight_time;
+    const opening = app.settings.startup.flight_time;
     if (opening > 0 and app.options.view == null) {
         const view = app.camera;
         app.camera = flight_zig.approach(view);
         app.flight = .begin(app.camera, view, opening, 0);
         app.flight.?.easing = .out;
+        app.flight.?.turn_power = flight_zig.approach_turn_power;
+        app.flight.?.turns = @round(app.settings.startup.turns);
         app.arriving = true;
     }
     app.target_altitude = app.camera.altitude();
@@ -517,6 +519,18 @@ fn finishLoadingHeights() void {
         roughness.deinit(app.gpa);
     }
     if (loader.isOver()) app.heights_loader = null;
+}
+
+/// The camera's motion during this frame's exposure, on the flight the app
+/// opens with (Settings.Startup).
+fn openingMotion() ?renderer_zig.Motion {
+    if (!app.arriving) return null;
+    const flight = app.flight orelse return null;
+    const exposure = app.settings.startup.exposure;
+    if (exposure <= 0) return null;
+    const closed = @min(flight.elapsed / flight.duration, 1);
+    const opened = @max(closed - exposure, 0);
+    return .{ .opened = flight.at(opened), .turned = flight.turned(opened, closed) };
 }
 
 /// Loads the satellite picture when the satellite map is first wanted: its
@@ -1211,6 +1225,8 @@ fn onFrame() callconv(.c) void {
     syncHeightTiles();
     syncMapImage();
     update(dt);
+    if (app.flight == null) app.arriving = false;
+    const motion = openingMotion();
 
     app.canvas.clear();
     drawCities(@floatCast(dt));
@@ -1307,6 +1323,7 @@ fn onFrame() callconv(.c) void {
         .canvas = &app.canvas,
         .font = &app.font,
         .cursor = cursor_drawn,
+        .motion = motion,
     });
 
     // Everything is drawn; sokol presents it when this returns.
@@ -1777,7 +1794,6 @@ fn drawFrameRate(dt: f64) void {
 
 /// Draws the cities' markers and names (cities.zig).
 fn drawCities(dt: f32) void {
-    if (app.flight == null) app.arriving = false;
     if (app.arriving) return;
     var arena: std.heap.ArenaAllocator = .init(app.gpa);
     defer arena.deinit();

@@ -258,6 +258,62 @@ pub const Frame = struct {
     name_atlas: ?texture.Texture = null,
     /// The mouse cursor, while it points at the globe.
     cursor: ?Cursor = null,
+    /// The camera's motion while the frame was exposed, for a frame with
+    /// motion blur. The cursor and the canvas are sharp.
+    motion: ?Motion = null,
+};
+
+/// A camera's motion during a frame's exposure, which ends at the frame's
+/// own camera.
+pub const Motion = struct {
+    /// The camera when the shutter opened.
+    opened: Camera,
+    /// How far its longitude went from there, in radians: the globe may
+    /// turn more than half-way round in one exposure.
+    turned: f64,
+};
+
+/// What the globe is drawn into for a frame with motion blur, in place of
+/// the window: made when the motion begins and released when it is over.
+const MotionTargets = struct {
+    size: [2]i32,
+    images: [3]sg.Image,
+    views: [4]sg.View,
+    /// The globe is drawn into `scene` and read from `picture`.
+    scene: sg.Attachments,
+    picture: sg.View,
+
+    fn make(size: [2]i32) MotionTargets {
+        // As the window is, which is what the pipelines are made for.
+        const window = sg.queryDesc().environment.defaults;
+        const multisampled = window.sample_count > 1;
+        const color = sg.makeImage(.{ .usage = .{ .color_attachment = true }, .width = size[0], .height = size[1], .pixel_format = window.color_format, .sample_count = window.sample_count });
+        const depth = sg.makeImage(.{ .usage = .{ .depth_stencil_attachment = true }, .width = size[0], .height = size[1], .pixel_format = window.depth_format, .sample_count = window.sample_count });
+        const resolved: sg.Image = if (multisampled) sg.makeImage(.{ .usage = .{ .resolve_attachment = true }, .width = size[0], .height = size[1], .pixel_format = window.color_format, .sample_count = 1 }) else .{};
+
+        var targets: MotionTargets = .{
+            .size = size,
+            .images = .{ color, depth, resolved },
+            .views = .{
+                sg.makeView(.{ .color_attachment = .{ .image = color } }),
+                sg.makeView(.{ .depth_stencil_attachment = .{ .image = depth } }),
+                if (multisampled) sg.makeView(.{ .resolve_attachment = .{ .image = resolved } }) else .{},
+                sg.makeView(.{ .texture = .{ .image = if (multisampled) resolved else color } }),
+            },
+            .scene = .{},
+            .picture = undefined,
+        };
+        targets.scene.colors[0] = targets.views[0];
+        targets.scene.depth_stencil = targets.views[1];
+        targets.scene.resolves[0] = targets.views[2];
+        targets.picture = targets.views[3];
+        return targets;
+    }
+
+    fn deinit(targets: MotionTargets) void {
+        for (targets.views) |view| sg.destroyView(view);
+        for (targets.images) |image| sg.destroyImage(image);
+    }
 };
 
 /// The mouse cursor as a frame draws it: a model standing on the map
@@ -357,6 +413,10 @@ pub const Renderer = struct {
     cursor_pipeline: sg.Pipeline,
     cursor_surface_pipeline: sg.Pipeline,
     cursor_shadow_pipeline: sg.Pipeline,
+    /// Motion blur (`Frame.motion`).
+    motion_blur_pipeline: sg.Pipeline,
+    motion_sampler: sg.Sampler,
+    motion_targets: ?MotionTargets = null,
 
     screen_triangle: sg.Buffer,
     line_quad: sg.Buffer,
@@ -517,6 +577,9 @@ pub const Renderer = struct {
                 .op_alpha = .MAX,
             },
         };
+        var motion_blur: sg.PipelineDesc = .{ .shader = sg.makeShader(shd.motionBlurShaderDesc(sg.queryBackend())) };
+        motion_blur.layout.attrs[shd.ATTR_motion_blur_position].format = .FLOAT2;
+
         const shadow_image = sg.makeImage(.{
             .usage = .{ .color_attachment = true },
             .width = shadow_map_size,
@@ -544,6 +607,8 @@ pub const Renderer = struct {
             .cursor_pipeline = sg.makePipeline(cursor),
             .cursor_surface_pipeline = sg.makePipeline(cursor_surface),
             .cursor_shadow_pipeline = sg.makePipeline(cursor_shadow),
+            .motion_blur_pipeline = sg.makePipeline(motion_blur),
+            .motion_sampler = sg.makeSampler(.{ .min_filter = .LINEAR, .mag_filter = .LINEAR, .wrap_u = .CLAMP_TO_EDGE, .wrap_v = .CLAMP_TO_EDGE }),
             .cursor_vertices = sg.makeBuffer(.{
                 .usage = .{ .vertex_buffer = true, .write_transient = true },
                 .size = cursor_model.Mesh.most_vertices * @sizeOf(Vertex),
@@ -846,7 +911,19 @@ pub const Renderer = struct {
         var pass_action: sg.PassAction = .{};
         pass_action.colors[0].load_action = .DONTCARE; // the sphere program covers every pixel left over
         pass_action.depth = .{ .load_action = .CLEAR, .clear_value = 1 };
-        sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
+        // With motion blur the globe is drawn apart, and the window gets
+        // the blur of that.
+        const size: [2]i32 = .{ @intFromFloat(frame.width), @intFromFloat(frame.height) };
+        if (r.motion_targets) |targets| if (frame.motion == null or !std.meta.eql(targets.size, size)) {
+            targets.deinit();
+            r.motion_targets = null;
+        };
+        if (frame.motion != null and r.motion_targets == null) r.motion_targets = .make(size);
+        if (r.motion_targets) |targets| {
+            sg.beginPass(.{ .action = pass_action, .attachments = targets.scene });
+        } else {
+            sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
+        }
 
         // 1. Countries and lakes, in their own colours.
         if (land_painted) {
@@ -1169,6 +1246,26 @@ pub const Renderer = struct {
                 }
             };
         };
+
+        if (r.motion_targets) |targets| {
+            sg.endPass();
+            // The cursor and the canvas are drawn in the window's pass too.
+            sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
+            const motion = frame.motion.?;
+            const params: shd.MotionBlurParams = .{
+                .shutter_closed = .{ narrow(camera.lon), narrow(camera.lat), narrow(@log(camera.altitude())), 0 },
+                .shutter_opened = .{ narrow(camera.lon - motion.turned), narrow(motion.opened.lat), narrow(@log(motion.opened.altitude())), 0 },
+                .motion_view = .{ narrow(half_height * aspect), narrow(half_height), if (sg.queryFeatures().origin_top_left) 1 else 0, 0 },
+            };
+            var bindings: sg.Bindings = .{};
+            bindings.vertex_buffers[0] = r.screen_triangle;
+            bindings.views[shd.VIEW_motion_picture] = targets.picture;
+            bindings.samplers[shd.SMP_motion_sampler] = r.motion_sampler;
+            sg.applyPipeline(r.motion_blur_pipeline);
+            sg.applyBindings(bindings);
+            sg.applyUniforms(shd.UB_motion_blur_params, sg.asRange(&params));
+            sg.draw(0, 3, 1);
+        }
 
         // 5. The cursor's model, if the app draws the cursor: over the
         // globe and its names, under the menu. It is lit by the lamp

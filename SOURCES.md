@@ -296,12 +296,17 @@ through the height field, skipping empty space with the maximum mipmap of
 Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams (1983).
 The mouse cursor's shadow is cast by shadow mapping, after Williams
 (1978), and its edge is softened by Fernando's percentage-closer soft
-shadows, sampled along Vogel's spiral.
+shadows, sampled along Vogel's spiral. The motion blur of the opening
+flight takes its samples at moments that differ from pixel to pixel by
+Jimenez's interleaved gradient noise.
 
 - Blinn, J.F. (1977). *Models of light reflection for computer synthesized
   pictures*. SIGGRAPH '77. <https://doi.org/10.1145/563858.563893>
 - Fernando, R. (2005). *Percentage-closer soft shadows*. ACM SIGGRAPH 2005
   Sketches. <https://doi.org/10.1145/1187112.1187153>
+- Jimenez, J. (2014). *Next generation post processing in Call of Duty:
+  Advanced Warfare*. Advances in Real-Time Rendering in Games, SIGGRAPH
+  2014 course. <https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/>
 - Lambert, J.H. (1760). *Photometria*.
 - Olano, M., and Baker, D. (2010). *LEAN mapping*. Symposium on
   Interactive 3D Graphics and Games, 181-188.

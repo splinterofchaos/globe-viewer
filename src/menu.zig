@@ -22,9 +22,9 @@ const Canvas = canvas_zig.Canvas;
 const Rect = canvas_zig.Rect;
 const Point = canvas_zig.Point;
 
-pub const Section = enum { display, cursor, tooltip, search, config };
+pub const Section = enum { display, cursor, tooltip, search, startup, config };
 const section_count = @typeInfo(Section).@"enum".fields.len;
-const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Config" };
+const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Startup", "Config" };
 
 /// The subsections of Display, each of which opens and shuts on its own.
 const Group = enum { map, regions, cities, calligraphy, terrain, graticule, graphics };
@@ -263,6 +263,7 @@ pub const Menu = struct {
                 .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
                 .search => searchSection(&column, &settings.search),
+                .startup => startupSection(&column, &settings.startup, &settings.config),
                 .config => configSection(&column, settings, menu),
             }
             changed = changed or column.changed;
@@ -593,14 +594,19 @@ fn searchSection(column: *ui.Column, search: *Settings.Search) void {
     column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys. From the globe, + or Ctrl+V pastes the clipboard into it.");
 }
 
+fn startupSection(column: *ui.Column, startup: *Settings.Startup, config: *Settings.Config) void {
+    column.toggle("Start where I left off", &config.remember_view);
+    column.number("Intro time", &startup.flight_time, .{ .max = 6, .unit = .seconds });
+    column.number("Turns", &startup.turns, .{ .max = 4, .unit = .count });
+    column.number("Motion blur exposure", &startup.exposure, .{ .max = 0.2, .unit = .percent });
+}
+
 fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.number("Zoom speed", &settings.config.zoom_speed, .{ .min = 0.25, .max = 3 });
     column.toggle("Hide UI", &settings.config.hide_ui);
     if (settings.config.hide_ui) column.note("The gear and the magnifying glass show while the cursor is near the top-left corner.");
     column.toggle("Keep spinning after a drag", &settings.config.spin);
     if (settings.config.spin) column.number("Spin half-life", &settings.config.spin_half_life, .{ .max = 5, .unit = .seconds });
-    column.toggle("Start where I left off", &settings.config.remember_view);
-    column.number("Opening flight time", &settings.config.opening_flight_time, .{ .max = 6, .unit = .seconds });
     column.number("Closest altitude", &settings.config.closest_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);

@@ -1413,6 +1413,95 @@ void main() {
 // ---------------------------------------------------------------------------
 // text
 //
+// Motion blur: the picture of the globe as a camera sees it whose shutter
+// has been open while the camera moved. Each tap is the camera at one
+// moment of the exposure: the point of the globe it sees through this
+// pixel is looked up where the picture, which is of the last moment, has it.
+//
+// The moments differ from pixel to pixel by interleaved gradient noise:
+// Jimenez, J. (2014). Next generation post processing in Call of Duty:
+// Advanced Warfare. Advances in Real-Time Rendering in Games, SIGGRAPH 2014
+// course.
+// https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/
+
+@vs motion_blur_vs
+in vec2 position; // full-screen triangle, already in clip space
+out vec2 screen;  // -1..1, y up
+
+void main() {
+    gl_Position = vec4(position, 0.5, 1.0);
+    screen = position;
+}
+@end
+
+@fs motion_blur_fs
+layout(binding=0) uniform motion_blur_params {
+    // The camera when the shutter closed, which the picture is drawn from,
+    // and when it opened: x = longitude, y = latitude, z = the logarithm
+    // of its altitude. The longitudes are as far apart as the globe turned.
+    vec4 shutter_closed;
+    vec4 shutter_opened;
+    // xy = the tangent of half the field of view, across and up;
+    // z = 1 where a picture's first row is its top one
+    vec4 motion_view;
+};
+layout(binding=0) uniform texture2D motion_picture;
+layout(binding=0) uniform sampler motion_sampler;
+in vec2 screen;
+out vec4 frag_color;
+
+const int MOTION_TAPS = 24;
+
+// As Camera.axes in camera.zig.
+void camera_axes(vec2 lon_lat, out vec3 right, out vec3 up, out vec3 back) {
+    vec2 s = sin(lon_lat);
+    vec2 c = cos(lon_lat);
+    right = vec3(c.x, 0.0, -s.x);
+    up = vec3(-s.y * s.x, c.y, -s.y * c.x);
+    back = vec3(c.y * s.x, s.y, c.y * c.x);
+}
+
+void main() {
+    vec3 right_now, up_now, back_now;
+    camera_axes(shutter_closed.xy, right_now, up_now, back_now);
+    float distance_now = 1.0 + exp(shutter_closed.z);
+    vec3 eye_now = back_now * distance_now;
+    // This pixel on the plane one unit before a camera.
+    vec2 pixel = screen * motion_view.xy;
+    // The taps are at other moments in each pixel (interleaved gradient
+    // noise), which trades the steps between them for grain.
+    float offset = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < MOTION_TAPS; i++) {
+        vec3 camera = mix(shutter_closed.xyz, shutter_opened.xyz, (float(i) + offset) / float(MOTION_TAPS));
+        vec3 right, up, back;
+        camera_axes(camera.xy, right, up, back);
+        float distance = 1.0 + exp(camera.z);
+        vec3 eye = back * distance;
+        vec3 ray = normalize(pixel.x * right + pixel.y * up - back);
+        vec3 nearest = eye - dot(eye, ray) * ray;
+        float miss = length(nearest);
+        vec2 seen;
+        if (miss < 1.0) {
+            // The globe: where the camera of the picture sees that point.
+            vec3 from_eye = nearest - sqrt(1.0 - miss * miss) * ray - eye_now;
+            seen = vec2(dot(from_eye, right_now), dot(from_eye, up_now)) / -dot(from_eye, back_now);
+        } else {
+            // The sky: as far outside the globe's edge in the picture, as
+            // an angle, as this ray passes outside it.
+            float outside = atan(length(pixel)) - asin(1.0 / distance);
+            seen = normalize(pixel) * tan(min(asin(1.0 / distance_now) + outside, 1.5));
+        }
+        vec2 at = seen / motion_view.xy * 0.5 + 0.5;
+        sum += texture(sampler2D(motion_picture, motion_sampler), vec2(at.x, mix(at.y, 1.0 - at.y, motion_view.z)));
+    }
+    frag_color = sum / float(MOTION_TAPS);
+}
+@end
+
+@program motion_blur motion_blur_vs motion_blur_fs
+
 // Triangles positioned in pixels, textured from a font atlas that stores
 // glyph coverage in its red channel. Plain shapes use a solid white part of
 // the atlas.

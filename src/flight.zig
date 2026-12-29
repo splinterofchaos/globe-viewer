@@ -81,6 +81,10 @@ pub fn approach(to: Camera) Camera {
     return .{ .lon = camera_zig.wrapAngle(to.lon + std.math.pi / 2.0), .lat = to.lat, .distance = approach_distance };
 }
 
+/// `Flight.turn_power` for that flight: between a constant friction's
+/// abrupt stop and the zoom's own, softer one.
+pub const approach_turn_power: f64 = 2.5;
+
 /// In globe radii from its centre, from where the globe is some three
 /// pixels across in a window 800 pixels high.
 pub const approach_distance: f64 = 800;
@@ -103,6 +107,15 @@ pub const Flight = struct {
     /// climb, in the logarithm of its altitude.
     extra_height: f64,
     easing: Easing = .in_and_out,
+    /// The turn about the globe's axis, if it does not go with the time as
+    /// the rest of the flight does: it slows all the way to a stop, with
+    /// what is left of it falling as this power of the time that is left.
+    /// 2 is what a constant friction does to something spinning, which
+    /// stops abruptly; 3 is `Easing.out`.
+    turn_power: ?f64 = null,
+    /// Whole turns of the globe about its axis on the way, besides the
+    /// short way round from one longitude to the other, and the same way.
+    turns: f64 = 0,
 
     /// How the flight's progress goes with its time.
     pub const Easing = enum {
@@ -142,11 +155,8 @@ pub const Flight = struct {
 
     /// The view when `progress` of the flight's time has passed (0..1).
     pub fn at(flight: Flight, progress: f64) Camera {
-        const left = 1 - progress;
-        const done = switch (flight.easing) {
-            .in_and_out => progress * progress * (3 - 2 * progress),
-            .out => 1 - left * left * left,
-        };
+        const done = doneAt(flight.easing, progress);
+        const turn_done = flight.turnDoneAt(progress);
         const from = flight.from;
         const to = flight.to;
         const log_from = @log(from.altitude());
@@ -154,10 +164,37 @@ pub const Flight = struct {
         // 4 x done x (1 - done) is an arch: 0 at both ends and 1 half-way.
         const log_altitude = log_from + (log_to - log_from) * done + flight.extra_height * 4 * done * (1 - done);
         return .{
-            .lon = camera_zig.wrapAngle(from.lon + camera_zig.wrapAngle(to.lon - from.lon) * done),
+            .lon = camera_zig.wrapAngle(from.lon + flight.longitudeWay() * turn_done),
             .lat = from.lat + (to.lat - from.lat) * done,
             .distance = 1 + @exp(log_altitude),
         };
+    }
+
+    /// How far the camera's longitude goes between two moments of the
+    /// flight, in radians: more than half-way round, if it turns that far.
+    pub fn turned(flight: Flight, from_progress: f64, to_progress: f64) f64 {
+        return flight.longitudeWay() * (flight.turnDoneAt(to_progress) - flight.turnDoneAt(from_progress));
+    }
+
+    /// How much of the way is behind when `progress` of the time is.
+    fn doneAt(easing: Easing, progress: f64) f64 {
+        const left = 1 - progress;
+        return switch (easing) {
+            .in_and_out => progress * progress * (3 - 2 * progress),
+            .out => 1 - left * left * left,
+        };
+    }
+
+    /// How much of the turn is.
+    fn turnDoneAt(flight: Flight, progress: f64) f64 {
+        const power = flight.turn_power orelse return doneAt(flight.easing, progress);
+        return 1 - std.math.pow(f64, 1 - progress, power);
+    }
+
+    /// The whole change of longitude, turns and all.
+    fn longitudeWay(flight: Flight) f64 {
+        const short_way = camera_zig.wrapAngle(flight.to.lon - flight.from.lon);
+        return short_way + std.math.copysign(std.math.tau * flight.turns, short_way);
     }
 };
 
@@ -183,6 +220,20 @@ test "the opening flight comes in from far off and ends at the view" {
         try testing.expect(now.distance <= last + 1e-9);
         last = now.distance;
     }
+    // Two turns more on the way end at the same view, and are the globe
+    // turning the same way as without them.
+    var spun = flight;
+    spun.turns = 2;
+    try testing.expectApproxEqAbs(to.lon, spun.at(1).lon, 1e-9);
+    const quarter = camera_zig.wrapAngle(flight.at(0.01).lon - from.lon);
+    const with_turns = camera_zig.wrapAngle(spun.at(0.01).lon - from.lon);
+    try testing.expect(quarter < 0 and with_turns < quarter);
+    try testing.expectApproxEqAbs(-(2 * std.math.tau + std.math.pi / 2.0), spun.turned(0, 1), 1e-9);
+    // With the power 2 the turn loses speed steadily: three quarters of it
+    // are behind at half time.
+    spun.turn_power = 2;
+    try testing.expectApproxEqAbs(0.75 * spun.turned(0, 1), spun.turned(0, 0.5), 1e-9);
+    try testing.expectApproxEqAbs(to.lon, spun.at(1).lon, 1e-9);
     try testing.expect(flight.isOver());
     const end = flight.at(1);
     try testing.expectApproxEqAbs(to.lon, end.lon, 1e-9);

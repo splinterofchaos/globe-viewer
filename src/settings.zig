@@ -25,6 +25,7 @@ pub const Settings = struct {
     cursor: Cursor = .{},
     tooltip: Tooltip = .{},
     search: Search = .{},
+    startup: Startup = .{},
     config: Config = .{},
     /// Where the camera was when the app last closed.
     last_view: View = .{},
@@ -449,6 +450,19 @@ pub const Settings = struct {
         };
     };
 
+    /// The flight the app opens with: the globe comes in from far off to
+    /// the view the app starts at, turning, with motion blur.
+    pub const Startup = struct {
+        /// The seconds the flight takes; 0 starts at the view.
+        flight_time: f64 = 1.5,
+        /// The whole turns the globe makes on the way, besides a quarter.
+        turns: f64 = 1,
+        /// The exposure time of a frame of the flight, as a share of the
+        /// flight's time: how long the shutter is open, which is how far
+        /// the motion smears. 0 is no motion blur.
+        exposure: f64 = 0.04,
+    };
+
     pub const Config = struct {
         zoom_speed: f64 = 1.0,
         /// Keep the gear and the search button out of the window until
@@ -464,9 +478,6 @@ pub const Settings = struct {
         spin_half_life: f64 = 0.1,
         /// Whether to start at `last_view` rather than the standard view.
         remember_view: bool = true,
-        /// The seconds the opening flight takes, in which the globe comes
-        /// in from far off to the view the app starts at; 0 starts there.
-        opening_flight_time: f64 = 1.5,
         /// The lowest the camera goes, in globe radii above the surface
         /// (430 km). Camera.min_distance is as low as this can be set.
         closest_altitude: f64 = 0.0675,
