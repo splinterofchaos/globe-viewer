@@ -607,7 +607,7 @@ fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.divider();
     if (column.button("Reset all settings")) {
         const view = settings.last_view;
-        settings.* = .{ .last_view = view };
+        settings.* = .{ .last_view = view, .last_entered = settings.last_entered };
         column.changed = true;
     }
     column.note("Settings are kept in settings.json, next to the program.");

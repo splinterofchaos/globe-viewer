@@ -28,6 +28,9 @@ pub const Settings = struct {
     config: Config = .{},
     /// Where the camera was when the app last closed.
     last_view: View = .{},
+    /// The code of the country that was entered when the app last closed
+    /// (`wf.Feature.code`, without its padding), or "" if none was.
+    last_entered: []const u8 = "",
 
     /// How the globe is drawn. The numbers are multipliers: 1 is "as designed".
     /// (They are f64 only so that 0.85 is written to the file as 0.85.)
@@ -516,6 +519,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     settings.names.smoothing = 0.2;
     settings.graticule.spacing = .deg_5;
     settings.render.map_image = "C:\\maps\\world.jpg";
+    settings.last_entered = "FR";
     const json = try std.json.Stringify.valueAlloc(arena, settings, .{});
     const back = try std.json.parseFromSliceLeaky(Settings, arena, json, .{});
     try std.testing.expectEqual(@as(f64, 0.6), back.render.brightness);
@@ -526,6 +530,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expect(back.names.sameAs(settings.names));
     try std.testing.expect(!back.names.sameAs(.{}));
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
+    try std.testing.expectEqualStrings("FR", back.last_entered);
 
     // A setting the file lacks takes its default, and one that is no longer
     // a setting is passed over.
@@ -533,6 +538,7 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
         \\{"gone":1,"search":{"lakes":false},"cities":{"country_names":"avoid"}}
     );
     try std.testing.expect(!partial.search.lakes);
+    try std.testing.expectEqualStrings("", partial.last_entered);
     try std.testing.expect(partial.cities.over_country_names);
     try std.testing.expectEqual((Settings.Render{}).brightness, partial.render.brightness);
 }

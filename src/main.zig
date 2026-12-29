@@ -166,6 +166,9 @@ const App = struct {
     /// follows `entered`: one country fades out before the next fades in.
     entered_shown: ?[4]u8 = null,
     entered_amount: f32 = 0,
+    /// The code that `settings.last_entered` holds, which is a slice of
+    /// this; all zero for no country.
+    entered_saved: [4]u8 = @splat(0),
     /// The cap height of the largest name among that country's regions
     /// that has been laid out so far, in radians of arc.
     largest_region_name: f32 = 0,
@@ -412,6 +415,14 @@ fn start() !void {
         app.camera.lat = std.math.degreesToRadians(view[1]);
         app.camera.distance = 1 + view[2];
     }
+    // The country that was entered is entered again, as a click enters it,
+    // if the view is the one it was entered in. (That alone is no change
+    // to save.)
+    if (app.settings.config.remember_view and app.options.view == null) app.entered = countryWithCode(app.settings.last_entered);
+    const unsaved_for = app.unsaved_for;
+    const restored = app.entered != null;
+    syncLastEntered();
+    if (restored) app.unsaved_for = unsaved_for;
     app.camera.lat = std.math.clamp(app.camera.lat, -Camera.max_lat, Camera.max_lat);
     app.camera.distance = std.math.clamp(app.camera.distance, 1 + closestAltitude(), Camera.max_distance);
     // The globe comes in to that view from far off, which also gives the
@@ -872,6 +883,7 @@ fn onCleanup() callconv(.c) void {
         .lat_degrees = std.math.radiansToDegrees(view.lat),
         .altitude = view.altitude(),
     };
+    syncLastEntered();
     saveSettings();
     // Glyphs that came later (regions' names, another display name) are kept too.
     app.region_names.stop();
@@ -1272,6 +1284,7 @@ fn onFrame() callconv(.c) void {
 
     // Save changes once they pause, rather than on every step of a number being scrubbed.
     if (changed) app.unsaved_for = 0;
+    syncLastEntered();
     if (app.unsaved_for) |waited| {
         app.unsaved_for = waited + dt;
         if (waited > 0.4 and !app.input.down) saveSettings();
@@ -1567,6 +1580,27 @@ fn updateEntered(dt: f32) void {
         return;
     };
     app.entered_shown = wanted;
+}
+
+/// The padded code of the country that the detailed map has under `code`,
+/// or null if it has none (as with "", the code of no country).
+fn countryWithCode(code: []const u8) ?[4]u8 {
+    if (code.len == 0) return null;
+    for (app.meshes[1].world.features) |feature| {
+        if (feature.kind == .country and std.mem.eql(u8, std.mem.sliceTo(&feature.code, 0), code)) return feature.code;
+    }
+    return null;
+}
+
+/// Brings `settings.last_entered` up to the country that is entered now,
+/// and has the settings saved if that changed it.
+fn syncLastEntered() void {
+    const code: [4]u8 = app.entered orelse @splat(0);
+    const written = std.mem.sliceTo(&code, 0);
+    if (std.mem.eql(u8, &code, &app.entered_saved) and std.mem.eql(u8, written, app.settings.last_entered)) return;
+    app.entered_saved = code;
+    app.settings.last_entered = app.entered_saved[0..written.len];
+    app.unsaved_for = 0;
 }
 
 /// The country a place is in, or is: the one that going to the place enters.
