@@ -196,6 +196,8 @@ const App = struct {
     /// can be.
     country_fonts: []const fonts_zig.Font = &.{},
     menu_lists: menu_zig.Lists = .{},
+    /// The Wikidata item of the region whose flag the cursor last flew.
+    cursor_region: u32 = 0,
     fallback_fonts: []const []const u8 = &.{},
     name_font: ?SdfFont = null,
     name_font_name: []const u8 = "",
@@ -1371,6 +1373,10 @@ const CursorLook = union(enum) {
 fn regionItem(code: [4]u8, lon_lat: [2]f64) u32 {
     const entered = app.entered_shown orelse return 0;
     if (!std.mem.eql(u8, &entered, &code)) return 0;
+    // A country that the user has left has no region's flag from that
+    // moment, though its regions are still drawn as they fade.
+    const wanted = app.entered orelse return 0;
+    if (!std.mem.eql(u8, &wanted, &entered)) return 0;
     const region = picking.pickRegion(app.regions, code, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse return 0;
     return app.regions.features[region].item;
 }
@@ -1445,6 +1451,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .turbulence = std.math.clamp(settings.turbulence, 0, 10),
             .gravity = std.math.clamp(settings.gravity, 0, 5),
             .simulation_speed = std.math.clamp(settings.simulation_speed, 0.05, 2),
+            .hoist_time = settings.region_hoist_time,
             .wind_variation = std.math.clamp(settings.wind_variation, 0, 5),
             .wind_veer = std.math.clamp(settings.wind_veer, 0, 5),
             .air_density = std.math.clamp(settings.air_density, 0, 20),
@@ -1499,10 +1506,16 @@ fn setCursorLook(wanted: CursorLook) void {
             app.cursor_model = if (wanted == .boat) .boat else .crab;
             return;
         },
-        .flag => |flag| if (loadFlags(flag.code, flag.region)) |flags| {
-            app.cursor_model = .{ .flag = flags };
-            return;
-        } else |_| {},
+        .flag => |flag| {
+            // The flag of a region that the pointer has left stays in the
+            // texture while its cloth is hauled down.
+            const leaving = flag.region == 0 and app.cursor_actor.region_cloth != null;
+            if (flag.region != 0) app.cursor_region = flag.region;
+            if (loadFlags(flag.code, if (leaving) app.cursor_region else flag.region)) |flags| {
+                app.cursor_model = .{ .flag = if (leaving) .{ .country = flags.country, .left = flags.region } else flags };
+                return;
+            } else |_| {}
+        },
         .system => {},
     }
     // The system's cursor, which a country whose flag is not in the

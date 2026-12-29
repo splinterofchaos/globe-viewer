@@ -383,6 +383,7 @@ pub const Settings = struct {
         /// How fast the flag's cloth and the air are simulated, as a
         /// multiple of real time.
         simulation_speed: f64 = 1,
+        region_hoist_time: f64 = 0.3,
         /// How fast the boat and the crab come round to the pointer's
         /// course, as a multiple of the designed rates. At 0 they keep
         /// the way they face.

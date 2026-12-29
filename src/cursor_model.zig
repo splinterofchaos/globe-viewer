@@ -299,6 +299,9 @@ pub const Picture = struct {
 pub const Flags = struct {
     country: Picture,
     region: ?Picture = null,
+    /// The flag of the region that the pointer has left, which is on the
+    /// cloth while that is hauled down.
+    left: ?Picture = null,
 };
 
 pub const Look = union(enum) {
@@ -327,6 +330,10 @@ pub const Options = struct {
     /// The "Gravity" and "Simulation speed" settings.
     gravity: f64 = 1,
     simulation_speed: f64 = 1,
+    /// How long a region's flag takes to be hoisted, and to be hauled
+    /// down, in seconds of the user's time: `simulation_speed` does not
+    /// change it.
+    hoist_time: f64 = 0.3,
     /// The "Turbulence" setting.
     turbulence: f64 = 1,
     /// The "Air density" setting.
@@ -686,6 +693,14 @@ pub const highest_cleat = 0.2;
 const hook_drop = 2.0;
 /// The length of halyard between the country's flag and the region's.
 const flag_gap = 3.0;
+/// The least halyard that a region's flag has under it while it is
+/// hoisted, the size it is bent on at, as a share of its own, and how far
+/// up it is when it has grown to all of that.
+const least_rope = 1.5;
+const bent_on_size = 0.05;
+const grown_by = 0.6;
+/// The least and the most seconds that hoisting it can be set to take.
+pub const hoist_times = [2]f64{ 0.1, 10 };
 /// How much longer the halyard's returning fall is than the straight line
 /// from the cleat to the sheave, as a share of that: it is hauled taut.
 const fall_slack = 0.00005;
@@ -843,18 +858,41 @@ fn flagPose(space: Space, flags: Flags, options: Options) Flag {
 /// The hoist of a region's flag that hangs from `corner`, the lower corner
 /// of the country's flag; `designed` is where it hangs when the country's
 /// flag hangs straight down, which is what the halyard under it is long
-/// enough for, but for `slack` (the "Halyard slack" setting).
-fn regionHoist(corner: Vec3, pole: Vec3, designed: cloth_zig.Hoist, country: cloth_zig.Hoist, slack: f64) cloth_zig.Hoist {
-    const top = corner - math.scale(pole, flag_gap);
-    const height = math.length(designed.top - designed.bottom);
+/// enough for, but for `slack` (the "Halyard slack" setting). `hoisted`
+/// is how far up the halyard it has been hauled, from where it is bent
+/// on, its upper corner at the cleat (0), to where it flies (1).
+fn regionHoist(corner: Vec3, pole: Vec3, designed: cloth_zig.Hoist, country: cloth_zig.Hoist, slack: f64, hoisted: f64) cloth_zig.Hoist {
+    const lowered = regionLowered(designed, hoisted);
+    const top = corner - math.scale(pole, flag_gap + lowered);
+    const height = regionGrown(hoisted) * math.length(designed.top - designed.bottom);
+    // How far above the cleat its lower corner is.
+    const clear = math.length(designed.top - designed.cleat) - lowered - height;
     return .{
         .hook = corner,
         .top = top,
         .bottom = top - math.scale(pole, height),
         .cleat = designed.cleat,
-        .rope = math.length(designed.bottom - designed.cleat) + std.math.clamp(slack, 0, 1) * height,
+        // Bent on, it hangs below the cleat, and the halyard comes back
+        // up to that from its lower corner.
+        .rope = @max(@abs(clear), least_rope) + std.math.clamp(slack, 0, 1) * height,
         .above = .{ .end = country.hook, .length = math.length(country.hook - country.top) + math.length(country.top - country.bottom) },
     };
+}
+
+/// How much lower than where it flies a region's flag is when it is
+/// `hoisted` that far up the halyard, eased at both ends: a length of
+/// halyard that is above it and not under it.
+fn regionLowered(designed: cloth_zig.Hoist, hoisted: f64) f64 {
+    const share = std.math.clamp(hoisted, 0, 1);
+    const eased = share * share * (3 - 2 * share);
+    return (1 - eased) * math.length(designed.top - designed.cleat);
+}
+
+/// The size of a region's flag that is `hoisted` that far, as a share of
+/// its own: it is bent on small and grows as it goes up.
+fn regionGrown(hoisted: f64) f64 {
+    const share = std.math.clamp(hoisted / grown_by, 0, 1);
+    return bent_on_size + (1 - bent_on_size) * share * share * (3 - 2 * share);
 }
 
 /// What a model keeps from one frame to the next.
@@ -864,6 +902,9 @@ pub const Actor = struct {
     /// of the region's flag while there is one.
     cloth: ?cloth_zig.Cloth = null,
     region_cloth: ?cloth_zig.Cloth = null,
+    /// How far the region's flag has been hoisted, from where it is bent
+    /// on by the cleat (0) to where it flies (1).
+    region_hoisted: f64 = 1,
     /// The halyard's returning fall, where the pole's model has one.
     fall: ?rope_zig.Rope = null,
     /// Unit vectors of the world, along the map: the way the boat's bow
@@ -933,7 +974,11 @@ pub const Actor = struct {
         actor.stride += math.dot(moved, crab_right) * std.math.tau / stride_length;
 
         switch (look) {
-            .flag => |flags| {
+            .flag => |given| {
+                // A region's flag is hauled down when the pointer leaves
+                // the region, and is there until it is down.
+                const lowering = given.region == null and given.left != null and actor.region_cloth != null;
+                const flags: Flags = .{ .country = given.country, .region = if (lowering) given.left else given.region };
                 const flag = flagPose(space, flags, options);
                 // The cloth's time; the pole is carried in the user's.
                 const cloth_seconds = seconds * options.simulation_speed;
@@ -952,6 +997,9 @@ pub const Actor = struct {
                     .cells = options.air_cells,
                     .pole_obstructs = options.pole_obstructs_air,
                 };
+                // A region's flag that joins a country's that is already
+                // flying is hoisted up to it.
+                const flying = actor.cloth != null;
                 if (actor.cloth == null or actor.cloth.?.columns != options.cloth_columns) {
                     actor.cloth = .init(flag.hoist, flag.fly_direction, flag.fly, options.cloth_columns);
                 }
@@ -975,15 +1023,20 @@ pub const Actor = struct {
                 // hook down the country's hoist, on to the region's a
                 // little under it, down that and on to the cleat. The
                 // two cloths are simulated together.
+                if (actor.region_cloth == null) actor.region_hoisted = if (flying) 0 else 1;
                 if (actor.region_cloth == null or actor.region_cloth.?.columns != options.cloth_columns) {
-                    actor.region_cloth = .init(regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack), flag.fly_direction, region.fly, options.cloth_columns);
+                    actor.region_cloth = .init(regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack, actor.region_hoisted), flag.fly_direction, region.fly * regionGrown(actor.region_hoisted), options.cloth_columns);
                 }
-                const under = regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack);
+                // In the user's time, as the setting is, whatever the cloth's is.
+                const hauled = seconds / std.math.clamp(options.hoist_time, hoist_times[0], hoist_times[1]);
+                actor.region_hoisted = std.math.clamp(actor.region_hoisted + if (lowering) -hauled else hauled, 0, 1);
+                const under = regionHoist(actor.cloth.?.halyard()[0], flag.pole, region.hoist, flag.hoist, options.fabric.halyard_slack, actor.region_hoisted);
                 var upper = flag.hoist;
                 upper.cleat = actor.region_cloth.?.upperHalyard()[1];
-                upper.rope = flag_gap;
+                upper.rope = flag_gap + regionLowered(region.hoist, actor.region_hoisted);
                 upper.below = .{ .end = under.cleat, .length = math.length(under.top - under.bottom) + under.rope.? };
-                cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, space.fromWorld(moved), .{ flag.fly, region.fly }, air, options.fabric);
+                cloth_zig.Cloth.advanceTogether(&actor.cloth.?, &actor.region_cloth.?, cloth_seconds, .{ upper, under }, space.fromWorld(moved), .{ flag.fly, region.fly * regionGrown(actor.region_hoisted) }, air, options.fabric);
+                if (lowering and actor.region_hoisted <= 0) actor.region_cloth = null;
             },
             // The cloth is kept as it is, for when the flag is back.
             .boat, .crab => {},
@@ -995,7 +1048,10 @@ pub const Actor = struct {
     pub fn build(actor: *const Actor, mesh: *Mesh, look: Look, space: Space, options: Options) void {
         mesh.clear();
         switch (look) {
-            .flag => |flags| {
+            .flag => |given| {
+                // A region's flag that is being hauled down is still
+                // there.
+                const flags: Flags = .{ .country = given.country, .region = if (given.region == null and actor.region_cloth != null) given.left else given.region };
                 const flag = flagPose(space, flags, options);
                 mesh.pose = .{ .scale = options.scale };
                 const pole: Pole = .of(options);
