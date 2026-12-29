@@ -366,6 +366,10 @@ pub const Settings = struct {
         /// pole's height.
         pole_height: f64 = 17.5,
         pole_diameter: f64 = 6,
+        /// The shaft's diameter at its top, as a share of `pole_diameter`,
+        /// and the share of the pole's height that narrows to it.
+        pole_top_diameter: f64 = 0.58,
+        pole_taper: f64 = 0.4,
         /// The ball's diameter, in diameters of the pole.
         finial_scale: f64 = 1.3,
         /// The halyard's diameter as drawn, in inches.

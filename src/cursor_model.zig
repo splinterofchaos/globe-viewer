@@ -334,15 +334,20 @@ pub const Options = struct {
     /// reaches there, and the "Halyard slack" longer.
     cleat_height: f64 = 0.1,
     /// The "Pole height" setting, in feet, and the "Pole diameter"
-    /// setting, in inches. A catalogue lists shafts of 5 to 7 inches at
-    /// the butt for a pole of 35 feet.
+    /// setting, in inches.
     pole_height: f64 = 17.5,
     pole_diameter: f64 = 6,
-    /// The "Finial diameter" setting, in diameters of the pole, so that
-    /// the ball keeps its proportion to whatever pole it tops.
+    /// The "Pole top diameter percentage" setting, as a share of the
+    /// pole's diameter, and the "Pole taper length percentage" setting,
+    /// the share of the pole's height that narrows to it. A catalogue's
+    /// pole of 35 feet goes from 6 to 3 1/2 inches.
+    pole_top_diameter: f64 = 0.58,
+    pole_taper: f64 = 0.4,
+    /// The "Finial diameter percentage" setting, in diameters of the
+    /// pole, so that the ball keeps its proportion to whatever pole it
+    /// tops.
     finial_diameter: f64 = 1.3,
-    /// The "Halyard diameter" setting, in inches: the rope as it is
-    /// drawn, thicker than a real one so that it shows.
+    /// The "Halyard diameter" setting, in inches.
     halyard_diameter: f64 = 1.5,
     /// The "Cloth mesh columns" setting.
     cloth_columns: usize = 13,
@@ -359,7 +364,7 @@ pub const Options = struct {
 /// The model's units to a foot and to an inch. The flags are those of a
 /// pole of 35 feet: a flag maker's sizing chart gives such a pole a flag
 /// of 5 by 8 feet, and the flag under it is the next size down, 4 by 6
-/// feet. By default the pole itself is half that tall, so that the flags
+/// feet. By default the pole itself is about half that tall, so that the flags
 /// are large enough to read.
 const feet = 50.0 / 17.5;
 const inch = feet / 12.0;
@@ -368,7 +373,7 @@ const inch = feet / 12.0;
 pub const pole_heights = [2]f64{ 12, 40 };
 /// The "Pole diameter" setting's range, in inches.
 pub const pole_diameters = [2]f64{ 0.5, 24 };
-/// The "Finial diameter" setting's range, in diameters of the pole.
+/// The "Finial diameter percentage" setting's range, in diameters of the pole.
 pub const finial_diameters = [2]f64{ 0.5, 4 };
 /// The "Halyard diameter" setting's range, in inches.
 pub const halyard_diameters = [2]f64{ 0.25, 4 };
@@ -379,11 +384,25 @@ const Pole = struct {
     radius: f64,
     finial: f64,
     halyard: f64,
+    /// The shaft's radius at its top, and the height at which it starts
+    /// to narrow to that: straight below, a frustum above.
+    top_radius: f64,
+    shoulder: f64,
+
+    /// The shaft's radius at a height.
+    fn radiusAt(pole: Pole, height: f64) f64 {
+        if (height <= pole.shoulder or pole.length <= pole.shoulder) return pole.radius;
+        const along = @min((height - pole.shoulder) / (pole.length - pole.shoulder), 1);
+        return pole.radius + (pole.top_radius - pole.radius) * along;
+    }
 
     fn of(options: Options) Pole {
         const radius = 0.5 * inch * std.math.clamp(options.pole_diameter, pole_diameters[0], pole_diameters[1]);
+        const length = feet * std.math.clamp(options.pole_height, pole_heights[0], pole_heights[1]);
         return .{
-            .length = feet * std.math.clamp(options.pole_height, pole_heights[0], pole_heights[1]),
+            .top_radius = radius * std.math.clamp(options.pole_top_diameter, 0.1, 1),
+            .shoulder = length * (1 - std.math.clamp(options.pole_taper, 0, 1)),
+            .length = length,
             .radius = radius,
             .finial = radius * std.math.clamp(options.finial_diameter, finial_diameters[0], finial_diameters[1]),
             // Never under 1.5 pixels across: a thinner tube falls between
@@ -499,8 +518,8 @@ pub const Oblique = struct {
 fn flagPose(space: Space, flags: Flags, options: Options) Flag {
     const wind_direction = options.wind_direction;
     const cleat_height = options.cleat_height;
-    const pole_length = Pole.of(options).length;
-    const pole_radius = Pole.of(options).radius;
+    const shaft: Pole = .of(options);
+    const pole_length = shaft.length;
     const pole = space.up;
     const bearing = std.math.degreesToRadians(wind_direction);
     const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
@@ -510,7 +529,7 @@ fn flagPose(space: Space, flags: Flags, options: Options) Flag {
     // the country's is the same with and without one.
     const size = flagSize(flags.country.aspect, country_hoist);
     const hook = math.scale(pole, pole_length);
-    const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, pole_radius);
+    const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, shaft.radiusAt(pole_length - hook_drop));
     const cleat = math.scale(pole, pole_length * std.math.clamp(cleat_height, 0, highest_cleat));
     var flag: Flag = .{
         .pole = pole,
@@ -523,7 +542,7 @@ fn flagPose(space: Space, flags: Flags, options: Options) Flag {
         // Where it hangs when the country's flag hangs straight down.
         const under = flagSize(region.aspect, region_hoist);
         const height = pole_length - hook_drop - size.hoist;
-        const region_top = math.scale(pole, height - flag_gap) + math.scale(fly_direction, pole_radius);
+        const region_top = math.scale(pole, height - flag_gap) + math.scale(fly_direction, shaft.radiusAt(height - flag_gap));
         flag.region = .{
             .hoist = .{ .hook = math.scale(pole, height), .top = region_top, .bottom = region_top - math.scale(pole, under.hoist), .cleat = cleat },
             .fly = under.fly,
@@ -677,7 +696,9 @@ pub const Actor = struct {
                 const flag = flagPose(space, flags, options);
                 mesh.pose = .{ .scale = options.scale };
                 const pole: Pole = .of(options);
-                mesh.tube(.{ 0, 0, 0 }, math.scale(flag.pole, pole.length), pole.radius, pole.radius, 32, pole_color);
+                const shoulder = math.scale(flag.pole, pole.shoulder);
+                if (pole.shoulder > 0) mesh.tube(.{ 0, 0, 0 }, shoulder, pole.radius, pole.radius, 32, pole_color);
+                if (pole.length > pole.shoulder) mesh.tube(shoulder, math.scale(flag.pole, pole.length), pole.radius, pole.top_radius, 32, pole_color);
                 mesh.ellipsoid(math.scale(flag.pole, pole.length + 0.7 * pole.finial), @splat(pole.finial), finial_color);
                 const cloths = [2]?*const cloth_zig.Cloth{ if (actor.cloth) |*cloth| cloth else null, if (actor.region_cloth) |*cloth| cloth else null };
                 const pictures = [2]?Picture{ flags.country, flags.region };
