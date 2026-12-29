@@ -52,6 +52,8 @@ pub const Unit = enum {
     seconds,
     /// A whole number of things.
     count,
+    feet,
+    inches,
     /// A height in globe radii, shown in kilometres.
     altitude,
 
@@ -61,6 +63,8 @@ pub const Unit = enum {
         return switch (unit) {
             .percent, .altitude => 100,
             .seconds => 10,
+            .feet => 2,
+            .inches => 10,
             .degrees, .times, .pixels, .count => 1,
         };
     }
@@ -70,7 +74,7 @@ pub const Unit = enum {
         return switch (unit) {
             .percent => 100,
             .altitude => style.earth_radius_m / 1000.0,
-            .degrees, .times, .pixels, .seconds, .count => 1,
+            .degrees, .times, .pixels, .seconds, .count, .feet, .inches => 1,
         };
     }
 
@@ -82,6 +86,8 @@ pub const Unit = enum {
             .pixels => " px",
             .seconds => " s",
             .count => "",
+            .feet => " ft",
+            .inches => " in",
             .altitude => " km",
         };
     }

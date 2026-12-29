@@ -311,6 +311,17 @@ pub const Options = struct {
     /// is made fast, as a share of the pole. The halyard is as long as
     /// reaches there, and the "Halyard slack" longer.
     cleat_height: f64 = 0.1,
+    /// The "Pole height" setting, in feet, and the "Pole diameter"
+    /// setting, in inches. A catalogue lists shafts of 5 to 7 inches at
+    /// the butt for a pole of 35 feet.
+    pole_height: f64 = 17.5,
+    pole_diameter: f64 = 6,
+    /// The "Finial diameter" setting, in diameters of the pole, so that
+    /// the ball keeps its proportion to whatever pole it tops.
+    finial_diameter: f64 = 1.3,
+    /// The "Halyard diameter" setting, in inches: the rope as it is
+    /// drawn, thicker than a real one so that it shows.
+    halyard_diameter: f64 = 1.5,
     /// The "Cloth mesh columns" setting.
     cloth_columns: usize = 13,
     /// The "Cloth weight" and "Cloth bending stiffness" settings.
@@ -323,18 +334,52 @@ pub const Options = struct {
     tow: f64 = 6,
 };
 
-const pole_length = 50.0;
+/// The model's units to a foot and to an inch. The flags are those of a
+/// pole of 35 feet: a flag maker's sizing chart gives such a pole a flag
+/// of 5 by 8 feet, and the flag under it is the next size down, 4 by 6
+/// feet. By default the pole itself is half that tall, so that the flags
+/// are large enough to read.
+const feet = 50.0 / 17.5;
+const inch = feet / 12.0;
+/// The "Pole height" setting's range, in feet: no shorter than holds both
+/// flags.
+pub const pole_heights = [2]f64{ 12, 40 };
+/// The "Pole diameter" setting's range, in inches.
+pub const pole_diameters = [2]f64{ 0.5, 24 };
+/// The "Finial diameter" setting's range, in diameters of the pole.
+pub const finial_diameters = [2]f64{ 0.5, 4 };
+/// The "Halyard diameter" setting's range, in inches.
+pub const halyard_diameters = [2]f64{ 0.25, 4 };
+
+/// The pole's measures in the model's units.
+const Pole = struct {
+    length: f64,
+    radius: f64,
+    finial: f64,
+    halyard: f64,
+
+    fn of(options: Options) Pole {
+        const radius = 0.5 * inch * std.math.clamp(options.pole_diameter, pole_diameters[0], pole_diameters[1]);
+        return .{
+            .length = feet * std.math.clamp(options.pole_height, pole_heights[0], pole_heights[1]),
+            .radius = radius,
+            .finial = radius * std.math.clamp(options.finial_diameter, finial_diameters[0], finial_diameters[1]),
+            // Never under 1.5 pixels across: a thinner tube falls between
+            // the samples of some pixels and is drawn in steps.
+            .halyard = @max(0.5 * inch * std.math.clamp(options.halyard_diameter, halyard_diameters[0], halyard_diameters[1]), 0.75 / options.scale),
+        };
+    }
+};
+const country_hoist = 5 * feet;
+const region_hoist = 4 * feet;
 /// The cleat stays under a region's flag.
 pub const highest_cleat = 0.2;
-const pole_radius = 1.1;
 /// How far below the hook at the top of the pole the cloth hangs, and the
 /// halyard's look.
 const hook_drop = 2.0;
 /// The length of halyard between the country's flag and the region's.
 const flag_gap = 3.0;
-const halyard_radius = 0.2;
 const halyard_color: Color = .{ 226, 222, 208, 255 };
-const finial_radius = 2.3;
 const pole_color: Color = .{ 61, 61, 69, 255 };
 const finial_color: Color = .{ 237, 194, 77, 255 };
 
@@ -429,7 +474,11 @@ pub const Oblique = struct {
 
 /// `wind_direction` is where the wind blows to, in degrees clockwise from
 /// the top of the screen.
-fn flagPose(space: Space, flags: Flags, wind_direction: f64, cleat_height: f64) Flag {
+fn flagPose(space: Space, flags: Flags, options: Options) Flag {
+    const wind_direction = options.wind_direction;
+    const cleat_height = options.cleat_height;
+    const pole_length = Pole.of(options).length;
+    const pole_radius = Pole.of(options).radius;
     const pole = space.up;
     const bearing = std.math.degreesToRadians(wind_direction);
     const wind = alongSurface(space.up, .{ @sin(bearing), @cos(bearing), 0 });
@@ -437,7 +486,7 @@ fn flagPose(space: Space, flags: Flags, wind_direction: f64, cleat_height: f64) 
 
     // The pole has room under the country's flag for a region's, so that
     // the country's is the same with and without one.
-    const size = flagSize(flags.country.aspect, 18);
+    const size = flagSize(flags.country.aspect, country_hoist);
     const hook = math.scale(pole, pole_length);
     const top = math.scale(pole, pole_length - hook_drop) + math.scale(fly_direction, pole_radius);
     const cleat = math.scale(pole, pole_length * std.math.clamp(cleat_height, 0, highest_cleat));
@@ -450,7 +499,7 @@ fn flagPose(space: Space, flags: Flags, wind_direction: f64, cleat_height: f64) 
     };
     if (flags.region) |region| {
         // Where it hangs when the country's flag hangs straight down.
-        const under = flagSize(region.aspect, 15);
+        const under = flagSize(region.aspect, region_hoist);
         const height = pole_length - hook_drop - size.hoist;
         const region_top = math.scale(pole, height - flag_gap) + math.scale(fly_direction, pole_radius);
         flag.region = .{
@@ -552,7 +601,7 @@ pub const Actor = struct {
 
         switch (look) {
             .flag => |flags| {
-                const flag = flagPose(space, flags, options.wind_direction, options.cleat_height);
+                const flag = flagPose(space, flags, options);
                 // The cloth's time; the pole is carried in the user's.
                 const cloth_seconds = seconds * options.simulation_speed;
                 const air: cloth_zig.Air = .{
@@ -562,7 +611,7 @@ pub const Actor = struct {
                     // hangs lower than the pole's foot passes the map and
                     // is drawn over it, as all of the model is.
                     .ground = null,
-                    .pole = .{ .foot = .{ 0, 0, 0 }, .top = math.scale(flag.pole, pole_length), .radius = pole_radius },
+                    .pole = .{ .foot = .{ 0, 0, 0 }, .top = math.scale(flag.pole, Pole.of(options).length), .radius = Pole.of(options).radius },
                     .turbulence = options.turbulence,
                     .wind_variation = options.wind_variation,
                     .wind_veer = options.wind_veer,
@@ -603,10 +652,11 @@ pub const Actor = struct {
         mesh.clear();
         switch (look) {
             .flag => |flags| {
-                const flag = flagPose(space, flags, options.wind_direction, options.cleat_height);
+                const flag = flagPose(space, flags, options);
                 mesh.pose = .{ .scale = options.scale };
-                mesh.tube(.{ 0, 0, 0 }, math.scale(flag.pole, pole_length), pole_radius, pole_radius, 8, pole_color);
-                mesh.ellipsoid(math.scale(flag.pole, pole_length + 0.7 * finial_radius), @splat(finial_radius), finial_color);
+                const pole: Pole = .of(options);
+                mesh.tube(.{ 0, 0, 0 }, math.scale(flag.pole, pole.length), pole.radius, pole.radius, 32, pole_color);
+                mesh.ellipsoid(math.scale(flag.pole, pole.length + 0.7 * pole.finial), @splat(pole.finial), finial_color);
                 const cloths = [2]?*const cloth_zig.Cloth{ if (actor.cloth) |*cloth| cloth else null, if (actor.region_cloth) |*cloth| cloth else null };
                 const pictures = [2]?Picture{ flags.country, flags.region };
                 for (cloths, pictures, 0..) |flown, picture, which| {
@@ -617,16 +667,16 @@ pub const Actor = struct {
                     var beside: [cloth_zig.most_rows]Vec3 = undefined;
                     const rope = cloth.hoistRope(&beside);
                     for (rope[0 .. rope.len - 1], rope[1..]) |from, to| {
-                        mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
+                        mesh.tube(from, to, pole.halyard, pole.halyard, 4, halyard_color);
                     }
                     const halyard = cloth.halyard();
                     for (halyard[0 .. halyard.len - 1], halyard[1..]) |from, to| {
-                        mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
+                        mesh.tube(from, to, pole.halyard, pole.halyard, 4, halyard_color);
                     }
                     // The length above the region's flag is the country's.
                     if (which == 1) continue;
                     const upper = cloth.upperHalyard();
-                    mesh.tube(upper[0], upper[1], halyard_radius, halyard_radius, 4, halyard_color);
+                    mesh.tube(upper[0], upper[1], pole.halyard, pole.halyard, 4, halyard_color);
                 }
                 if (options.show_air) if (actor.cloth) |*cloth| addAir(mesh, cloth);
             },
@@ -989,8 +1039,9 @@ test "the flag's pole stands upright on the hot spot" {
 
     // Nothing is under the map, and the finial is the highest thing.
     const range = heights(mesh.vertices.items, overhead.up);
-    try testing.expect(range[0] > -2 * pole_radius * 2);
-    try testing.expectApproxEqAbs(2 * (pole_length + 0.7 * finial_radius + finial_radius), range[1], 0.1);
+    const pole: Pole = .of(options);
+    try testing.expect(range[0] > -2 * pole.radius * 2);
+    try testing.expectApproxEqAbs(2 * (pole.length + 0.7 * pole.finial + pole.finial), range[1], 0.1);
     // The cloth is there, textured, and flies to the right of the pole.
     var textured: usize = 0;
     var furthest_right: f32 = 0;
@@ -1001,7 +1052,7 @@ test "the flag's pole stands upright on the hot spot" {
     }
     const cloth = actor.cloth.?;
     try testing.expectEqual((cloth.columns - 1) * (cloth.rows - 1) * 6, textured);
-    try testing.expect(furthest_right > 2 * 0.6 * 27);
+    try testing.expect(furthest_right > 2 * 0.6 * 1.5 * country_hoist);
 }
 
 test "the boat's bow comes round to the pointer's course" {

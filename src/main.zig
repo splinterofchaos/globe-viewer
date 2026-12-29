@@ -1436,6 +1436,10 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
                 .halyard_slack = std.math.clamp(settings.halyard_slack, 0, 1),
             },
             .cleat_height = std.math.clamp(settings.cleat_height, 0, cursor_model.highest_cleat),
+            .pole_height = settings.pole_height,
+            .pole_diameter = settings.pole_diameter,
+            .finial_diameter = settings.finial_scale,
+            .halyard_diameter = settings.halyard_diameter,
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };

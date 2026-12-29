@@ -361,6 +361,15 @@ pub const Settings = struct {
         /// How far up the pole the halyard's cleat is, as a share of the
         /// pole.
         cleat_height: f64 = 0.1,
+        /// The pole's height in feet and its shaft's diameter in inches.
+        /// The flags are 5 by 8 feet and 4 by 6 feet whatever the
+        /// pole's height.
+        pole_height: f64 = 17.5,
+        pole_diameter: f64 = 6,
+        /// The ball's diameter, in diameters of the pole.
+        finial_scale: f64 = 1.3,
+        /// The halyard's diameter as drawn, in inches.
+        halyard_diameter: f64 = 1.5,
         /// The gravity that the flag's cloth is under, as a multiple of
         /// the designed one.
         gravity: f64 = 2,

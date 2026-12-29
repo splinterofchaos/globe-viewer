@@ -539,6 +539,11 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
 
         column.heading("Flag");
+        const model = @import("cursor_model.zig");
+        column.number("Pole height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
+        column.number("Pole diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
+        column.number("Finial diameter (of the pole's)", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
+        column.number("Halyard diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
         column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
         column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
         column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
