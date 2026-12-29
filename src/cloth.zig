@@ -179,6 +179,10 @@ const flat_fold = -0.8;
 /// sliding speed it loses per step while it lies there.
 const ground_clearance = 0.5;
 const ground_friction = 0.3;
+/// The same share for a particle against the pole, which is smooth: a
+/// cloth wrapped about it slides round it and off it when the wind
+/// draws it.
+const pole_friction = 0.02;
 
 /// Where the cloth hangs on the pole: from the halyard, a rope. A short
 /// length of it runs from `hook`, at the top of the pole, to the cloth's
@@ -594,9 +598,9 @@ pub const Cloth = struct {
                     const outward = math.scale(out, 1 / distance);
                     position.* += math.scale(outward, kept_out - distance);
                     // It neither moves into the pole nor springs off it,
-                    // and does not slide freely along it.
+                    // and slides along it nearly freely.
                     was.* += math.scale(outward, math.dot(position.* - was.*, outward));
-                    was.* += math.scale(position.* - was.*, ground_friction / @as(f64, @floatFromInt(relaxations)));
+                    was.* += math.scale(position.* - was.*, pole_friction / @as(f64, @floatFromInt(relaxations)));
                 }
             }
             if (air.ground) |normal| {
