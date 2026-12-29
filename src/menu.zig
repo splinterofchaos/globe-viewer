@@ -37,6 +37,8 @@ pub const margin = 12;
 pub const gear_size = 40;
 pub const panel_width = 390;
 const header_height = 46;
+/// The row above the sections' titles, which has the user's home.
+const home_height = 52;
 const padding = 16;
 /// Higher is snappier; see `ui.ease`.
 pub const animation_speed = 14;
@@ -205,7 +207,8 @@ pub const Menu = struct {
         // The panel is as tall as its titles, plus whatever share of the
         // remaining window height the open section has grown to claim.
         const top = gear.bottom() + 8 * s;
-        const headers_height = header_height * section_count * s;
+        // Above the titles is the user's home, which no section owns.
+        const headers_height = (home_height + header_height * section_count) * s;
         const body_space = @max(window[1] - top - margin * s - headers_height, 0);
         var height = headers_height;
         for (menu.section_openness) |openness| height += openness * body_space;
@@ -219,7 +222,27 @@ pub const Menu = struct {
         defer canvas.setClip(null);
         canvas.roundedRect(panel, 10 * s, style.menu_background);
 
-        var y = top;
+        {
+            const row: Rect = .{ .x = panel.x, .y = top, .w = panel.w, .h = home_height * s };
+            var column: ui.Column = .{
+                .canvas = canvas,
+                .input = input,
+                .dt = dt,
+                .scale = s,
+                .x = row.x + padding * s,
+                // A row of a column is 40 tall.
+                .y = row.y + (home_height - 40) / 2 * s,
+                .width = row.w - padding * 2 * s,
+                .visible = row.intersect(panel),
+                .held = &menu.held,
+                .dragged_from = &menu.dragged_from,
+                .overlay = &menu.overlay,
+                .number_entry = &menu.number_entry,
+            };
+            homeRow(&column, &settings.cursor, lists);
+            changed = changed or column.changed;
+        }
+        var y = top + home_height * s;
         for (0..section_count) |i| {
             const section: Section = @enumFromInt(i);
             const openness = menu.section_openness[i];
@@ -519,8 +542,19 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.number("Glow around the globe", &render.glow, .{});
 }
 
-/// The "home_country" setting of a boat whose home is Earth.
+/// The "home_country" setting of a user whose home is Earth.
 const earth_home = "EARTH";
+
+/// The user's home: Earth, or a country. The boat flies its flag as its
+/// ensign.
+fn homeRow(column: *ui.Column, cursor: *Settings.Cursor, lists: Lists) void {
+    var home: usize = for (lists.countries, 1..) |country, nth| {
+        if (std.mem.eql(u8, country.code, cursor.home_country)) break nth;
+    } else 0;
+    const was = home;
+    column.dropdownOfList(@intFromPtr(&cursor.home_country), "Home", lists.home_options, &home);
+    if (home != was) cursor.home_country = if (home == 0) earth_home else lists.countries[home - 1].code;
+}
 
 /// The cursor over the globe: its model, and the shadow that the terrain's
 /// lamp makes it cast.
@@ -547,15 +581,6 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.divider();
         column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
-
-        // The boat flies this country's flag as its ensign.
-        column.heading("Boat");
-        var home: usize = for (lists.countries, 1..) |country, nth| {
-            if (std.mem.eql(u8, country.code, cursor.home_country)) break nth;
-        } else 0;
-        const was = home;
-        column.dropdownOfList(@intFromPtr(&cursor.home_country), "Home", lists.home_options, &home);
-        if (home != was) cursor.home_country = if (home == 0) earth_home else lists.countries[home - 1].code;
 
         column.heading("Flag");
         const model = @import("cursor_model.zig");
