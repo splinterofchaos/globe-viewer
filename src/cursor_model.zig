@@ -335,20 +335,20 @@ pub const Options = struct {
     cleat_height: f64 = 0.1,
     /// The "Pole height" setting, in feet, and the "Pole diameter"
     /// setting, in inches.
-    pole_height: f64 = 17.5,
-    pole_diameter: f64 = 6,
+    pole_height: f64 = 18.5,
+    pole_diameter: f64 = 3,
     /// The "Pole top diameter percentage" setting, as a share of the
     /// pole's diameter, and the "Pole taper length percentage" setting,
     /// the share of the pole's height that narrows to it. A catalogue's
     /// pole of 35 feet goes from 6 to 3 1/2 inches.
     pole_top_diameter: f64 = 0.58,
-    pole_taper: f64 = 0.4,
+    pole_taper: f64 = 0.54,
     /// The "Finial diameter percentage" setting, in diameters of the
     /// pole, so that the ball keeps its proportion to whatever pole it
     /// tops.
     finial_diameter: f64 = 1.3,
     /// The "Halyard diameter" setting, in inches.
-    halyard_diameter: f64 = 1.5,
+    halyard_diameter: f64 = 0.25,
     /// The "Cloth mesh columns" setting.
     cloth_columns: usize = 13,
     /// The "Cloth weight" and "Cloth bending stiffness" settings.

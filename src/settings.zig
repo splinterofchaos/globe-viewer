@@ -324,7 +324,7 @@ pub const Settings = struct {
         /// The speed of the wind that the flag's cloth flies in: 1 lifts
         /// the flag off its pole and 10 holds it straight out. At 0 the
         /// flag hangs.
-        wind: f64 = 3,
+        wind: f64 = 2.5,
         /// Where that wind blows to, in degrees clockwise from the top
         /// of the screen.
         wind_direction: f64 = 72,
@@ -333,27 +333,27 @@ pub const Settings = struct {
         /// How far that wind's speed rises and falls in its gusts, and how
         /// far it veers to either side of its direction, each as a
         /// multiple of the designed measure. At 0 it does not.
-        wind_variation: f64 = 2,
+        wind_variation: f64 = 4,
         wind_veer: f64 = 2,
         /// How turbulent that wind is, as a multiple of the designed
         /// measure. At 0 it only gusts.
         turbulence: f64 = 2,
         /// The air's density, as a multiple of the designed one.
-        air_density: f64 = 1,
+        air_density: f64 = 10,
         /// Cells along each edge of the grid on which the air is simulated.
-        air_cells: f64 = 24,
+        air_cells: f64 = 22,
         /// The air goes round the pole and not through it.
         pole_obstructs_air: bool = false,
         /// How many particles the cloth's mesh has along the fly; down
         /// the hoist it has as many as make its cells square.
-        cloth_columns: f64 = 26,
+        cloth_columns: f64 = 24,
         /// The cloth's mass per unit of area, as a multiple of the
         /// designed one.
-        cloth_weight: f64 = 1,
+        cloth_weight: f64 = 0.5,
         /// How much the cloth resists a gentle bend, 0 to 1.
         cloth_stiffness: f64 = 0,
         /// How readily the cloth stretches, 0 to 1.
-        cloth_stretch: f64 = 0.03,
+        cloth_stretch: f64 = 0.1,
         /// How much longer the halyard is than the straight line from the
         /// cloth's lower corner to the cleat, as a share of the hoist's
         /// length.
@@ -364,19 +364,19 @@ pub const Settings = struct {
         /// The pole's height in feet and its shaft's diameter in inches.
         /// The flags are 5 by 8 feet and 4 by 6 feet whatever the
         /// pole's height.
-        pole_height: f64 = 17.5,
-        pole_diameter: f64 = 6,
+        pole_height: f64 = 18.5,
+        pole_diameter: f64 = 3,
         /// The shaft's diameter at its top, as a share of `pole_diameter`,
         /// and the share of the pole's height that narrows to it.
         pole_top_diameter: f64 = 0.58,
-        pole_taper: f64 = 0.4,
+        pole_taper: f64 = 0.54,
         /// The ball's diameter, in diameters of the pole.
         finial_scale: f64 = 1.3,
         /// The halyard's diameter as drawn, in inches.
-        halyard_diameter: f64 = 1.5,
+        halyard_diameter: f64 = 0.25,
         /// The gravity that the flag's cloth is under, as a multiple of
         /// the designed one.
-        gravity: f64 = 2,
+        gravity: f64 = 5,
         /// How fast the flag's cloth and the air are simulated, as a
         /// multiple of real time.
         simulation_speed: f64 = 1,
