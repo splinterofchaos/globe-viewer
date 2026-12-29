@@ -73,6 +73,14 @@ system's over those.
 The flagpole, the paper boat shown over water and the crab shown on the
 sea floor are models made by the program itself.
 
+The flags' sizes on the pole are those that the Flagpole Store's flag
+sizing chart (<https://www.flagpolestore.com/flag-sizing-chart/>) gives a
+pole of 35 feet: 5 by 8 feet, with the next size down, 4 by 6 feet, under
+it. The pole's default diameter of 6 inches is within what SportsEdge's
+flagpole catalogue (<https://www.sportsedge.com/wp-content/uploads/Flagpoles.pdf>)
+lists for a pole of that height. The pole itself is drawn half as tall as
+that, so that the flags are large enough to read.
+
 ## Height data
 
 ### Terrain Tiles
