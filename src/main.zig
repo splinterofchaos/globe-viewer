@@ -493,18 +493,17 @@ fn loadCoarseHeights() !void {
 /// Takes the whole height map from its loader in the frame it is ready.
 fn finishLoadingHeights() void {
     const loader = &(app.heights_loader orelse return);
-    // The ground's roughness is small, and goes to the GPU as soon as the
-    // loader's thread has made it.
-    if (loader.thread == null) if (loader.whole) |*whole| if (whole.slope_variance) |chain| {
-        app.renderer.terrain.?.slope_variance = texture.fromHeights(chain);
-        chain.deinit(app.gpa);
-        whole.slope_variance = null;
-    };
     if (loader.poll(sapp.getEnvironment().d3d11, style.upload_bytes_per_frame)) |heights| {
         const terrain = &app.renderer.terrain.?;
         terrain.heights.deinit();
         terrain.heights = heights;
         terrain.missing_levels = 0;
+    }
+    // The ground's roughness, which the loader's thread makes once the
+    // heights are on their way: without it the ground is lit as if smooth.
+    if (loader.takeDerived()) |roughness| {
+        app.renderer.terrain.?.slope_variance = texture.fromHeights(roughness);
+        roughness.deinit(app.gpa);
     }
     if (loader.isOver()) app.heights_loader = null;
 }
