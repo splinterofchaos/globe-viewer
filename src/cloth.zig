@@ -270,7 +270,9 @@ pub const Cloth = struct {
     /// For how long the cloth has been folded flat on itself somewhere
     /// (`folds`), in seconds.
     folded_for: f64 = 0,
-    /// The air about the flag, once it has been set blowing.
+    /// The air about the flag, once it has been set blowing. Of two
+    /// cloths on one halyard only the upper one's is in use
+    /// (`advanceTogether`).
     air: air_zig.Grid = undefined,
     air_started: bool = false,
     /// Motes that the air carries, to show how it moves: where each is
@@ -378,7 +380,9 @@ pub const Cloth = struct {
     /// cleat. To each cloth the other's corner is the end of its own
     /// length of the halyard (its cleat to `upper`, its hook to `lower`),
     /// and the two are relaxed together, turn about, so that each
-    /// relaxation of one has the other's corner where it now is.
+    /// relaxation of one has the other's corner where it now is. Both fly
+    /// in one air, which is `upper`'s and is about the two of them: each
+    /// is in the other's wake, and `upper`'s motes show the air of both.
     pub fn advanceTogether(upper: *Cloth, lower: *Cloth, seconds: f64, hoists: [2]Hoist, shift: Vec3, flies: [2]f64, air: Air, fabric: Fabric) void {
         if (seconds <= 0) return;
         const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
@@ -392,7 +396,14 @@ pub const Cloth = struct {
             var measures: [2]Measures = undefined;
             for (cloths, 0..) |cloth, which| {
                 now[which] = Hoist.between(from[which], hoists[which], share);
-                measures[which] = cloth.begin(step_seconds, now[which], step_shift, flies[which], air, fabric);
+                cloth.carry(step_shift);
+            }
+            const span = [2]Vec3{ now[0].top, now[1].bottom };
+            const fly = @max(flies[0], flies[1]);
+            upper.blow(step_seconds, span, step_shift, fly, air, fabric.weight, &.{ upper, lower });
+            upper.carryMotes(step_seconds, span, step_shift, fly, air);
+            for (cloths, 0..) |cloth, which| {
+                measures[which] = cloth.move(step_seconds, now[which], flies[which], air, fabric, &upper.air);
             }
             for (0..@max(measures[0].relaxations, measures[1].relaxations)) |_| {
                 upper.positions[upper.hook() - 1] = lower.positions[0];
@@ -426,21 +437,33 @@ pub const Cloth = struct {
     /// The start of a step: the air moves on, and the particles move as
     /// the forces on them have them move.
     fn begin(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air, fabric: Fabric) Measures {
+        cloth.carry(shift);
+        const span = [2]Vec3{ hoist.top, hoist.bottom };
+        cloth.blow(seconds, span, shift, fly, air, fabric.weight, &.{cloth});
+        cloth.carryMotes(seconds, span, shift, fly, air);
+        return cloth.move(seconds, hoist, fly, air, fabric, &cloth.air);
+    }
+
+    /// The origin has moved by `shift`: the same places in the air are
+    /// now here.
+    fn carry(cloth: *Cloth, shift: Vec3) void {
+        for (cloth.positions[0..cloth.total()], cloth.previous[0..cloth.total()]) |*position, *was| {
+            position.* -= shift;
+            was.* -= shift;
+        }
+    }
+
+    /// Moves the particles as the forces on them have them move, in the
+    /// air of `grid`, which has been moved on by the step already.
+    fn move(cloth: *Cloth, seconds: f64, hoist: Hoist, fly: f64, air: Air, fabric: Fabric, grid: *const air_zig.Grid) Measures {
         const columns = cloth.columns;
         const rows = cloth.rows;
         const positions = cloth.positions[0..cloth.total()];
         const previous = cloth.previous[0..cloth.total()];
-        // The origin has moved: the same places in the air are now here.
-        for (positions, previous) |*position, *was| {
-            position.* -= shift;
-            was.* -= shift;
-        }
-        cloth.blow(seconds, hoist, shift, fly, air, fabric.weight);
-        cloth.carryMotes(seconds, hoist, shift, fly, air);
 
         var acceleration: [most + halyard_links + 1]Vec3 = undefined;
         @memset(acceleration[0..cloth.total()], air.gravity);
-        cloth.addAirForces(&acceleration, fabric.weight / @max(air.density, 1e-6), seconds);
+        cloth.addAirForces(&acceleration, fabric.weight / @max(air.density, 1e-6), seconds, grid);
 
         // Verlet integration, corrected for a step that differs in length
         // from the last.
@@ -578,11 +601,13 @@ pub const Cloth = struct {
         }
     };
 
-    /// Moves the air about the flag on by a step: the wind blows into it,
-    /// and it goes round the pole, the ground and the cloth.
-    fn blow(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air, weight: f64) void {
+    /// Moves this cloth's air on by a step: the wind blows into it, and it
+    /// goes round the pole, the ground and the `cloths` that fly in it.
+    /// The air is about `span`, the top and the bottom of the hoists of
+    /// them all, and `fly` is the longest of them.
+    fn blow(cloth: *Cloth, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air, weight: f64, cloths: []const *const Cloth) void {
         const speed = math.length(air.wind);
-        const pole = hoist.top - hoist.bottom;
+        const pole = span[0] - span[1];
         const height = math.length(pole);
         const t = cloth.time;
         const upward = math.scale(pole, 1 / height);
@@ -604,9 +629,14 @@ pub const Cloth = struct {
         };
         const wind: air_zig.Wind = .{ .context = &oncoming, .at = Oncoming.at };
         const grid = &cloth.air;
-        const centre = math.scale(hoist.top + hoist.bottom, 0.5);
-        if (!cloth.air_started or grid.size != std.math.clamp(air.cells, air_zig.least_size, air_zig.most_size)) {
-            grid.init(centre, air_edge * (fly + height), air.cells, wind);
+        const centre = math.scale(span[0] + span[1], 0.5);
+        const edge = air_edge * (fly + height);
+        // Anew for a cube of quite another size, as when a second flag is
+        // hoisted under this one; the slack in a halyard is no such change.
+        const cells = std.math.clamp(air.cells, air_zig.least_size, air_zig.most_size);
+        const resized = cloth.air_started and @abs(grid.cell * @as(f64, @floatFromInt(grid.size)) - edge) > 0.2 * edge;
+        if (!cloth.air_started or grid.size != cells or resized) {
+            grid.init(centre, edge, air.cells, wind);
             cloth.air_started = true;
         }
         grid.centre = centre;
@@ -614,16 +644,16 @@ pub const Cloth = struct {
         // Where cloth and air meet, the two share their momentum: the
         // cloth takes from the air the share that its mass is of both.
         const hold = weight / (weight + air.density * air_heft);
-        cloth.obstruct(seconds, shift, air, hold);
+        obstruct(grid, cloths, seconds, shift, air, hold);
         grid.project();
-        cloth.obstruct(seconds, shift, air, hold);
+        obstruct(grid, cloths, seconds, shift, air, hold);
     }
 
     /// Carries the motes along with the air. One that has been carried
     /// for `mote_life`, has left the air about the flag or has met the
     /// ground starts again somewhere in that air.
-    fn carryMotes(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air) void {
-        const centre = math.scale(hoist.top + hoist.bottom, 0.5);
+    fn carryMotes(cloth: *Cloth, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air) void {
+        const centre = math.scale(span[0] + span[1], 0.5);
         const reach = mote_reach * fly;
         const random = cloth.random.random();
         for (&cloth.motes, &cloth.mote_ages) |*mote, *age| {
@@ -648,9 +678,8 @@ pub const Cloth = struct {
         return cloth.air.sample(place);
     }
 
-    /// Imposes the pole, the ground and the cloth on the air.
-    fn obstruct(cloth: *Cloth, seconds: f64, shift: Vec3, air: Air, hold: f64) void {
-        const grid = &cloth.air;
+    /// Imposes the pole, the ground and the cloths on the air.
+    fn obstruct(grid: *air_zig.Grid, cloths: []const *const Cloth, seconds: f64, shift: Vec3, air: Air, hold: f64) void {
         if (air.ground) |normal| {
             // The ground is at rest; the grid is carried over it.
             for (0..grid.cells()) |i| {
@@ -665,19 +694,21 @@ pub const Cloth = struct {
                 if (grid.cellAt(pole.foot + math.scale(pole.top - pole.foot, share))) |i| grid.obstructSolid(i, carried);
             }
         };
-        const columns = cloth.columns;
-        for (0..cloth.rows - 1) |row| {
-            for (0..columns - 1) |column| {
-                const i = row * columns + column;
-                for ([2][3]usize{ .{ i, i + 1, i + columns + 1 }, .{ i, i + columns + 1, i + columns } }) |triangle| {
-                    const a = cloth.positions[triangle[0]];
-                    const b = cloth.positions[triangle[1]];
-                    const c = cloth.positions[triangle[2]];
-                    const area_normal = math.cross(b - a, c - a);
-                    if (math.length(area_normal) < 1e-9) continue;
-                    var velocity: Vec3 = .{ 0, 0, 0 };
-                    for (triangle) |corner| velocity += cloth.positions[corner] - cloth.previous[corner];
-                    grid.obstructSheet(math.scale(a + b + c, 1.0 / 3.0), math.normalize(area_normal), math.scale(velocity, 1 / (3 * cloth.last_step)), hold);
+        for (cloths) |cloth| {
+            const columns = cloth.columns;
+            for (0..cloth.rows - 1) |row| {
+                for (0..columns - 1) |column| {
+                    const i = row * columns + column;
+                    for ([2][3]usize{ .{ i, i + 1, i + columns + 1 }, .{ i, i + columns + 1, i + columns } }) |triangle| {
+                        const a = cloth.positions[triangle[0]];
+                        const b = cloth.positions[triangle[1]];
+                        const c = cloth.positions[triangle[2]];
+                        const area_normal = math.cross(b - a, c - a);
+                        if (math.length(area_normal) < 1e-9) continue;
+                        var velocity: Vec3 = .{ 0, 0, 0 };
+                        for (triangle) |corner| velocity += cloth.positions[corner] - cloth.previous[corner];
+                        grid.obstructSheet(math.scale(a + b + c, 1.0 / 3.0), math.normalize(area_normal), math.scale(velocity, 1 / (3 * cloth.last_step)), hold);
+                    }
                 }
             }
         }
@@ -866,7 +897,7 @@ pub const Cloth = struct {
     }
 
     /// The air's push on each triangle, shared among its corners.
-    fn addAirForces(cloth: *const Cloth, acceleration: *[most + halyard_links + 1]Vec3, weight: f64, seconds: f64) void {
+    fn addAirForces(cloth: *const Cloth, acceleration: *[most + halyard_links + 1]Vec3, weight: f64, seconds: f64, grid: *const air_zig.Grid) void {
         // What the air does to each particle, and the rate (per second)
         // at which it brings the particle to its own velocity.
         var pushes: [most]Vec3 = @splat(.{ 0, 0, 0 });
@@ -899,8 +930,8 @@ pub const Cloth = struct {
                     // The air a little way off either face: at the cloth
                     // itself the air has been made to move with the cloth.
                     const centre = math.scale(a + b + c, 1.0 / 3.0);
-                    const off = math.scale(normal, 1.5 * cloth.air.cell);
-                    const moving = math.scale(cloth.air.sample(centre + off) + cloth.air.sample(centre - off), 0.5);
+                    const off = math.scale(normal, 1.5 * grid.cell);
+                    const moving = math.scale(grid.sample(centre + off) + grid.sample(centre - off), 0.5);
                     const relative = moving - velocity;
                     const face_on = math.dot(relative, normal);
                     const push = math.scale(normal, face_on * pressure) + math.scale(relative - math.scale(normal, face_on), skin_friction);
