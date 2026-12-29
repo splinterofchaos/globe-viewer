@@ -348,6 +348,8 @@ const CursorShadow = struct {
     u: [4]f32 = @splat(0),
     v: [4]f32 = @splat(0),
     w: [4]f32 = @splat(0),
+    x: [4]f32 = @splat(0),
+    y: [4]f32 = @splat(0),
 };
 
 /// The side of the cursor's shadow map, in pixels; matches
@@ -361,8 +363,11 @@ const shadow_map_size = 1024;
 const cursor_shadow_softness = 0.03;
 const shadow_narrowest = 0.015;
 /// How much higher than the ground the cursor must be to shade it, in
-/// pixels: the shadow map's heights are only so exact.
-const shadow_bias = 0.75;
+/// pixels: the shadow map's heights are only so exact. The map holds
+/// 32-bit floats to keep this small. With 16-bit ones a height of some
+/// hundreds of pixels is exact to half a pixel, and the bias that hid
+/// that left a lit strip of water along a hull.
+const shadow_bias = 0.1;
 
 /// Builds the grid of points that the sea floor is drawn with: one every
 /// `style.sea_mesh_cell_deg` degrees of longitude and latitude, joined into
@@ -570,7 +575,7 @@ pub const Renderer = struct {
         cursor_shadow.layout.attrs[shd.ATTR_cursor_shadow_color0] = .{ .format = .UBYTE4N, .offset = @offsetOf(Vertex, "color") };
         cursor_shadow.depth.pixel_format = .NONE;
         cursor_shadow.colors[0] = .{
-            .pixel_format = .RG16F,
+            .pixel_format = .RG32F,
             .blend = .{
                 .enabled = true,
                 .src_factor_rgb = .ONE,
@@ -588,7 +593,7 @@ pub const Renderer = struct {
             .usage = .{ .color_attachment = true },
             .width = shadow_map_size,
             .height = shadow_map_size,
-            .pixel_format = .RG16F,
+            .pixel_format = .RG32F,
             .sample_count = 1,
         });
 
@@ -730,18 +735,15 @@ pub const Renderer = struct {
         bindings.samplers[shd.SMP_caster_sampler] = r.cursor_sampler;
         sg.applyPipeline(r.cursor_shadow_pipeline);
         sg.applyBindings(bindings);
-        // As it is drawn, then made taller: see the cursor_shadow program.
-        for ([2]f64{ 1, taller }) |times| {
-            const params: shd.CursorShadowVsParams = .{
-                .across = math.toFloat4(u_axis, u_offset),
-                .along = math.toFloat4(v_axis, v_offset),
-                .toward = math.toFloat4(light, height_offset),
-                .taller = math.toFloat4(cursor.tall, narrow(times - 1)),
-                .target = .{ if (sg.queryFeatures().origin_top_left) -1 else 1, 0, 0, 0 },
-            };
-            sg.applyUniforms(shd.UB_cursor_shadow_vs_params, sg.asRange(&params));
-            sg.draw(0, count, 1);
-        }
+        const params: shd.CursorShadowVsParams = .{
+            .across = math.toFloat4(u_axis, u_offset),
+            .along = math.toFloat4(v_axis, v_offset),
+            .toward = math.toFloat4(light, height_offset),
+            .taller = math.toFloat4(cursor.tall, narrow(taller - 1)),
+            .target = .{ if (sg.queryFeatures().origin_top_left) -1 else 1, 0, 0, 0 },
+        };
+        sg.applyUniforms(shd.UB_cursor_shadow_vs_params, sg.asRange(&params));
+        sg.draw(0, count, 1);
         sg.endPass();
 
         // The land and sea look the map up by a point's offset from the
@@ -752,6 +754,13 @@ pub const Renderer = struct {
             .u = math.toFloat4(space.toWorld(u_axis), u_offset),
             .v = math.toFloat4(space.toWorld(v_axis), v_offset),
             .w = math.toFloat4(space.toWorld(light), height_offset),
+            // gl_FragCoord's y runs down the screen where the first row
+            // of a texture is its top.
+            .x = math.toFloat4(space.x, cursor.pointer[0] + 0.5),
+            .y = if (sg.queryFeatures().origin_top_left)
+                math.toFloat4(-space.y, cursor.pointer[1] + 0.5)
+            else
+                math.toFloat4(space.y, narrow(frame.height) - cursor.pointer[1] - 0.5),
         };
     }
 
@@ -974,6 +983,8 @@ pub const Renderer = struct {
                 .cursor_u = cursor.u,
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
+                .cursor_x = cursor.x,
+                .cursor_y = cursor.y,
                 .tint = .{ 0, 0, 0, 0 },
                 .picture = .{ picture_share, tile_grid[0], tile_grid[1], tile_grid[2] },
                 .graticule_color = graticule_over_land.lines,
@@ -1088,6 +1099,8 @@ pub const Renderer = struct {
                 .cursor_u = cursor.u,
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
+                .cursor_x = cursor.x,
+                .cursor_y = cursor.y,
             };
 
             if (sea_mesh) {
@@ -1221,6 +1234,8 @@ pub const Renderer = struct {
                 .cursor_u = cursor.u,
                 .cursor_v = cursor.v,
                 .cursor_w = cursor.w,
+                .cursor_x = cursor.x,
+                .cursor_y = cursor.y,
             };
             sg.applyPipeline(if (names.drape) r.draped_label_pipeline else r.label_pipeline);
             sg.applyBindings(bindings);

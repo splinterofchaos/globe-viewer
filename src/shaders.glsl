@@ -440,6 +440,10 @@ float height_over_pole(vec2 uv, float level, float pixel) {
 //                the tip in pixels, in the world's axes
 // cursor_w:      the same for the point's height toward the lamp, in pixels
 //                above the lowest the map holds
+// cursor_x, cursor_y: xyz = where a fragment one pixel further along
+//                gl_FragCoord's x and y is drawn from, in the world's axes
+//                (the cursor is drawn without perspective); w = the
+//                middle of the hot spot's pixel, in gl_FragCoord's terms
 // `uv` is sphere_uv(point); `light` points toward the lamp.
 const int CURSOR_SEARCH_SAMPLES = 24;
 const int CURSOR_SHADOW_SAMPLES = 32;
@@ -476,8 +480,25 @@ float cursor_light(vec3 point, vec2 uv, vec3 light, vec4 terrain) {
     }
 
     // The ground's place in the shadow map, and its height toward the lamp.
+    // The cursor is drawn without perspective on a flat map: on the
+    // plane that touches the globe at the tip, and what lies on that
+    // plane is drawn where it lies. So the ground is put where the cursor
+    // has it: as many pixels to the side of the tip as this fragment is
+    // on the screen, and on that plane, raised by as much as the ground
+    // is higher than at the tip. Left on the globe, which falls away
+    // beneath that plane and is seen in perspective, the ground would be
+    // some pixels from where the cursor meets it, and the lamp would
+    // light the water between a hull and its shadow.
     vec3 ground = point * ground_radius(terrain_height(uv, terrain.z), terrain);
-    vec3 from_tip = (ground - tip) / (distance(tip, eye) * cursor_ray.w);
+    float pixel = distance(tip, eye) * cursor_ray.w;
+    vec3 from_tip = (ground - tip) / pixel;
+    vec3 up = normalize(tip);
+    float facing = dot(up, cursor_ray.xyz);
+    if (facing < -0.05) {
+        vec3 aside = (gl_FragCoord.x - cursor_x.w) * cursor_x.xyz + (gl_FragCoord.y - cursor_y.w) * cursor_y.xyz;
+        float raised = (length(ground) - length(tip)) / pixel;
+        from_tip = aside + cursor_ray.xyz * ((raised - dot(up, aside)) / facing);
+    }
     vec2 at = vec2(dot(cursor_u.xyz, from_tip) + cursor_u.w, dot(cursor_v.xyz, from_tip) + cursor_v.w);
     if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) return 1.0;
     float clear_above = dot(cursor_w.xyz, from_tip) + cursor_w.w + cursor_ground.w;
@@ -852,6 +873,8 @@ layout(binding=0) uniform sphere_params {
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
+    vec4 cursor_x;
+    vec4 cursor_y;
 };
 layout(binding=1) uniform texture2D heights;        // land heights and sea depths
 layout(binding=2) uniform texture2D highest_ground; // see highest_ground.zig
@@ -1099,6 +1122,8 @@ layout(binding=1) uniform fill_fs_params {
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
+    vec4 cursor_x;
+    vec4 cursor_y;
     // The fill is painted in rgb instead of its own colour, as far as a
     // says: a region's colour fades in from its country's.
     vec4 tint;
@@ -1360,6 +1385,8 @@ layout(binding=1) uniform label_fs_params {
     vec4 cursor_u;
     vec4 cursor_v;
     vec4 cursor_w;
+    vec4 cursor_x;
+    vec4 cursor_y;
 };
 layout(binding=12) uniform texture2D label_ground_heights;
 layout(binding=1) uniform texture2D label_highest_ground; // see highest_ground.zig
@@ -1649,10 +1676,11 @@ void main() {
 // cursor_light() reads: red is how much of the lamp's ray the cursor
 // covers, and green is that times the height at which it does. Where the
 // cursor is on a ray more than once the map keeps the highest (the
-// pipeline blends by taking the maximum). The cursor is drawn twice: as
-// it is, and made taller ("Shadow exaggeration"). Made taller alone, what
-// overhangs the map (a boat's bow) is lifted clear of it, and the light
-// would pass beneath.
+// pipeline blends by taking the maximum). The cursor is drawn once, made
+// taller ("Shadow exaggeration"): on the flat map that is the shadow the
+// cursor as drawn would cast under a lamp that many times lower, a shear
+// of its true shadow, so it stays joined to the cursor where the cursor
+// meets the map.
 
 @vs cursor_shadow_vs
 layout(binding=0) uniform cursor_shadow_vs_params {
