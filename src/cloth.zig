@@ -8,10 +8,11 @@
 //! satisfied by relaxation (Gauss-Seidel projection), which is Jakobsen's
 //! scheme. One column of the grid is the hoist, and no particle of the
 //! cloth is fixed: it hangs from the halyard, a rope of the same
-//! particles and constraints. A short length of it runs from a hook at
-//! the top of the pole to the hoist's upper corner, and a chain of links
-//! from the hoist's lower corner down to a cleat. The halyard has some
-//! slack, and the wind draws it and the hoist off the pole in an arc.
+//! particles and constraints, which is one line from a hook at the top of
+//! the pole down to a cleat. The line runs beside the hoist, and the hoist
+//! is made fast to it at its two corners (`hoist_ties`); the hoist is
+//! free of it between them. The halyard has
+//! some slack, and the wind draws it and the hoist off the pole in an arc.
 //!
 //! The structural and shear constraints keep distances. The flexion
 //! constraint does not: it draws each particle toward the midpoint of its
@@ -68,6 +69,13 @@ pub const most_rows = 61;
 const most = most_columns * most_rows;
 /// How many links the halyard below the cloth is a chain of.
 const halyard_links = 8;
+/// The places at which the hoist is made fast to the halyard, spread
+/// evenly from its upper corner to its lower one.
+const hoist_ties = 2;
+/// The cloth's particles and the halyard's: a particle of the halyard
+/// beside each row of the cloth but the first and the last, where the
+/// cloth's corner is that particle; the links below; and the hook.
+const most_particles = most + (most_rows - 2) + halyard_links + 1;
 /// The grid the constants below were chosen for.
 const designed_columns = 13;
 const designed_rows = 9;
@@ -260,9 +268,9 @@ pub const Cloth = struct {
     rows: usize,
     /// Row by row from the top, each from the hoist outward: `columns *
     /// rows` of them.
-    positions: [most + halyard_links + 1]Vec3,
+    positions: [most_particles]Vec3,
     /// Where each particle was one step ago.
-    previous: [most + halyard_links + 1]Vec3,
+    previous: [most_particles]Vec3,
     hoist: Hoist,
     /// The length of the last step, which the velocities are measured over.
     last_step: f64 = longest_step,
@@ -301,7 +309,8 @@ pub const Cloth = struct {
                 cloth.positions[row * cloth.columns + column] = cloth.onHoist(hoist, row) + math.scale(fly_direction, along);
             }
         }
-        for (cloth.positions[cloth.count()..cloth.hook()], 1..) |*position, link| {
+        for (1..cloth.rows - 1) |row| cloth.positions[cloth.rope(row)] = cloth.onHoist(hoist, row);
+        for (cloth.positions[cloth.links()..cloth.hook()], 1..) |*position, link| {
             position.* = hoist.bottom + math.scale(hoist.cleat - hoist.bottom, @as(f64, @floatFromInt(link)) / halyard_links);
         }
         cloth.positions[cloth.hook()] = hoist.hook;
@@ -314,10 +323,30 @@ pub const Cloth = struct {
     }
 
     /// The cloth's particles and the halyard's, which follow them: the
-    /// halyard's links from the cloth's lower corner down, the last at the
-    /// cleat.
+    /// halyard beside the hoist (`rope`), its links from the cloth's lower
+    /// corner down, the last at the cleat, and the hook.
     fn total(cloth: *const Cloth) usize {
-        return cloth.count() + halyard_links + 1;
+        return cloth.links() + halyard_links + 1;
+    }
+
+    /// The halyard's particle beside a row of the cloth. At the first row
+    /// and the last it is the cloth's own corner.
+    fn rope(cloth: *const Cloth, row: usize) usize {
+        if (row == 0) return 0;
+        if (row == cloth.rows - 1) return cloth.lowerCorner();
+        return cloth.count() + row - 1;
+    }
+
+    /// The first of the halyard's links below the cloth.
+    fn links(cloth: *const Cloth) usize {
+        return cloth.count() + cloth.rows - 2;
+    }
+
+    /// The halyard where it runs beside the hoist, from the cloth's upper
+    /// corner to its lower one: `rows` points, in `points`.
+    pub fn hoistRope(cloth: *const Cloth, points: *[most_rows]Vec3) []const Vec3 {
+        for (0..cloth.rows) |row| points[row] = cloth.positions[cloth.rope(row)];
+        return points[0..cloth.rows];
     }
 
     /// The last particle of all: the hook at the top of the pole, which
@@ -341,7 +370,7 @@ pub const Cloth = struct {
     pub fn halyard(cloth: *const Cloth) [halyard_links + 1]Vec3 {
         var points: [halyard_links + 1]Vec3 = undefined;
         points[0] = cloth.positions[cloth.lowerCorner()];
-        @memcpy(points[1..], cloth.positions[cloth.count()..cloth.hook()]);
+        @memcpy(points[1..], cloth.positions[cloth.links()..cloth.hook()]);
         return points;
     }
 
@@ -461,7 +490,7 @@ pub const Cloth = struct {
         const positions = cloth.positions[0..cloth.total()];
         const previous = cloth.previous[0..cloth.total()];
 
-        var acceleration: [most + halyard_links + 1]Vec3 = undefined;
+        var acceleration: [most_particles]Vec3 = undefined;
         @memset(acceleration[0..cloth.total()], air.gravity);
         cloth.addAirForces(&acceleration, fabric.weight / @max(air.density, 1e-6), seconds, grid);
 
@@ -521,11 +550,18 @@ pub const Cloth = struct {
                     if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, down, gentle_bend);
                 }
             }
-            // The halyard: from the hook to the cloth's upper corner, and
-            // a chain from its lower corner to the cleat.
+            // The halyard: from the hook to the cloth's upper corner,
+            // beside the hoist, which is made fast to it at the ties, and
+            // a chain from the cloth's lower corner to the cleat.
             cloth.constrain(cloth.hook(), 0, math.length(hoist.hook - hoist.top), 1);
+            for (0..rows - 1) |row| cloth.constrain(cloth.rope(row), cloth.rope(row + 1), down, 1);
+            for (1..hoist_ties - 1) |tie| {
+                const row = tie * (rows - 1) / (hoist_ties - 1);
+                if (row == 0 or row == rows - 1) continue;
+                cloth.constrain(cloth.rope(row), row * columns, 0, 1);
+            }
             var upper = cloth.lowerCorner();
-            for (cloth.count()..cloth.hook()) |lower| {
+            for (cloth.links()..cloth.hook()) |lower| {
                 cloth.constrain(upper, lower, link, 1);
                 upper = lower;
             }
@@ -822,7 +858,7 @@ pub const Cloth = struct {
     }
 
     /// Keeps the line that the cloth hangs on from stretching: the
-    /// halyard and, between its two lengths, the hoist. Each particle on
+    /// halyard, from the hook past the hoist to the cleat. Each particle on
     /// it is kept no further from the hook than the line is long between
     /// them, and no further from the cleat (long-range attachments).
     /// Relaxing the links one by one leaves a line of many links
@@ -837,7 +873,7 @@ pub const Cloth = struct {
             const past = onward orelse continue;
             for (0..cloth.rows + halyard_links - 1) |nth| {
                 const on_hoist = nth < cloth.rows;
-                const i = if (on_hoist) nth * cloth.columns else cloth.count() + nth - cloth.rows;
+                const i = if (on_hoist) cloth.rope(nth) else cloth.links() + nth - cloth.rows;
                 const from_hook = if (on_hoist) upper + down * @as(f64, @floatFromInt(nth)) else upper + hoist_length + link * @as(f64, @floatFromInt(nth - cloth.rows + 1));
                 const reach = past.length + (if (which == 0) from_hook else whole - from_hook);
                 const out = cloth.positions[i] - past.end;
@@ -847,7 +883,7 @@ pub const Cloth = struct {
         }
         for (0..cloth.rows + halyard_links - 1) |nth| {
             const on_hoist = nth < cloth.rows;
-            const i = if (on_hoist) nth * cloth.columns else cloth.count() + nth - cloth.rows;
+            const i = if (on_hoist) cloth.rope(nth) else cloth.links() + nth - cloth.rows;
             const from_hook = if (on_hoist) upper + down * @as(f64, @floatFromInt(nth)) else upper + hoist_length + link * @as(f64, @floatFromInt(nth - cloth.rows + 1));
             for (ends, [2]f64{ from_hook, whole - from_hook }) |end, reach| {
                 const out = cloth.positions[i] - end;
@@ -897,7 +933,7 @@ pub const Cloth = struct {
     }
 
     /// The air's push on each triangle, shared among its corners.
-    fn addAirForces(cloth: *const Cloth, acceleration: *[most + halyard_links + 1]Vec3, weight: f64, seconds: f64, grid: *const air_zig.Grid) void {
+    fn addAirForces(cloth: *const Cloth, acceleration: *[most_particles]Vec3, weight: f64, seconds: f64, grid: *const air_zig.Grid) void {
         // What the air does to each particle, and the rate (per second)
         // at which it brings the particle to its own velocity.
         var pushes: [most]Vec3 = @splat(.{ 0, 0, 0 });

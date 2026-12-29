@@ -611,6 +611,13 @@ pub const Actor = struct {
                 for (cloths, pictures, 0..) |flown, picture, which| {
                     const cloth = flown orelse continue;
                     addCloth(mesh, cloth, (picture orelse continue).uv);
+                    // The halyard is one line: beside the hoist, and on
+                    // down to the next flag or the cleat.
+                    var beside: [cloth_zig.most_rows]Vec3 = undefined;
+                    const rope = cloth.hoistRope(&beside);
+                    for (rope[0 .. rope.len - 1], rope[1..]) |from, to| {
+                        mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
+                    }
                     const halyard = cloth.halyard();
                     for (halyard[0 .. halyard.len - 1], halyard[1..]) |from, to| {
                         mesh.tube(from, to, halyard_radius, halyard_radius, 4, halyard_color);
