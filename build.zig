@@ -1,5 +1,6 @@
 //! zig build            build the app into zig-out/bin (with its assets beside it)
 //! zig build run        build and run it
+//! zig build run-live   build it and run a copy from a temporary folder, so that it can be rebuilt as it runs
 //! zig build test       run the unit tests
 //! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
 //!                      and the regions' endonyms in data/wikidata
@@ -112,6 +113,17 @@ pub fn build(b: *std.Build) !void {
     run.setCwd(b.path("."));
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run the globe").dependOn(&run.step);
+
+    // The same from a copy, so that the build can go on replacing the
+    // app's own file while it runs: for `zig build --watch`.
+    const run_live = b.addSystemCommand(&.{ "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File" });
+    run_live.addFileArg(b.path("tools/run_live.ps1"));
+    run_live.addArg(b.getInstallPath(.bin, exe.out_filename));
+    if (b.args) |args| run_live.addArgs(args);
+    run_live.step.dependOn(b.getInstallStep());
+    run_live.setCwd(b.path("."));
+    run_live.has_side_effects = true;
+    b.step("run-live", "Run a copy of the globe from a temporary folder, which leaves its file free to be rebuilt").dependOn(&run_live.step);
 
     // The parts with unit tests; none needs a window.
     const test_step = b.step("test", "Run the unit tests");
