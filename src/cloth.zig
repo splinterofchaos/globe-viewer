@@ -789,7 +789,10 @@ pub const Cloth = struct {
         }
         if (air.pole) |pole| if (air.pole_obstructs) {
             const carried = math.scale(shift, 1 / seconds);
-            const steps: usize = @intFromFloat(@ceil(2 * math.length(pole.top - pole.foot) / grid.cell));
+            // No more steps than cross the cube, whatever the pole and the cell are.
+            const across = 4 * @as(f64, @floatFromInt(grid.size));
+            const wanted = @ceil(2 * math.length(pole.top - pole.foot) / grid.cell);
+            const steps: usize = @intFromFloat(if (std.math.isNan(wanted)) across else std.math.clamp(wanted, 1, across));
             for (0..steps + 1) |step_along| {
                 const share = @as(f64, @floatFromInt(step_along)) / @as(f64, @floatFromInt(steps));
                 if (grid.cellAt(pole.foot + math.scale(pole.top - pole.foot, share))) |i| grid.obstructSolid(i, carried);
@@ -861,7 +864,14 @@ pub const Cloth = struct {
         }.bucketOf;
         const cellOf = struct {
             fn cellOf(position: Vec3, size: f64) Cell {
-                return .{ @intFromFloat(@floor(position[0] / size)), @intFromFloat(@floor(position[1] / size)), @intFromFloat(@floor(position[2] / size)) };
+                // A particle that has flown off, or whose place is not a
+                // number, is in the outermost cell and not out of range.
+                var cell: Cell = undefined;
+                inline for (0..3) |axis| {
+                    const whole = @floor(position[axis] / size);
+                    cell[axis] = if (std.math.isNan(whole)) 0 else @intFromFloat(std.math.clamp(whole, -1e9, 1e9));
+                }
+                return cell;
             }
         }.cellOf;
 

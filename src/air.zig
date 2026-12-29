@@ -99,7 +99,8 @@ pub const Grid = struct {
         var low: [3]usize = undefined;
         var along: [3]f32 = undefined;
         inline for (0..3) |axis| {
-            const clamped = std.math.clamp(cell[axis], 0, size - 1.001);
+            // A place that is not a number has the air of the cube's corner.
+            const clamped = if (std.math.isNan(cell[axis])) 0 else std.math.clamp(cell[axis], 0, size - 1.001);
             low[axis] = @intFromFloat(clamped);
             along[axis] = @floatCast(clamped - @floor(clamped));
         }
@@ -224,7 +225,8 @@ pub const Grid = struct {
         const size: f64 = @floatFromInt(grid.size);
         const half: Vec3 = @splat(size * 0.5);
         const cell = math.scale(at - grid.centre, 1 / grid.cell) + half;
-        inline for (0..3) |axis| if (cell[axis] < 0 or cell[axis] >= size) return null;
+        // A place that is not a number is outside it too.
+        inline for (0..3) |axis| if (!(cell[axis] >= 0 and cell[axis] < size)) return null;
         return grid.index(@intFromFloat(cell[0]), @intFromFloat(cell[1]), @intFromFloat(cell[2]));
     }
 
