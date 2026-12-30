@@ -224,6 +224,10 @@ const App = struct {
 
     /// Cursor position in framebuffer pixels, or null when outside the window.
     mouse: ?[2]f64 = null,
+    /// Where the cursor has been locked with the L key, in framebuffer
+    /// pixels: the app's own cursor stays there, wherever the mouse goes,
+    /// until the next press of a mouse button on the window or of L.
+    cursor_locked: ?[2]f64 = null,
     /// While dragging, the globe point that was grabbed.
     grabbed: ?math.Vec3 = null,
     /// Rotation speed in radians per second, carried on after a drag is released.
@@ -967,6 +971,13 @@ fn saveSettings() void {
 fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
     const event = event_ptr.*;
     if (event.type == .KEY_DOWN and !isPlusKey(event)) app.plus_key_pasted = false;
+    // A press of a mouse button takes a locked cursor up again, and does
+    // nothing else.
+    if (event.type == .MOUSE_DOWN and app.cursor_locked != null) {
+        app.cursor_locked = null;
+        app.mouse = .{ event.mouse_x, event.mouse_y };
+        return;
+    }
     switch (event.type) {
         .MOUSE_DOWN => if (event.mouse_button == .LEFT) {
             app.mouse = .{ event.mouse_x, event.mouse_y };
@@ -1129,6 +1140,11 @@ fn globeKey(event: sapp.Event) void {
                 flip(&app.settings.config.always_on_top);
                 applyAlwaysOnTop();
             },
+            .L => if (!with_ctrl_or_alt) {
+                app.cursor_locked = if (app.cursor_locked == null) app.mouse else null;
+                app.grabbed = null;
+                app.pressed_at = null;
+            },
             else => {},
         },
     }
@@ -1278,7 +1294,7 @@ fn mousePixels() ?[2]f32 {
         }
         return .{ @floatCast(at[0]), @floatCast(at[1]) };
     }
-    const mouse = app.mouse orelse return null;
+    const mouse = app.cursor_locked orelse app.mouse orelse return null;
     return .{ @floatCast(mouse[0]), @floatCast(mouse[1]) };
 }
 
@@ -1515,7 +1531,9 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
         }
     }
     const pointer = pointerOnGlobe();
-    sapp.showMouse(app.cursor_model == null or pointer == null);
+    // The mouse itself is seen while the app's cursor is locked in its
+    // place, since it is then somewhere else.
+    sapp.showMouse(app.cursor_model == null or pointer == null or app.cursor_locked != null);
     const at = pointer orelse {
         app.cursor_actor.forget();
         return null;

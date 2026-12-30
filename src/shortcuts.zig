@@ -23,6 +23,8 @@ const list = [_]Shortcut{
     .{ .keys = "T", .does = "Terrain lighting" },
     .{ .keys = "B", .does = "Borders and coastlines" },
     .{ .keys = "P", .does = "Pin the window on top" },
+    .{ .keys = "L", .does = "Lock the cursor in place" },
+    .{ .keys = "Click", .does = "Release a locked cursor" },
     .{ .keys = "Right click", .does = "Leave country" },
     .{ .keys = "Esc", .does = "Close, leave country, quit" },
 };
