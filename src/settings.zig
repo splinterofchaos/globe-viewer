@@ -531,11 +531,13 @@ const packaged = @embedFile("default_settings.json");
 
 /// The settings that the packaged file does not give, whatever it says,
 /// since it is a file saved from one user's program: whose home it is,
-/// the country that was entered, the air shown about the flag, the
-/// buttons hidden, and the frame rate shown. Each is the name of a member
-/// of `Settings` and of a member of that, if any.
+/// the country that was entered, the language of the names (English, as
+/// `Settings` has it), the air shown about the flag, the buttons hidden,
+/// and the frame rate shown. Each is the name of a member of `Settings`
+/// and of a member of that, if any.
 const never_packaged = [_][2][]const u8{
     .{ "last_entered", "" },
+    .{ "names", "display_name" },
     .{ "cursor", "home_country" },
     .{ "cursor", "show_air" },
     .{ "config", "hide_ui" },
@@ -654,7 +656,7 @@ test "a settings file is read over the packaged one, member by member" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const under =
-        \\{"cursor": {"size": 7, "wind": 2, "show_air": true, "home_country": "FRA"}, "config": {"zoom_speed": 2, "hide_ui": true}, "last_entered": "FR"}
+        \\{"cursor": {"size": 7, "wind": 2, "show_air": true, "home_country": "FRA"}, "config": {"zoom_speed": 2, "hide_ui": true}, "names": {"display_name": "endonym"}, "last_entered": "FR"}
     ;
     const got = try parseOver(arena, under, "{\"cursor\": {\"wind\": 5}}");
     try std.testing.expectEqual(@as(f64, 7), got.cursor.size);
@@ -672,6 +674,7 @@ test "a settings file is read over the packaged one, member by member" {
     try std.testing.expectEqual(plain.cursor.size, alone.cursor.size);
     try std.testing.expectEqual(@as(f64, 5), alone.cursor.wind);
     try std.testing.expect(!got.config.show_fps);
+    try std.testing.expectEqual(Settings.Names.DisplayName.english, got.names.display_name);
     // A member that cannot be read is as packaged, and the others are read.
     const partly = try parseOver(arena, under, "{\"cursor\": {\"wind\": \"strong\"}, \"config\": {\"zoom_speed\": 3}}");
     try std.testing.expectEqual(@as(f64, 2), partly.cursor.wind);
