@@ -132,7 +132,7 @@ const air_edge = 2.0;
 /// this is.
 const lightest = 0.25;
 /// The mass of the air that meets a piece of cloth, as a multiple of
-/// that piece's mass, for cloth of a "Cloth weight" of 1 in air of an
+/// that piece's mass, for cloth of a "Cloth, Weight" of 1 in air of an
 /// "Air density" of 1.
 const air_heft = 100.0;
 /// The natural logarithm of how many times its own speed the wind

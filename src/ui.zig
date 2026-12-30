@@ -554,8 +554,11 @@ pub const Column = struct {
     changed: bool = false,
     /// While a subsection's contents are laid out: where they began, and
     /// `visible` as it was outside the subsection.
-    subsection_top: f32 = 0,
-    outside_subsection: Rect = .{},
+    /// The open subsections that are being laid out, the outermost
+    /// first: where the contents of each began, and what was visible
+    /// outside it.
+    subsections: [most_nested]struct { top: f32, outside: Rect } = undefined,
+    nested: usize = 0,
 
     const row_height = 40;
     const number_box_width = 92;
@@ -570,12 +573,16 @@ pub const Column = struct {
     const color_strip_height = 14;
     const line_height = 24;
     const subsection_height = 38;
+    const most_nested = 4;
+    /// How far the title of a subsection within another is set in.
+    const nested_indent = 14;
     /// Higher is snappier; see `ease`.
     const subsection_speed = 16;
 
     /// The title of a collapsible group of controls; a click on it opens or
     /// shuts the group. When this returns true, lay the group's controls
-    /// out and then call `endSubsection`. Subsections do not nest.
+    /// out and then call `endSubsection`. One may be within another,
+    /// `most_nested` deep.
     pub fn beginSubsection(c: *Column, title: []const u8, state: *Subsection) bool {
         const s = c.scale;
         const row = c.take(subsection_height);
@@ -584,14 +591,15 @@ pub const Column = struct {
         ease(&state.openness, if (state.open) 1 else 0, subsection_speed, c.dt);
 
         c.canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
-        drawArrow(c.canvas, .{ row.x + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
-        c.canvas.textInRow(.{ .x = row.x + 22 * s, .y = row.y, .w = row.w - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
-        if (state.openness == 0) return false;
+        const indent = nested_indent * s * @as(f32, @floatFromInt(c.nested));
+        drawArrow(c.canvas, .{ row.x + indent + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
+        c.canvas.textInRow(.{ .x = row.x + indent + 22 * s, .y = row.y, .w = row.w - indent - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
+        if (state.openness == 0 or c.nested == most_nested) return false;
 
         // The contents are laid out whole and clipped to the share of
         // their height that is open so far.
-        c.subsection_top = c.y;
-        c.outside_subsection = c.visible;
+        c.subsections[c.nested] = .{ .top = c.y, .outside = c.visible };
+        c.nested += 1;
         const shown: Rect = .{ .x = c.visible.x, .y = c.y, .w = c.visible.w, .h = state.openness * state.height };
         c.visible = shown.intersect(c.visible);
         c.canvas.setClip(c.visible);
@@ -600,9 +608,11 @@ pub const Column = struct {
 
     pub fn endSubsection(c: *Column, state: *Subsection) void {
         _ = c.take(8);
-        state.height = c.y - c.subsection_top;
-        c.y = c.subsection_top + state.openness * state.height;
-        c.visible = c.outside_subsection;
+        c.nested -= 1;
+        const within = c.subsections[c.nested];
+        state.height = c.y - within.top;
+        c.y = within.top + state.openness * state.height;
+        c.visible = within.outside;
         c.canvas.setClip(c.visible);
     }
 

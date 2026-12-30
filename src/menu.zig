@@ -31,6 +31,33 @@ const Group = enum { map, regions, cities, calligraphy, terrain, graticule, grap
 const group_count = @typeInfo(Group).@"enum".fields.len;
 const group_titles = [group_count][]const u8{ "Map", "Regions", "Cities", "Calligraphy", "Terrain", "Graticule", "Graphics" };
 
+/// The subsections within Display's groups: Cities has `markers`,
+/// Calligraphy `fonts`, `style` and `fitting`, Graticule `circles` and
+/// Graphics `lighting`.
+const Inner = enum { markers, fonts, style, fitting, circles, lighting };
+const inner_count = @typeInfo(Inner).@"enum".fields.len;
+const Inners = [inner_count]ui.Subsection;
+
+/// The subsection of that title within one of Display's groups; see
+/// `ui.Column.beginSubsection`.
+fn beginInner(column: *ui.Column, inners: *Inners, inner: Inner, title: []const u8) bool {
+    return column.beginSubsection(title, &inners[@intFromEnum(inner)]);
+}
+
+fn endInner(column: *ui.Column, inners: *Inners, inner: Inner) void {
+    column.endSubsection(&inners[@intFromEnum(inner)]);
+}
+
+/// The subsections of Cursor, for the model's flag and the air it flies in.
+const CursorGroup = enum { pole, halyard, cloth, wind, air, simulation };
+const cursor_group_count = @typeInfo(CursorGroup).@"enum".fields.len;
+const cursor_group_titles = [cursor_group_count][]const u8{ "Pole", "Halyard", "Cloth", "Wind", "Air particles", "Simulation" };
+
+/// The subsections of Search.
+const SearchGroup = enum { flight, arrival, matches };
+const search_group_count = @typeInfo(SearchGroup).@"enum".fields.len;
+const search_group_titles = [search_group_count][]const u8{ "Flight", "Arrival", "Matches" };
+
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
 pub const margin = 12;
@@ -127,6 +154,11 @@ pub const Menu = struct {
 
     scroll: [section_count]ui.Scroll = @splat(.{}),
     groups: [group_count]ui.Subsection = @splat(.{}),
+    inners: Inners = @splat(.{}),
+    cursor_groups: [cursor_group_count]ui.Subsection = @splat(.{}),
+    search_groups: [search_group_count]ui.Subsection = @splat(.{}),
+    /// Config's subsection of the files the program keeps.
+    files_group: ui.Subsection = .{},
     /// The open dropdown's list and the hover hint, drawn over the panel.
     overlay: ui.Overlay = .{},
     /// The number field being typed into or scrubbed. The app sends the
@@ -292,10 +324,10 @@ pub const Menu = struct {
                 .number_entry = &menu.number_entry,
             };
             switch (section) {
-                .display => displaySection(&column, settings, lists, &menu.groups),
-                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists),
+                .display => displaySection(&column, settings, lists, &menu.groups, &menu.inners),
+                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists, &menu.cursor_groups),
                 .tooltip => tooltipSection(&column, &settings.tooltip),
-                .search => searchSection(&column, &settings.search),
+                .search => searchSection(&column, &settings.search, &menu.search_groups),
                 .startup => startupSection(&column, &settings.startup, &settings.config),
                 .config => configSection(&column, settings, menu),
             }
@@ -334,8 +366,9 @@ fn drawGear(canvas: *Canvas, center: Point, radius: f32, rotation: f32, color: c
 // ---------------------------------------------------------------------------
 // What is in each section.
 
-/// How the globe is drawn, one subsection for each `Group`.
-fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists, groups: *[group_count]ui.Subsection) void {
+/// How the globe is drawn, one subsection for each `Group`; the longer of
+/// them have subsections of their own, the `Inner` ones.
+fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists, groups: *[group_count]ui.Subsection, inners: *Inners) void {
     const names = &settings.names;
     const render = &settings.render;
     for (groups, 0..) |*state, i| {
@@ -343,11 +376,11 @@ fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists, groups:
         switch (@as(Group, @enumFromInt(i))) {
             .map => mapGroup(column, render, names),
             .regions => regionsGroup(column, &settings.regions),
-            .cities => citiesGroup(column, &settings.cities),
-            .calligraphy => calligraphyGroup(column, names, lists),
+            .cities => citiesGroup(column, &settings.cities, inners),
+            .calligraphy => calligraphyGroup(column, names, lists, inners),
             .terrain => terrainGroup(column, render),
-            .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0),
-            .graphics => graphicsGroup(column, render),
+            .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0, inners),
+            .graphics => graphicsGroup(column, render, inners),
         }
         column.endSubsection(state);
     }
@@ -368,7 +401,7 @@ fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
 }
 
 /// City markers and names; see cities.zig.
-fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
+fn citiesGroup(column: *ui.Column, cities: *Settings.Cities, inners: *Inners) void {
     column.toggle("Cities", &cities.show);
     var mark: usize = @intFromEnum(cities.capital_mark);
     column.pictureChoice("Capital marker", @typeInfo(Settings.Cities.Mark).@"enum".fields.len, &mark, drawCapitalMark);
@@ -385,29 +418,32 @@ fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.heading("Include even if overlapping");
     column.toggle("country name", &cities.over_country_names);
     column.toggle("another city", &cities.over_other_cities);
-    column.divider();
-
+    if (!beginInner(column, inners, .markers, "Markers")) return;
     column.number("Marker size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
     column.toggle("Marker size by population", &cities.size_by_population);
     column.number("Halo", &cities.halo, .{});
     column.note("Square or star: national capital. Ring: state or province capital. Dot: any other city.");
+    endInner(column, inners, .markers);
 }
 
 /// How the names are set and fitted to their countries; see labels.zig.
-fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists) void {
-    var font: usize = indexOfFont(lists.fonts, names.font);
-    column.dropdownOfList(@intFromPtr(&names.font), "Font", lists.font_options, &font);
-    if (font < lists.fonts.len) names.font = lists.fonts[font].name;
-    countryFonts(column, names, lists) catch {};
-    column.divider();
-
-    column.toggle("ALLCAPS", &names.capitals);
-    column.number("Opacity", &names.strength, .{});
-    column.number("Halo", &names.halo, .{});
-    column.number("Minimum size on screen", &names.smallest, .{ .min = 4, .max = 30, .unit = .pixels });
-    column.toggle("Drape over the terrain", &names.drape);
-    column.divider();
-
+fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists, inners: *Inners) void {
+    if (beginInner(column, inners, .fonts, "Fonts")) {
+        var font: usize = indexOfFont(lists.fonts, names.font);
+        column.dropdownOfList(@intFromPtr(&names.font), "Font", lists.font_options, &font);
+        if (font < lists.fonts.len) names.font = lists.fonts[font].name;
+        countryFonts(column, names, lists) catch {};
+        endInner(column, inners, .fonts);
+    }
+    if (beginInner(column, inners, .style, "Style")) {
+        column.toggle("ALLCAPS", &names.capitals);
+        column.number("Opacity", &names.strength, .{});
+        column.number("Halo", &names.halo, .{});
+        column.number("Minimum size on screen", &names.smallest, .{ .min = 4, .max = 30, .unit = .pixels });
+        column.toggle("Drape over the terrain", &names.drape);
+        endInner(column, inners, .style);
+    }
+    if (!beginInner(column, inners, .fitting, "Fitting")) return;
     column.number("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
     column.number("Baseline end trim", &names.end_trim, .{ .max = 4 });
     column.number("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
@@ -425,6 +461,7 @@ fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists) vo
     column.number("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
+    endInner(column, inners, .fitting);
 }
 
 /// Where a font of that name is in a list; its length if nowhere.
@@ -500,7 +537,7 @@ fn mapGroup(column: *ui.Column, render: *Settings.Render, names: *Settings.Names
 }
 
 /// Meridians, parallels and the named circles of latitude; see graticule.zig.
-fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_picture: bool) void {
+fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_picture: bool, inners: *Inners) void {
     column.toggle("Graticule", &graticule.show);
     if (!graticule.show) return;
     if (over_map_picture) column.note("A map picture hides the graticule: most have one of their own.");
@@ -514,32 +551,35 @@ fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_p
     column.number("Line strength", &graticule.strength, .{ .max = 1, .unit = .percent });
     const white: [3]f64 = .{ 1, 1, 1 };
     column.colorField("Colour", &graticule.color, white);
-    column.divider();
+    if (!beginInner(column, inners, .circles, "Named circles")) return;
     column.number("Equator size", &graticule.equator_size, .{ .min = 1, .max = style.equator_size_max, .unit = .percent });
     column.colorField("Equator colour", &graticule.equator_color, graticule.color orelse white);
     column.toggle("Tropics", &graticule.tropics);
     column.toggle("Polar circles", &graticule.polar_circles);
+    endInner(column, inners, .circles);
 }
 
 /// Light, colour and line widths.
-fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
+fn graphicsGroup(column: *ui.Column, render: *Settings.Render, inners: *Inners) void {
     column.number("Brightness", &render.brightness, .{ .min = 0.3, .max = 1.2 });
     column.number("Colour strength", &render.color_strength, .{ .max = 1.5 });
-    column.divider();
-    // One switch for everything that comes of lighting the height map:
-    // the detail of the slopes, the light and the shadows.
-    column.toggle("Terrain lighting", &render.terrain_lighting);
-    if (render.terrain_lighting) {
-        column.number("Ambient light", &render.ambient_light, .{ .max = 2 });
-        column.number("Overhead light", &render.overhead_light, .{ .max = 2 });
-        column.number("Lamp light", &render.lamp_light, .{ .max = 2 });
-        column.number("Relief generalisation", &render.relief_generalisation, .{ .min = 1, .max = 16, .unit = .pixels });
-        // The ball is the globe as the camera sees it, with the lamp
-        // standing on it: roll it to move the lamp.
-        column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, .{ .ambient = render.ambient_light, .overhead = render.overhead_light, .lamp = render.lamp_light });
-        column.colorField("Lamp colour", &render.lamp_color, .{ 1, 1, 1 });
-        column.number("Specular strength", &render.specular_strength, .{ .max = 4 });
-        column.number("Specular exponent", &render.specular_exponent, .{ .min = 4, .max = 1000, .unit = .count });
+    if (beginInner(column, inners, .lighting, "Lighting")) {
+        // One switch for everything that comes of lighting the height map:
+        // the detail of the slopes, the light and the shadows.
+        column.toggle("Terrain lighting", &render.terrain_lighting);
+        if (render.terrain_lighting) {
+            column.number("Ambient light", &render.ambient_light, .{ .max = 2 });
+            column.number("Overhead light", &render.overhead_light, .{ .max = 2 });
+            column.number("Lamp light", &render.lamp_light, .{ .max = 2 });
+            column.number("Relief generalisation", &render.relief_generalisation, .{ .min = 1, .max = 16, .unit = .pixels });
+            // The ball is the globe as the camera sees it, with the lamp
+            // standing on it: roll it to move the lamp.
+            column.lamp("Lamp", &render.lamp_direction, &render.lamp_height, .{ .ambient = render.ambient_light, .overhead = render.overhead_light, .lamp = render.lamp_light });
+            column.colorField("Lamp colour", &render.lamp_color, .{ 1, 1, 1 });
+            column.number("Specular strength", &render.specular_strength, .{ .max = 4 });
+            column.number("Specular exponent", &render.specular_exponent, .{ .min = 4, .max = 1000, .unit = .count });
+        }
+        endInner(column, inners, .lighting);
     }
     column.divider();
     column.number("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
@@ -561,9 +601,9 @@ fn homeRow(column: *ui.Column, cursor: *Settings.Cursor, lists: Lists) void {
 }
 
 /// The cursor over the globe: its model, and the shadow that the terrain's
-/// lamp makes it cast.
-fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, lists: Lists) void {
-    const pole_modelled = lists.pole_modelled;
+/// lamp makes it cast. The model's flag has a subsection for each
+/// `CursorGroup`.
+fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, lists: Lists, groups: *[cursor_group_count]ui.Subsection) void {
     column.toggle("Model cursor", &cursor.model);
     column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
@@ -576,7 +616,7 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     column.divider();
     column.toggle("Cast a shadow", &cursor.shadow);
     if (!terrain_lighting) {
-        column.note("The shadow is cast by the lamp of Display, Graphics, Terrain lighting, which is off.");
+        column.note("The shadow is cast by the lamp of Display, Graphics, Lighting, Terrain lighting, which is off.");
     } else if (cursor.shadow) {
         // The occluder is the cursor made taller, from its hot spot.
         column.number("Shadow height exaggeration", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
@@ -585,40 +625,60 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.divider();
         column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
-
-        column.heading("Flag");
-        const model = @import("cursor_model.zig");
-        // A model has its own shaft, and its own place for the cleat.
-        if (!pole_modelled) {
-            column.number("Pole height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
-            column.number("Pole diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
-            column.number("Pole top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
-            column.number("Pole taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+        for (groups, 0..) |*state, i| {
+            if (!column.beginSubsection(cursor_group_titles[i], state)) continue;
+            cursorGroup(column, cursor, @enumFromInt(i), lists.pole_modelled);
+            column.endSubsection(state);
         }
-        column.toggle("Finial", &cursor.finial);
-        column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
-        column.compass("Halyard side", &cursor.halyard_side);
-        column.number("Halyard diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
-        column.number("Cloth mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
-        column.number("Cloth weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
-        column.number("Cloth bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
-        column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
-        column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
-        if (!pole_modelled) column.number("Halyard cleat height", &cursor.cleat_height, .{ .max = @import("cursor_model.zig").highest_cleat, .unit = .percent });
-        column.number("Flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
-        column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
-        column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
+    }
+}
 
-        column.heading("Wind");
-        column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
-        column.compass("Wind direction", &cursor.wind_direction);
-        column.number("Wind variation", &cursor.wind_variation, .{ .max = 5, .unit = .times });
-        column.number("Wind veer", &cursor.wind_veer, .{ .max = 5, .unit = .times });
-        column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
-        column.number("Air density", &cursor.air_density, .{ .max = 20, .unit = .times });
-        column.number("Air grid cells", &cursor.air_cells, .{ .min = 8, .max = 32, .unit = .count });
-        column.toggle("Pole obstructs the air", &cursor.pole_obstructs_air);
-        column.toggle("Show the air", &cursor.show_air);
+/// The flag on its pole (see cursor_model.zig), and the air that it flies
+/// in (see cloth.zig).
+fn cursorGroup(column: *ui.Column, cursor: *Settings.Cursor, group: CursorGroup, pole_modelled: bool) void {
+    const model = @import("cursor_model.zig");
+    switch (group) {
+        .pole => {
+            // A model has its own shaft, and its own place for the cleat.
+            if (!pole_modelled) {
+                column.number("Height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
+                column.number("Diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
+                column.number("Top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
+                column.number("Taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+            }
+            column.toggle("Finial", &cursor.finial);
+            column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
+        },
+        .halyard => {
+            column.compass("Side", &cursor.halyard_side);
+            column.number("Diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
+            column.number("Slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
+            if (!pole_modelled) column.number("Cleat height", &cursor.cleat_height, .{ .max = model.highest_cleat, .unit = .percent });
+            column.number("Flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
+        },
+        .cloth => {
+            column.number("Mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
+            column.number("Weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
+            column.number("Bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
+            column.number("Stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
+        },
+        .wind => {
+            column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
+            column.compass("Wind direction", &cursor.wind_direction);
+            column.number("Wind variation", &cursor.wind_variation, .{ .max = 5, .unit = .times });
+            column.number("Wind veer", &cursor.wind_veer, .{ .max = 5, .unit = .times });
+            column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
+        },
+        .air => {
+            column.number("Air density", &cursor.air_density, .{ .max = 20, .unit = .times });
+            column.number("Air grid cells", &cursor.air_cells, .{ .min = 8, .max = 32, .unit = .count });
+            column.toggle("Pole obstructs the air", &cursor.pole_obstructs_air);
+            column.toggle("Show the air", &cursor.show_air);
+        },
+        .simulation => {
+            column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
+            column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
+        },
     }
 }
 
@@ -628,31 +688,40 @@ fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
     column.note("The second line gives a country's continent or a sea's ocean.");
 }
 
-fn searchSection(column: *ui.Column, search: *Settings.Search) void {
-    column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
-    column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });
-    column.divider();
-    var zoom: usize = @intFromEnum(search.zoom);
-    column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);
-    search.zoom = @enumFromInt(zoom);
-    if (search.zoom != .keep) {
-        column.number("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
-        column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
-        column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
-        column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
-        column.number("Altitude on arrival at a city", &search.city_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
+fn searchSection(column: *ui.Column, search: *Settings.Search, groups: *[search_group_count]ui.Subsection) void {
+    for (groups, 0..) |*state, i| {
+        if (!column.beginSubsection(search_group_titles[i], state)) continue;
+        switch (@as(SearchGroup, @enumFromInt(i))) {
+            .flight => {
+                column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
+                column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });
+            },
+            .arrival => {
+                var zoom: usize = @intFromEnum(search.zoom);
+                column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);
+                search.zoom = @enumFromInt(zoom);
+                if (search.zoom != .keep) {
+                    column.number("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
+                    column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
+                    column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
+                    column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
+                    column.number("Altitude on arrival at a city", &search.city_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
+                }
+            },
+            .matches => {
+                column.toggle("Find countries", &search.countries);
+                column.toggle("Find continents", &search.continents);
+                column.toggle("Find seas, gulfs and straits", &search.seas);
+                column.toggle("Find oceans", &search.oceans);
+                column.toggle("Find lakes", &search.lakes);
+                column.toggle("Find states and provinces", &search.regions);
+                column.toggle("Find cities", &search.cities);
+                column.toggle("Find countries and regions by their endonyms", &search.endonyms);
+                column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
+            },
+        }
+        column.endSubsection(state);
     }
-    column.divider();
-    column.toggle("Find countries", &search.countries);
-    column.toggle("Find continents", &search.continents);
-    column.toggle("Find seas, gulfs and straits", &search.seas);
-    column.toggle("Find oceans", &search.oceans);
-    column.toggle("Find lakes", &search.lakes);
-    column.toggle("Find states and provinces", &search.regions);
-    column.toggle("Find cities", &search.cities);
-    column.toggle("Find countries and regions by their endonyms", &search.endonyms);
-    column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
-    column.note("Click the magnifying glass beside the gear, or press / or Ctrl+F, and type a name. Enter flies to the first match; the arrow keys choose another. The box is a single-line edit control with the usual selection, clipboard and undo keys. From the globe, + or Ctrl+V pastes the clipboard into it.");
 }
 
 fn startupSection(column: *ui.Column, startup: *Settings.Startup, config: *Settings.Config) void {
@@ -671,12 +740,14 @@ fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.number("Closest altitude", &settings.config.closest_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);
-    column.divider();
-    if (column.button("Save settings to a file")) menu.settings_file_requested = .save;
-    if (column.button("Load settings from a file")) menu.settings_file_requested = .load;
-    if (column.button("Reset all settings")) menu.settings_file_requested = .reset;
-    column.note("Settings are kept in settings.json, next to the program.");
-    if (column.button("Reset font atlases")) menu.atlases_deletion_requested = true;
+    if (column.beginSubsection("Files", &menu.files_group)) {
+        if (column.button("Save settings to a file")) menu.settings_file_requested = .save;
+        if (column.button("Load settings from a file")) menu.settings_file_requested = .load;
+        if (column.button("Reset all settings")) menu.settings_file_requested = .reset;
+        column.note("Settings are kept in settings.json, next to the program.");
+        if (column.button("Reset font atlases")) menu.atlases_deletion_requested = true;
+        column.endSubsection(&menu.files_group);
+    }
     column.divider();
     if (column.button(documents.title)) menu.sources_requested = true;
     column.note("Credits and licences for the map data, height data, fonts, libraries and methods.");

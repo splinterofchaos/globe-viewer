@@ -400,7 +400,7 @@ pub const Options = struct {
     /// The "Wind direction" setting: where the wind blows to, in degrees
     /// clockwise from the top of the screen.
     wind_direction: f64 = 90,
-    /// The "Halyard side" setting: the side of the pole that its halyard
+    /// The "Halyard, Side" setting: the side of the pole that its halyard
     /// and its cleat are on, in degrees clockwise from the top of the
     /// screen.
     halyard_side: f64 = 90,
@@ -424,21 +424,21 @@ pub const Options = struct {
     air_cells: usize = 24,
     /// The "Pole obstructs the air" setting.
     pole_obstructs_air: bool = false,
-    /// The "Halyard cleat height" setting: how far up the pole the halyard
+    /// The "Halyard, Cleat height" setting: how far up the pole the halyard
     /// is made fast, as a share of the pole. The halyard is as long as
-    /// reaches there, and the "Halyard slack" longer.
+    /// reaches there, and the "Halyard, Slack" longer.
     cleat_height: f64 = 0.1,
     /// The pole as a model, in metres, standing on the origin along z with
     /// its halyard's side toward y. It is drawn at its own size in place of
     /// the shaft and the finial that the pole's settings describe. The
     /// halyard's route is its object named "Halyard".
     pole_model: ?*const obj_model.Model = null,
-    /// The "Pole height" setting, in feet, and the "Pole diameter"
+    /// The "Pole, Height" setting, in feet, and the "Pole, Diameter"
     /// setting, in inches.
     pole_height: f64 = 18.5,
     pole_diameter: f64 = 3,
-    /// The "Pole top diameter percentage" setting, as a share of the
-    /// pole's diameter, and the "Pole taper length percentage" setting,
+    /// The "Pole, Top diameter percentage" setting, as a share of the
+    /// pole's diameter, and the "Pole, Taper length percentage" setting,
     /// the share of the pole's height that narrows to it. A catalogue's
     /// pole of 35 feet goes from 6 to 3 1/2 inches.
     pole_top_diameter: f64 = 0.58,
@@ -449,11 +449,11 @@ pub const Options = struct {
     finial_diameter: f64 = 1.3,
     /// The "Finial" setting: whether the pole has one.
     finial: bool = true,
-    /// The "Halyard diameter" setting, in inches.
+    /// The "Halyard, Diameter" setting, in inches.
     halyard_diameter: f64 = 0.25,
-    /// The "Cloth mesh columns" setting.
+    /// The "Cloth, Mesh columns" setting.
     cloth_columns: usize = 13,
-    /// The "Cloth weight" and "Cloth bending stiffness" settings.
+    /// The "Cloth, Weight" and "Cloth, Bending stiffness" settings.
     fabric: cloth_zig.Fabric = .{},
     /// The "Turn speed" setting: a multiple of the turn rates.
     turn: f64 = 1,
@@ -470,14 +470,14 @@ pub const Options = struct {
 /// are large enough to read.
 const feet = 50.0 / 17.5;
 const inch = feet / 12.0;
-/// The "Pole height" setting's range, in feet: no shorter than holds both
+/// The "Pole, Height" setting's range, in feet: no shorter than holds both
 /// flags.
 pub const pole_heights = [2]f64{ 12, 40 };
-/// The "Pole diameter" setting's range, in inches.
+/// The "Pole, Diameter" setting's range, in inches.
 pub const pole_diameters = [2]f64{ 0.5, 24 };
 /// The "Finial diameter percentage" setting's range, in diameters of the pole.
 pub const finial_diameters = [2]f64{ 0.5, 4 };
-/// The "Halyard diameter" setting's range, in inches.
+/// The "Halyard, Diameter" setting's range, in inches.
 pub const halyard_diameters = [2]f64{ 0.25, 4 };
 
 /// The most points that a model's halyard can have.
@@ -639,7 +639,7 @@ const Pole = struct {
     /// Where the halyard leaves the top of the pole, which is its origin,
     /// and where it is made fast, each as how far it is to the side of the
     /// pole's axis, how far out toward the halyard's side, and how high;
-    /// null for the top of the shaft, and for the "Halyard cleat height"
+    /// null for the top of the shaft, and for the "Halyard, Cleat height"
     /// setting.
     hook: ?Vec3 = null,
     cleat: ?Vec3 = null,
@@ -945,7 +945,7 @@ fn flagPose(space: Space, options: Options, mast: ?Vec3) Flag {
         .wind = wind,
         .run = .{
             .ends = ends,
-            // As long as reaches the cleat, and the "Halyard slack" longer.
+            // As long as reaches the cleat, and the "Halyard, Slack" longer.
             .length = math.length(ends[1] - ends[0]) + std.math.clamp(options.fabric.halyard_slack, 0, 1) * country_hoist,
             .width = shaft.halyard,
         },
