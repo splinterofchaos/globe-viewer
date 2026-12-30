@@ -529,12 +529,24 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
     // cut off at zero for those turned from it. Their mean is that of a
     // normal distribution cut off at zero, which is nearly
     // (x + sqrt(x * x + 2/pi * s * s)) / 2 for a mean x and a standard
-    // deviation s. The roughness does not shorten the normal, as it would
-    // on the ground itself: relief that is not drawn does not darken the
-    // map either.
+    // deviation s.
+    //
+    // The slopes also shade one another, and each is as much dimmer as it
+    // is steeper: relief too fine to be drawn darkens the map as it does
+    // when it is drawn, so a range keeps its shade as the view draws
+    // back. The share of the slopes that the lamp reaches is Smith's
+    // shadowing function for a Gaussian surface, in the rational form of
+    // Walter, Marschner, Li and Torrance.
     float facing = dot(normal, light_from_ground) / normal.z;
     float spread = 0.5 * variance * dot(light_from_ground.xy, light_from_ground.xy);
-    float direct = 0.5 * (facing + sqrt(facing * facing + 2.0 / PI * spread)) * normal.z;
+    float toward = dot(normal, light_from_ground);
+    float shadowing = 1.0;
+    if (variance > 0.0) {
+        float a = toward <= 0.0 ? 0.0 : toward / sqrt(max(1.0 - toward * toward, 1e-8) * variance);
+        shadowing = a >= 1.6 ? 1.0 : (3.535 * a + 2.181 * a * a) / (1.0 + 2.276 * a + 2.577 * a * a);
+    }
+    float steepness = inversesqrt(1.0 / (normal.z * normal.z) + variance);
+    float direct = 0.5 * (facing + sqrt(facing * facing + 2.0 / PI * spread)) * shadowing * steepness;
     if (direct > 1e-4) direct *= cursor_light(point, uv, toward_light, terrain);
     if (direct > 1e-4) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
 
