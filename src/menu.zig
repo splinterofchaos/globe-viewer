@@ -221,12 +221,12 @@ pub const Menu = struct {
         if (menu.openness == 0) {
             menu.overlay = .{};
             return false;
-        // The list of what a search has found takes all of that height.
-        const searching = menu.query.text().len > 0;
         }
 
         // The panel is as tall as its titles, plus whatever share of the
         // remaining window height the open section has grown to claim.
+        // The list of what a search has found takes all of that height.
+        const searching = menu.query.text().len > 0;
         const top = gear.bottom() + 8 * s;
         // Above the titles are the user's home and the box that options
         // are searched by, which no section owns.
@@ -246,12 +246,12 @@ pub const Menu = struct {
         canvas.roundedRect(panel, 10 * s, style.menu_background);
 
         {
-            column.y = rows.y + (home_height + (query_height - 40) / 2) * s;
-            column.queryBox(&menu.query, "Search options");
             const rows: Rect = .{ .x = panel.x, .y = top, .w = panel.w, .h = above_height };
             // A row of a column is 40 tall.
             var column = menu.columnAt(canvas, input, dt, s, rows.y + (home_height - 40) / 2 * s, rows.w - padding * 2 * s, rows.intersect(panel));
             homeRow(&column, &settings.cursor, lists);
+            column.y = rows.y + (home_height + (query_height - 40) / 2) * s;
+            column.queryBox(&menu.query, "Search options");
             changed = changed or column.changed;
         }
         var y = top + above_height;
@@ -487,11 +487,11 @@ fn indexOfFont(fonts: []const Font, name: []const u8) usize {
         if (std.mem.eql(u8, candidate.name, name)) return i;
     }
     return fonts.len;
-/// A row's label is its country, so the heading is in their addresses.
 }
 
 /// The countries that have a font of their own: a dropdown each, with a
 /// button that takes the country off the list, and a button to add one.
+/// A row's label is its country, so the heading is in their addresses.
 fn countryFonts(column: *ui.Column, names: *Settings.Names, lists: Lists) !void {
     const CountryFont = Settings.Names.CountryFont;
     column.group("Font by country");
@@ -672,6 +672,10 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
     if (column.branch("Cloth")) {
         column.number("Mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
         column.number("Weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
+        column.number("Bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
+        column.number("Stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
+        column.endBranch();
+    }
     if (column.branch("Wind")) {
         column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
         column.compass("Wind direction", &cursor.wind_direction);
@@ -693,10 +697,6 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.endBranch();
     }
     column.endBranch();
-        column.number("Bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
-        column.number("Stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
-        column.endBranch();
-    }
 }
 
 fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
