@@ -77,6 +77,7 @@ const first_paint = @import("first_paint.zig");
 const spin_zig = @import("spin.zig");
 const frame_pacing = @import("frame_pacing.zig");
 const ime = @import("ime.zig");
+const file_dialog = @import("file_dialog.zig");
 const text_field = @import("text_field.zig");
 const sources_zig = @import("sources.zig");
 const Shortcuts = @import("shortcuts.zig").Shortcuts;
@@ -1281,7 +1282,7 @@ fn onFrame() callconv(.c) void {
     // The menu and the list of shortcuts open in the same place, so one
     // at a time: whichever was opened last.
     const menu_was_open = app.menu.open;
-    const changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.menu_lists);
+    var changed = app.menu.frame(&app.canvas, menu_input, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() }, &app.settings, app.menu_lists);
     // An input method editor is only wanted while a name is being typed.
     ime.setEnabled(app.search.focused);
     app.search.composing = ime.composition();
@@ -1323,6 +1324,13 @@ fn onFrame() callconv(.c) void {
     if (app.menu.sources_requested) {
         app.menu.sources_requested = false;
         app.sources.open = true;
+    }
+    if (app.menu.settings_file_requested) |wanted| {
+        app.menu.settings_file_requested = null;
+        if (transferSettings(wanted == .save, wanted == .reset)) changed = true;
+        // The dialogue took the release of the button.
+        app.input.down = false;
+        app.menu.held = null;
     }
     app.input.pressed = false;
     app.input.wheel = 0;
@@ -2042,6 +2050,47 @@ fn drawNameTag() void {
 extern "user32" fn SetWindowPos(hwnd: ?*const anyopaque, insert_after: isize, x: c_int, y: c_int, width: c_int, height: c_int, flags: u32) callconv(.winapi) c_int;
 extern "user32" fn MessageBoxA(hwnd: ?*anyopaque, text: [*:0]const u8, caption: [*:0]const u8, kind: u32) callconv(.winapi) c_int;
 extern "shell32" fn ShellExecuteW(hwnd: ?*anyopaque, operation: ?[*:0]const u16, file: [*:0]const u16, parameters: ?[*:0]const u16, directory: ?[*:0]const u16, show_command: c_int) callconv(.winapi) ?*anyopaque;
+
+/// Saves all the settings to a file that the user chooses, or (not
+/// `saving`) puts those of a file that the user chooses in their place,
+/// or (`resetting`) the defaults. The view and the country entered stay
+/// as they are. Whether the settings changed.
+fn transferSettings(saving: bool, resetting: bool) bool {
+    var buffer: [4096]u8 = undefined;
+    if (resetting) {
+        replaceSettings(settings_zig.defaults(app.arena));
+        return true;
+    }
+    const window = if (builtin.os.tag == .windows) sapp.win32GetHwnd() else null;
+    if (saving) {
+        const path = file_dialog.choose(.save, window, "Save settings to a file", &buffer) orelse return false;
+        settings_zig.save(app.io, app.gpa, path, app.settings) catch |err| report("The settings could not be saved to {s}: {s}", .{ path, @errorName(err) });
+        return false;
+    }
+    const path = file_dialog.choose(.open, window, "Load settings from a file", &buffer) orelse return false;
+    // A file that is not a settings file leaves the settings as they are.
+    replaceSettings(settings_zig.read(app.io, app.arena, path) catch |err| {
+        report("{s} is not a settings file that can be read: {s}", .{ path, @errorName(err) });
+        return false;
+    });
+    return true;
+}
+
+fn replaceSettings(with: Settings) void {
+    const view = app.settings.last_view;
+    const entered = app.settings.last_entered;
+    app.settings = with;
+    app.settings.last_view = view;
+    app.settings.last_entered = entered;
+}
+
+/// Tells the user of a problem that the program goes on after.
+fn report(comptime format: []const u8, args: anytype) void {
+    var buffer: [4400]u8 = undefined;
+    const message = std.fmt.bufPrintZ(&buffer, format, args) catch "Something went wrong";
+    std.log.warn("{s}", .{message});
+    if (builtin.os.tag == .windows) _ = MessageBoxA(@constCast(sapp.win32GetHwnd()), message, "Globe", 0x30);
+}
 
 /// Opens a link of the sources dialogue in the default browser, through
 /// `ShellExecuteW` on Windows; a no-op elsewhere. `ShellExecuteW` runs

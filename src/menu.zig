@@ -139,6 +139,10 @@ pub const Menu = struct {
     /// Set on the frame the Config section's "Sources and licences" button
     /// is clicked. The app opens that dialogue (sources.zig) and clears it.
     sources_requested: bool = false,
+    /// Set when one of the Config section's buttons that save all the
+    /// settings to a file, load them from one, or put the defaults back
+    /// is pressed; the app does that and clears it.
+    settings_file_requested: ?enum { save, load, reset } = null,
     /// Set when the button that deletes the font atlases kept between
     /// runs is pressed; the app clears it.
     atlases_deletion_requested: bool = false,
@@ -668,11 +672,9 @@ fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);
     column.divider();
-    if (column.button("Reset all settings")) {
-        const view = settings.last_view;
-        settings.* = .{ .last_view = view, .last_entered = settings.last_entered };
-        column.changed = true;
-    }
+    if (column.button("Save settings to a file")) menu.settings_file_requested = .save;
+    if (column.button("Load settings from a file")) menu.settings_file_requested = .load;
+    if (column.button("Reset all settings")) menu.settings_file_requested = .reset;
     column.note("Settings are kept in settings.json, next to the program.");
     if (column.button("Reset font atlases")) menu.atlases_deletion_requested = true;
     column.divider();

@@ -520,19 +520,106 @@ pub const Settings = struct {
     };
 };
 
+/// The settings that the program is built with, as a settings file: a
+/// setting that it names has that value in place of the one in `Settings`
+/// until the user changes it. A file saved from the menu can be put in
+/// its place.
+const packaged = @embedFile("default_settings.json");
+
+/// The settings that the packaged file does not give, whatever it says,
+/// since it is a file saved from one user's program: whose home it is,
+/// the country that was entered, the air shown about the flag, and the
+/// buttons hidden. Each
+/// is the name of a member of `Settings` and of a member of that, if any.
+const never_packaged = [_][2][]const u8{
+    .{ "last_entered", "" },
+    .{ "cursor", "home_country" },
+    .{ "cursor", "show_air" },
+    .{ "config", "hide_ui" },
+};
+
+/// The settings of a program that has none saved: those of `Settings`,
+/// with what the packaged file names.
+pub fn defaults(arena: Allocator) Settings {
+    return parse(arena, "{}") catch .{};
+}
+
 /// Reads settings from a file. A missing or unreadable file gives the
 /// defaults. Text in the result (such as `map_image`) is allocated from
 /// `arena` and lives as long as it does.
 pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch return .{};
-    return parse(arena, bytes) catch |err| {
-        std.log.warn("ignoring {s}: {s}", .{ path, @errorName(err) });
-        return .{};
+    return read(io, arena, path) catch |err| {
+        if (err != error.FileNotFound) std.log.warn("ignoring {s}: {s}", .{ path, @errorName(err) });
+        return defaults(arena);
     };
 }
 
+/// The same, but a file that cannot be read or is not a settings file is
+/// an error.
+pub fn read(io: std.Io, arena: Allocator, path: []const u8) !Settings {
+    return parse(arena, try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)));
+}
+
+/// A setting that `json` does not name has its packaged value, and one
+/// that the packaged file does not name either has that of `Settings`.
 fn parse(arena: Allocator, json: []const u8) !Settings {
-    return std.json.parseFromSliceLeaky(Settings, arena, json, .{ .allocate = .alloc_always, .ignore_unknown_fields = true });
+    return parseOver(arena, packaged, json);
+}
+
+fn parseOver(arena: Allocator, under: []const u8, json: []const u8) !Settings {
+    const options: std.json.ParseOptions = .{ .allocate = .alloc_always, .ignore_unknown_fields = true };
+    const given = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, options);
+    // A packaged file that is not one is as an empty one.
+    const base = std.json.parseFromSliceLeaky(std.json.Value, arena, under, options) catch return std.json.parseFromValueLeaky(Settings, arena, given, options);
+    var kept = base;
+    if (kept == .object) for (never_packaged) |name| {
+        if (name[1].len == 0) {
+            _ = kept.object.orderedRemove(name[0]);
+        } else if (kept.object.getPtr(name[0])) |group| {
+            if (group.* == .object) _ = group.object.orderedRemove(name[1]);
+        }
+    };
+    const merged = try overlaid(arena, kept, given);
+    return std.json.parseFromValueLeaky(Settings, arena, merged, options) catch std.json.parseFromValueLeaky(Settings, arena, given, options);
+}
+
+/// `over` on top of `base`: where both are objects, the members of both,
+/// and of `over` where both have one of the same name.
+fn overlaid(arena: Allocator, base: std.json.Value, over: std.json.Value) !std.json.Value {
+    if (base != .object or over != .object) return over;
+    var merged = base.object;
+    var members = over.object.iterator();
+    while (members.next()) |member| {
+        const slot = try merged.getOrPut(arena, member.key_ptr.*);
+        slot.value_ptr.* = if (slot.found_existing) try overlaid(arena, slot.value_ptr.*, member.value_ptr.*) else member.value_ptr.*;
+    }
+    return .{ .object = merged };
+}
+
+test "a settings file is read over the packaged one, member by member" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const under =
+        \\{"cursor": {"size": 7, "wind": 2, "show_air": true, "home_country": "FRA"}, "config": {"zoom_speed": 2, "hide_ui": true}, "last_entered": "FR"}
+    ;
+    const got = try parseOver(arena, under, "{\"cursor\": {\"wind\": 5}}");
+    try std.testing.expectEqual(@as(f64, 7), got.cursor.size);
+    try std.testing.expectEqual(@as(f64, 5), got.cursor.wind);
+    try std.testing.expectEqual(@as(f64, 2), got.config.zoom_speed);
+    const plain: Settings = .{};
+    try std.testing.expectEqual(plain.cursor.turbulence, got.cursor.turbulence);
+    // Whose home it is, the country entered and the air shown are never packaged.
+    try std.testing.expect(!got.cursor.show_air);
+    try std.testing.expect(!got.config.hide_ui);
+    try std.testing.expectEqualStrings(plain.cursor.home_country, got.cursor.home_country);
+    try std.testing.expectEqualStrings("", got.last_entered);
+    // A packaged file that is broken is as none.
+    const alone = try parseOver(arena, "{broken", "{\"cursor\": {\"wind\": 5}}");
+    try std.testing.expectEqual(plain.cursor.size, alone.cursor.size);
+    try std.testing.expectEqual(@as(f64, 5), alone.cursor.wind);
+    // The file that is built in is a settings file.
+    _ = try std.json.parseFromSliceLeaky(Settings, arena, packaged, .{ .ignore_unknown_fields = true });
 }
 
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
@@ -566,9 +653,10 @@ test "settings survive a round trip through JSON, and gaps take defaults" {
     try std.testing.expectEqualStrings("C:\\maps\\world.jpg", back.render.map_image);
     try std.testing.expectEqualStrings("FR", back.last_entered);
 
-    // A setting the file lacks takes its default, and one that is no longer
-    // a setting is passed over.
-    const partial = try parse(arena,
+    // A setting the file lacks takes its default (with nothing packaged,
+    // that of `Settings`), and one that is no longer a setting is passed
+    // over.
+    const partial = try parseOver(arena, "{}",
         \\{"gone":1,"search":{"lakes":false},"cities":{"country_names":"avoid"}}
     );
     try std.testing.expect(!partial.search.lakes);
