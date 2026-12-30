@@ -2,19 +2,23 @@
 //! zig build run        build and run it
 //! zig build run-live   build it and run a copy from a temporary folder, so that it can be rebuilt as it runs
 //! zig build test       run the unit tests
-//! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne
-//!                      and the regions' endonyms in data/wikidata
-//! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in data/ne (needs Python)
+//! zig build bake       regenerate assets/world_*.bin and assets/regions.bin from the Natural Earth data in static_assets/ne
+//!                      and the regions' endonyms in static_assets/wikidata
+//! zig build cities     regenerate assets/cities.tsv from the Natural Earth data in static_assets/ne (needs Python)
 //! zig build package    make zig-out/globe-windows-x64.zip, the app and its assets to give to others
 //! zig build heights    regenerate assets/heights.bin from the Terrain Tiles data set (needs Python)
 //! zig build height-tiles  make assets/heights_tiles.bin, the height map at twice the size for close views (needs Python)
 //! zig build satellite  fetch NASA's Blue Marble and make assets/satellite.bin and assets/satellite_tiles.bin, the satellite view's picture (needs Python)
 //! zig build flags      fetch the countries' and regions' flags into assets/flags (needs Python and curl)
 //!
-//! The files those steps make (all but `test`) are not kept in version control. In a
-//! fresh copy of the project the first build makes every one that is
-//! missing, which takes a while: the height map and the satellite picture
-//! are downloaded, over a gigabyte together.
+//! Nothing in the folder `assets` is kept in version control: it is what
+//! those steps make for the app to read, and in `assets/downloads` what
+//! they fetch to make it from. The folder can be deleted, and the next
+//! build makes again whatever is missing, which takes a while: the height
+//! map and the satellite picture are downloaded, over a gigabyte together.
+//! What the app ships with as it is (the fonts, the flagpole's model) and
+//! what the maps are baked from (Natural Earth, the regions' endonyms) is
+//! kept, in `static_assets`.
 
 const std = @import("std");
 const sokol = @import("sokol");
@@ -26,9 +30,13 @@ const map_scales = [_][]const u8{ "50m", "10m" };
 const package_name = "globe-windows-x64";
 
 /// What tools/bake_heights.py writes and tools/pack_heights.zig reads.
-const heights_png = "data/heights.png";
+const heights_png = "assets/downloads/heights.png";
 /// The same of tools/bake_satellite.py and tools/pack_satellite.zig.
-const satellite_png = "data/satellite.png";
+const satellite_png = "assets/downloads/satellite.png";
+/// The folders of static_assets that the app reads, among its assets.
+const kept_assets = [_][]const u8{ "fonts", "models" };
+/// The files of assets that the app reads: all of it but the downloads.
+const made_assets = [_][]const u8{ "world_50m.bin", "world_10m.bin", "regions.bin", "cities.tsv", "heights.bin", "heights_tiles.bin", "satellite.bin", "satellite_tiles.bin" };
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
@@ -37,12 +45,12 @@ pub fn build(b: *std.Build) !void {
 
     // --- the assets that are made, not kept ----------------------------------
 
-    const bake_step = b.step("bake", "Rebuild assets/world_*.bin and assets/regions.bin from the Natural Earth data in data/ne");
-    const cities_step = b.step("cities", "Rebuild assets/cities.tsv from the Natural Earth populated places in data/ne (needs Python)");
+    const bake_step = b.step("bake", "Rebuild assets/world_*.bin and assets/regions.bin from the Natural Earth data in static_assets/ne");
+    const cities_step = b.step("cities", "Rebuild assets/cities.tsv from the Natural Earth populated places in static_assets/ne (needs Python)");
     cities_step.dependOn(&python(b, &.{"tools/bake_cities.py"}).step);
     const heights_step = b.step("heights", "Rebuild assets/heights.bin from the Terrain Tiles data set (needs Python with numpy and Pillow)");
     // The script writes a PNG, which is then packed as the app reads it.
-    const pack_step = b.step("pack-heights", "Rebuild assets/heights.bin from the PNG that `zig build heights` left in data");
+    const pack_step = b.step("pack-heights", "Rebuild assets/heights.bin from the PNG that `zig build heights` left in assets/downloads");
     addPacking(b, "heights", heights_png, pack_step, heights_step, python(b, &.{"tools/bake_heights.py"}));
     // The height map at twice the size, as tiles, is extra.
     const height_tiles_step = b.step("height-tiles", "Make assets/heights_tiles.bin, the height map at twice the size for close views, from the Terrain Tiles data set (needs Python with numpy and Pillow)");
@@ -51,7 +59,7 @@ pub fn build(b: *std.Build) !void {
     // The satellite picture is fetched and packed the same way. Without
     // it the app runs, with the political map only.
     const satellite_step = b.step("satellite", "Rebuild assets/satellite.bin from NASA's Blue Marble, fetched from Wikimedia Commons (needs Python with Pillow, and curl)");
-    const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in data");
+    const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in assets/downloads");
     addPacking(b, "satellite", satellite_png, pack_satellite_step, satellite_step, python(b, &.{"tools/bake_satellite.py"}));
     // Without the flags the app runs, with the system's cursor over land.
     const flags_step = b.step("flags", "Fetch each country's and region's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
@@ -67,16 +75,35 @@ pub fn build(b: *std.Build) !void {
 
     // --- the app -----------------------------------------------------------
 
+    // The steps above write into these, which a fresh copy does not have.
+    for ([_][]const u8{"assets/downloads"}) |folder| try b.build_root.handle.createDirPath(b.graph.io, folder);
+
     const exe = try addApp(b, target, optimize);
     b.installArtifact(exe);
-    // A model's Blender file is its source; the app reads the export.
+    // The app reads one folder, beside itself: what is made (assets,
+    // without the downloads) and what is kept (the fonts and models of
+    // static_assets) are put together there. A model's Blender file is its
+    // source; the app reads the export.
     const model_sources: []const []const u8 = &.{ ".blend", ".blend1" };
     const install_assets = b.addInstallDirectory(.{
-        .source_dir = b.path("assets"),
+        .source_dir = b.path("assets/flags"),
         .install_dir = .bin,
-        .install_subdir = "assets",
-        .exclude_extensions = model_sources,
+        .install_subdir = "assets/flags",
     });
+    inline for (made_assets) |file| {
+        const install_file = b.addInstallFileWithDir(b.path("assets/" ++ file), .bin, "assets/" ++ file);
+        // Whatever is missing is made before any of it is copied.
+        install_file.step.dependOn(&install_assets.step);
+        b.getInstallStep().dependOn(&install_file.step);
+    }
+    inline for (kept_assets) |folder| {
+        b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.path("static_assets/" ++ folder),
+            .install_dir = .bin,
+            .install_subdir = "assets/" ++ folder,
+            .exclude_extensions = model_sources,
+        }).step);
+    }
     if (maps_missing) install_assets.step.dependOn(bake_step);
     if (cities_missing) install_assets.step.dependOn(cities_step);
     // Packing a PNG takes seconds; making the PNG downloads what it is made of.
@@ -106,7 +133,11 @@ pub fn build(b: *std.Build) !void {
     // Put together afresh each time, so that nothing else gets in.
     const package_files = b.addWriteFiles();
     _ = package_files.addCopyFile(package_exe.getEmittedBin(), package_name ++ "/globe.exe");
-    _ = package_files.addCopyDirectory(b.path("assets"), package_name ++ "/assets", .{ .exclude_extensions = model_sources });
+    _ = package_files.addCopyDirectory(b.path("assets/flags"), package_name ++ "/assets/flags", .{});
+    inline for (made_assets) |file| _ = package_files.addCopyFile(b.path("assets/" ++ file), package_name ++ "/assets/" ++ file);
+    inline for (kept_assets) |folder| {
+        _ = package_files.addCopyDirectory(b.path("static_assets/" ++ folder), package_name ++ "/assets/" ++ folder, .{ .exclude_extensions = model_sources });
+    }
     // The same assets have to be there as for an ordinary build.
     for (install_assets.step.dependencies.items) |needed| package_files.step.dependOn(needed);
     // Windows' own tar (bsdtar) writes zip files; one found on the PATH
@@ -194,14 +225,14 @@ pub fn build(b: *std.Build) !void {
     for (map_scales) |scale| {
         const bake = b.addRunArtifact(bake_exe);
         bake.setCwd(b.path("."));
-        bake.addArgs(&.{ scale, "data/ne", b.fmt("assets/world_{s}.bin", .{scale}) });
+        bake.addArgs(&.{ scale, "static_assets/ne", b.fmt("assets/world_{s}.bin", .{scale}) });
         if (b.args) |args| bake.addArgs(args);
         bake.has_side_effects = true;
         bake_step.dependOn(&bake.step);
     }
     const bake_regions = b.addRunArtifact(bake_exe);
     bake_regions.setCwd(b.path("."));
-    bake_regions.addArgs(&.{ "regions", "data/ne", "assets/regions.bin", "data/wikidata/region_endonyms.tsv" });
+    bake_regions.addArgs(&.{ "regions", "static_assets/ne", "assets/regions.bin", "static_assets/wikidata/region_endonyms.tsv" });
     bake_regions.has_side_effects = true;
     bake_step.dependOn(&bake_regions.step);
 }
@@ -254,7 +285,7 @@ fn python(b: *std.Build, args: []const []const u8) *std.Build.Step.Run {
     return run;
 }
 
-/// Packs data/<png> into assets/<name>.bin with tools/pack_<name>.zig,
+/// Packs the PNG `png` into assets/<name>.bin with tools/pack_<name>.zig,
 /// which writes the file as src/<name>_file.zig lays it out. `pack_step`
 /// does only that; `whole_step` runs `bake`, which makes the PNG, first.
 fn addPacking(b: *std.Build, comptime name: []const u8, png: []const u8, pack_step: *std.Build.Step, whole_step: *std.Build.Step, bake: *std.Build.Step.Run) void {
@@ -306,7 +337,7 @@ fn addDocuments(b: *std.Build, module: *std.Build.Module) void {
         .{ "licence_utf8proc", "licences/utf8proc.md" },
         .{ "licence_cdt", "third_party/CDT/LICENSE" },
         .{ "licence_cdt_predicates", "licences/cdt-predicates.txt" },
-        .{ "licence_fonts", "assets/fonts/OFL.txt" },
+        .{ "licence_fonts", "static_assets/fonts/OFL.txt" },
     }) |document| {
         module.addAnonymousImport(document[0], .{ .root_source_file = b.path(document[1]) });
     }

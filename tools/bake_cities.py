@@ -3,7 +3,7 @@
     python tools/bake_cities.py [ne_10m_populated_places.geojson]
 
 Run from the project's folder (`zig build cities` does). Without an argument
-it reads data/ne/ne_10m_populated_places.geojson.
+it reads static_assets/ne/ne_10m_populated_places.geojson.
 
 One place a line, most important first: longitude, latitude, the least web
 map zoom level at which Natural Earth's cartographers show it, what kind of
@@ -19,7 +19,7 @@ KINDS = {"Admin-0 capital": 0, "Admin-0 capital alt": 0, "Admin-1 capital": 1, "
 SKIPPED = {"Scientific station", "Historic place", "Meteorological Station"}
 
 places = []
-source = sys.argv[1] if len(sys.argv) > 1 else "data/ne/ne_10m_populated_places.geojson"
+source = sys.argv[1] if len(sys.argv) > 1 else "static_assets/ne/ne_10m_populated_places.geojson"
 for feature in json.load(open(source, encoding="utf-8"))["features"]:
     p = feature["properties"]
     if p["FEATURECLA"] in SKIPPED:

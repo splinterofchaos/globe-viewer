@@ -1,4 +1,4 @@
-"""Builds data/heights.png, the height map the globe's shape and lighting are made from.
+"""Builds assets/downloads/heights.png, the height map the globe's shape and lighting are made from.
 
 Source: the "Terrain Tiles" open data set (Mapzen/Tilezen's blend of SRTM,
 GMTED, ETOPO1 and others; land heights and sea-floor depths), in its
@@ -12,12 +12,12 @@ does the same):
     python tools/bake_heights.py
 
 It first downloads every tile of zoom level 6 (64 x 64 tiles, about
-210 MB) into data/terrain-tiles/6 as {x}_{y}.png. Tiles already there are
+210 MB) into assets/downloads/terrain-tiles/6 as {x}_{y}.png. Tiles already there are
 not fetched again, so a run that was interrupted picks up where it stopped.
 
 The tiles are in the web Mercator projection; this stitches them together
 and re-spaces the rows into the equirectangular projection the globe uses.
-Output: data/heights.png, a 16-bit greyscale PNG, twice as wide as tall,
+Output: assets/downloads/heights.png, a 16-bit greyscale PNG, twice as wide as tall,
 in which each step is one metre and `OFFSET` (below) means sea level.
 `zig build heights` then packs it into assets/heights.bin, the file the app
 reads (tools/pack_heights.zig).
@@ -28,7 +28,7 @@ but interpolated from the ground at the cap's edge: see fill_cap().
 
 With the argument `fine` (`zig build height-tiles` does the same) it makes
 assets/heights_tiles.bin instead: the height map at twice the size, from
-zoom level 7 (128 x 128 tiles, about 700 MB, into data/terrain-tiles/7),
+zoom level 7 (128 x 128 tiles, about 700 MB, into assets/downloads/terrain-tiles/7),
 which is more than a texture can be and so is cut into tiles that the app
 reads close up (src/satellite_tiles.zig). It needs 6 GB of memory.
 
@@ -51,8 +51,8 @@ from PIL import Image
 
 SOURCE = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{x}/{y}.png"
 ZOOM = 6
-TILE_FOLDER = "data/terrain-tiles"
-OUTPUT = "data/heights.png"
+TILE_FOLDER = "assets/downloads/terrain-tiles"
+OUTPUT = "assets/downloads/heights.png"
 DOWNLOADS_AT_ONCE = 16
 # The height map at twice that size, which is more than a texture can be:
 # the app reads it a tile at a time, close up.

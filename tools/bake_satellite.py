@@ -1,4 +1,4 @@
-"""Builds the pictures of the globe's satellite view: data/satellite.png and assets/satellite_tiles.bin.
+"""Builds the pictures of the globe's satellite view: assets/downloads/satellite.png and assets/satellite_tiles.bin.
 
 Source: NASA's Blue Marble (2002), "Land Surface, Shallow Water, and Shaded
 Topography": a cloud-free, true-colour mosaic of the whole Earth from the
@@ -13,13 +13,13 @@ does the same):
     python tools/bake_satellite.py
 
 It first downloads that file (43,200 by 21,600 pixels, 332 MB) into
-data/satellite, unless it is already there, and checks it against the
+assets/downloads/satellite, unless it is already there, and checks it against the
 SHA-1 that Commons gives for it. The picture is already in the
 equirectangular projection the globe uses, so it is only scaled down, to
 16,384 by 8,192: the largest texture every Direct3D 11 graphics card
 takes, and the height map's size.
 
-Output: data/satellite.png. `zig build satellite` then packs it into
+Output: assets/downloads/satellite.png. `zig build satellite` then packs it into
 assets/satellite.bin, the file the app reads (tools/pack_satellite.zig).
 
 The picture at its full size is written too, cut into tiles, as
@@ -43,8 +43,8 @@ from PIL import Image
 
 SOURCE = "https://upload.wikimedia.org/wikipedia/commons/5/51/Blue_Marble_2002.jpg"
 SHA1 = "3416651b6cf37c6f2fc87b7209c1f2e5048f44ba"
-FOLDER = "data/satellite"
-OUTPUT = "data/satellite.png"
+FOLDER = "assets/downloads/satellite"
+OUTPUT = "assets/downloads/satellite.png"
 SIZE = (16384, 8192)
 TILES_OUTPUT = "assets/satellite_tiles.bin"
 # 43,200 by 21,600 is 60 by 30 of these. With its gutters a tile is 736

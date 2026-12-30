@@ -5,7 +5,7 @@
 //! world files (`wf.Feature.endonym`), so the one "Endonyms" setting shows
 //! both.
 //!
-//! The labels are data/wikidata/region_endonyms.tsv, which
+//! The labels are static_assets/wikidata/region_endonyms.tsv, which
 //! tools/fetch_region_endonyms.py writes; the rule for the language is at
 //! the top of that script, and is the countries' (tools/endonyms.zig). A
 //! line of the file is

@@ -30,7 +30,7 @@ The second part of the report lists countries with no entry in the table
 whose English name (`NAME_EN`) is neither a native label nor a label in an
 official language: candidates for a missing entry.
 
-Reads data/ne/ne_10m_admin_0_countries.geojson and tools/endonyms.zig; run
+Reads static_assets/ne/ne_10m_admin_0_countries.geojson and tools/endonyms.zig; run
 it from the project's folder. Writes the report as UTF-8 to the given file,
 or to standard output.
 

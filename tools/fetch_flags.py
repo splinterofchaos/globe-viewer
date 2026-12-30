@@ -5,7 +5,7 @@ province that has one, into assets/flags.
 
 Wikidata says which flag is a country's, Wikimedia Commons has the file:
 
-1. Each country in data/ne/ne_10m_admin_0_countries.geojson carries the
+1. Each country in static_assets/ne/ne_10m_admin_0_countries.geojson carries the
    identifier of its Wikidata item (`WIKIDATAID`) and Natural Earth's own
    code (`ADM0_A3`), which the baked map files keep.
 2. The item's "flag image" statement (P41) names a file on Commons. Only
@@ -13,7 +13,7 @@ Wikidata says which flag is a country's, Wikimedia Commons has the file:
 3. Commons renders that file, nearly always an SVG, as a PNG `WIDTH` pixels
    wide, and reports its author and licence.
 
-States and provinces (data/ne/ne_10m_admin_1_states_provinces.geojson,
+States and provinces (static_assets/ne/ne_10m_admin_1_states_provinces.geojson,
 `wikidataid`) go the same way, by rules that need no judgement:
 
 - Of a region's flag statements the one used is the best-ranked; among
@@ -56,8 +56,8 @@ import urllib.parse
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-COUNTRIES = PROJECT / "data" / "ne" / "ne_10m_admin_0_countries.geojson"
-REGIONS = PROJECT / "data" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
+COUNTRIES = PROJECT / "static_assets" / "ne" / "ne_10m_admin_0_countries.geojson"
+REGIONS = PROJECT / "static_assets" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
 FLAGS = PROJECT / "assets" / "flags"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 COMMONS = "https://commons.wikimedia.org/w/api.php"

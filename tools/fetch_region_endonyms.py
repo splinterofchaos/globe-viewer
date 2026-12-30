@@ -2,14 +2,14 @@
 
     python -I tools/fetch_region_endonyms.py <cache folder> [report.txt]
 
-Writes data/wikidata/region_endonyms.tsv, which `zig build bake` joins to
+Writes static_assets/wikidata/region_endonyms.tsv, which `zig build bake` joins to
 Natural Earth's regions, and a report of what was found and what was not.
 
 Regions follow the countries' rule (tools/endonyms.zig): Wikidata is the
 authority, and a region's endonym is Wikidata's label for it, verbatim, in
 the language its country's endonym is in. Nothing is matched by name:
 
-1. Each region in data/ne/ne_10m_admin_1_states_provinces.geojson carries
+1. Each region in static_assets/ne/ne_10m_admin_1_states_provinces.geojson carries
    the identifier of its Wikidata item (`wikidataid`) and its country's
    code (`adm0_a3`); each country in ne_10m_admin_0_countries.geojson
    carries its own (`WIKIDATAID`, `ADM0_A3`).
@@ -65,8 +65,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wikidata_items import PROJECT, base, best_values, nfc, read_countries, read_table  # noqa: E402
 
-REGIONS = PROJECT / "data" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
-OUTPUT = PROJECT / "data" / "wikidata" / "region_endonyms.tsv"
+REGIONS = PROJECT / "static_assets" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
+OUTPUT = PROJECT / "static_assets" / "wikidata" / "region_endonyms.tsv"
 ENDPOINT = "https://www.wikidata.org/w/api.php"
 # The most that `wbgetentities` gives a client that is not logged in.
 ITEMS_PER_REQUEST = 50

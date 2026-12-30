@@ -3,8 +3,8 @@ files here are those files.
 
     python tools/fetch_fonts.py
 
-downloads any font in the list below that is missing from assets/fonts,
-checks every one against its SHA-256, and writes assets/fonts/PROVENANCE.md
+downloads any font in the list below that is missing from static_assets/fonts,
+checks every one against its SHA-256, and writes static_assets/fonts/PROVENANCE.md
 from what the font files say about themselves (name, version, copyright,
 licence) and the list below (source, what it is for).
 
@@ -24,7 +24,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-FONTS_FOLDER = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+FONTS_FOLDER = Path(__file__).resolve().parent.parent / "static_assets" / "fonts"
 
 # The Noto project publishes its built fonts in one repository; the fonts
 # for Chinese, Japanese and Korean are Adobe's and Google's and have their own.
@@ -34,7 +34,7 @@ NOTO_CJK = "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4
 
 @dataclass
 class Source:
-    # Where the file goes, inside assets/fonts.
+    # Where the file goes, inside static_assets/fonts.
     file: str
     url: str
     sha256: str

@@ -4,7 +4,7 @@
 #
 # The app keeps settings.json beside its executable: the copy is given the
 # app's, and what it leaves is brought back. The assets are found from the
-# project's folder, which is the working directory.
+# app's own folder, which is made the copy's working directory.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
@@ -19,7 +19,7 @@ try {
     $copy = Join-Path $live (Split-Path -Leaf $Exe)
     Copy-Item -LiteralPath $Exe -Destination $copy
     if (Test-Path -LiteralPath $settings) { Copy-Item -LiteralPath $settings -Destination $live }
-    $start = @{ FilePath = $copy; Wait = $true; PassThru = $true; NoNewWindow = $true }
+    $start = @{ FilePath = $copy; Wait = $true; PassThru = $true; NoNewWindow = $true; WorkingDirectory = $home_dir }
     if ($Rest) { $start.ArgumentList = $Rest }
     $status = (Start-Process @start).ExitCode
     $left = Join-Path $live 'settings.json'

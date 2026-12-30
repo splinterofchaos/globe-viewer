@@ -269,13 +269,13 @@ const testing = std.testing;
 
 fn testFaces() !Faces {
     const fallbacks = [_][]const u8{
-        "assets/fonts/scripts/NotoSansHebrew-Medium.ttf",
-        "assets/fonts/scripts/NotoSansTC-Medium.otf",
-        "assets/fonts/scripts/NotoSansArabic-Medium.ttf",
-        "assets/fonts/scripts/NotoSansDevanagari-Medium.ttf",
-        "assets/fonts/scripts/NotoSansThaana-Medium.ttf",
+        "static_assets/fonts/scripts/NotoSansHebrew-Medium.ttf",
+        "static_assets/fonts/scripts/NotoSansTC-Medium.otf",
+        "static_assets/fonts/scripts/NotoSansArabic-Medium.ttf",
+        "static_assets/fonts/scripts/NotoSansDevanagari-Medium.ttf",
+        "static_assets/fonts/scripts/NotoSansThaana-Medium.ttf",
     };
-    return Faces.open(testing.allocator, testing.io, "assets/fonts/NotoSans-Medium.ttf", &fallbacks, .{ .em_pixels = 64 });
+    return Faces.open(testing.allocator, testing.io, "static_assets/fonts/NotoSans-Medium.ttf", &fallbacks, .{ .em_pixels = 64 });
 }
 
 fn testShape(faces: *Faces, name: []const u8, line: *Line) !void {

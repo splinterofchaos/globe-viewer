@@ -15,7 +15,7 @@ import unicodedata
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-COUNTRIES = PROJECT / "data" / "ne" / "ne_10m_admin_0_countries.geojson"
+COUNTRIES = PROJECT / "static_assets" / "ne" / "ne_10m_admin_0_countries.geojson"
 TABLE = PROJECT / "tools" / "endonyms.zig"
 
 
