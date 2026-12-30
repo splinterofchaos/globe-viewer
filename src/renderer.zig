@@ -941,61 +941,87 @@ pub const Renderer = struct {
             sg.beginPass(.{ .action = pass_action, .swapchain = sglue.swapchain() });
         }
 
+        // The fill, seabed and sphere programs light the land and the sea
+        // in the same way, from the same textures and parameters (the
+        // sea_inputs block in shaders.glsl); the land has its own values
+        // of a few.
+        var lit_bindings: sg.Bindings = .{};
+        lit_bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
+        lit_bindings.views[shd.VIEW_heights] = terrain.heights.view;
+        lit_bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
+        lit_bindings.views[shd.VIEW_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
+        lit_bindings.views[shd.VIEW_cursor_shadow_map] = cursor_shadow_map;
+        lit_bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
+        lit_bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
+        lit_bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
+        lit_bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
+        lit_bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
+        lit_bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
+        lit_bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
+        lit_bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
+        lit_bindings.samplers[shd.SMP_cursor_sampler] = r.shadow_sampler;
+        const sea_params: shd.SphereParams = .{
+            .camera_position = camera_position,
+            .ray_right = math.toFloat4(math.scale(axes.right, half_height * aspect), 0),
+            .ray_up = math.toFloat4(math.scale(axes.up, half_height), 0),
+            .ray_forward = math.toFloat4(-axes.back, 0),
+            .ocean_color = style.ocean,
+            .sky_color = style.sky,
+            .graticule_color = graticule_over_water.lines,
+            .graticule_equator = graticule_over_water.equator,
+            .graticule_grid = graticule.grid,
+            .graticule_named = graticule.named,
+            // The sea is the satellite picture's as far as the land is.
+            .options = .{ if (satellite) picture_share else if (picture != null) 1 else 0, tile_grid[0], tile_grid[1], tile_grid[2] },
+            .look = full_look,
+            .light = light,
+            .lamp_color = lamp_color,
+            .varnish = varnish,
+            .relief = relief,
+            .room_up = room_up,
+            // The sea floor is part of the one surface that is lit: it
+            // is shaded by its own slopes, casts shadows and lies in
+            // the land's. With the floor switched off, the sea is a
+            // level sheet that the land's shadows fall on.
+            .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else relief_level, ambient },
+            .heights_size = heights_size,
+            .heights_tiles = heights_tiles,
+            .cursor_ray = cursor.ray,
+            .cursor_ground = cursor.ground,
+            .cursor_u = cursor.u,
+            .cursor_v = cursor.v,
+            .cursor_w = cursor.w,
+            .cursor_x = cursor.x,
+            .cursor_y = cursor.y,
+        };
+
         // 1. Countries and lakes, in their own colours.
         if (land_painted) {
-            var bindings: sg.Bindings = .{};
+            var bindings = lit_bindings;
             bindings.vertex_buffers[0] = mesh.vertices;
             bindings.index_buffer = mesh.indices;
-            bindings.views[shd.VIEW_land_heights] = terrain.heights.view;
-            bindings.views[shd.VIEW_land_highest_ground] = terrain.highest_ground.view;
-            bindings.views[shd.VIEW_land_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
             bindings.views[shd.VIEW_shape_heights] = terrain.heights.view;
-            bindings.views[shd.VIEW_land_cursor_shadow_map] = cursor_shadow_map;
             bindings.samplers[shd.SMP_shape_sampler] = r.map_sampler;
-            bindings.samplers[shd.SMP_land_sampler] = r.map_sampler;
-            bindings.samplers[shd.SMP_land_cursor_sampler] = r.shadow_sampler;
-            bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
-            bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
-            bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
-            bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
-            bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
-            bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
-            bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
-            bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
             var vs_params: shd.FillVsParams = .{
                 .view_projection = view_projection,
                 .relief_shape = .{ raise_scale, relief_level, 0, 0 },
             };
+            var land_params = sea_params;
+            land_params.look = look;
+            land_params.varnish = land_varnish;
+            // Land below sea level is lowered by the land's own scale.
+            land_params.terrain = .{ raise_scale, raise_scale, relief_level, ambient };
+            land_params.graticule_color = graticule_over_land.lines;
+            land_params.graticule_equator = graticule_over_land.equator;
             var fs_params: shd.FillFsParams = .{
-                .camera_position = camera_position,
-                .look = look,
-                .light = light,
-                .lamp_color = lamp_color,
-                .varnish = land_varnish,
-                .relief = relief,
-                .room_up = room_up,
-                // Land below sea level is lowered by the land's own scale.
-                .terrain = .{ raise_scale, raise_scale, relief_level, ambient },
-                .heights_size = heights_size,
-                .heights_tiles = heights_tiles,
-                .cursor_ray = cursor.ray,
-                .cursor_ground = cursor.ground,
-                .cursor_u = cursor.u,
-                .cursor_v = cursor.v,
-                .cursor_w = cursor.w,
-                .cursor_x = cursor.x,
-                .cursor_y = cursor.y,
                 .tint = .{ 0, 0, 0, 0 },
-                .picture = .{ picture_share, tile_grid[0], tile_grid[1], tile_grid[2] },
-                .graticule_color = graticule_over_land.lines,
-                .graticule_equator = graticule_over_land.equator,
-                .graticule_grid = graticule.grid,
-                .graticule_named = graticule.named,
+                .picture = .{ picture_share, 0, 0, 0 },
                 .graticule_look = full_look,
             };
             sg.applyPipeline(r.fill_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+            sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&land_params));
             sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
             // The country that has been entered is not dimmed, and is
             // painted as its regions, each in its own colour (which fades
@@ -1017,7 +1043,7 @@ pub const Renderer = struct {
                 sg.draw(all.first, all.count, 1);
             }
             if (entered) |e| {
-                fs_params.look = full_look;
+                land_params.look = full_look;
                 if (region_indices) |indices| {
                     var region_bindings = bindings;
                     region_bindings.vertex_buffers[0] = e.regions.vertices;
@@ -1026,6 +1052,7 @@ pub const Renderer = struct {
                     fs_params.tint = .{ from[0], from[1], from[2], 1 - e.amount };
                     sg.applyBindings(region_bindings);
                     sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+                    sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&land_params));
                     sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
                     sg.draw(0, e.regions.entered.?.num_indices, 1);
                     sg.applyBindings(bindings);
@@ -1033,6 +1060,7 @@ pub const Renderer = struct {
                     // The same triangles again, over the dimmed ones.
                     vs_params.relief_shape[2] = style.depth_nudge;
                     sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+                    sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&land_params));
                     sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
                     for (found.runs[0..found.count]) |own| sg.draw(own.first, own.count, 1);
                 }
@@ -1040,68 +1068,20 @@ pub const Renderer = struct {
             }
 
             // Lakes lie on the land beneath them.
-            fs_params.look = full_look;
-            fs_params.graticule_color = graticule_over_water.lines;
-            fs_params.graticule_equator = graticule_over_water.equator;
+            land_params.look = full_look;
+            land_params.graticule_color = graticule_over_water.lines;
+            land_params.graticule_equator = graticule_over_water.equator;
             vs_params.relief_shape[2] = style.depth_nudge * 2;
             sg.applyUniforms(shd.UB_fill_vs_params, sg.asRange(&vs_params));
+            sg.applyUniforms(shd.UB_sphere_params, sg.asRange(&land_params));
             sg.applyUniforms(shd.UB_fill_fs_params, sg.asRange(&fs_params));
             sg.draw(mesh.lake_indices.first, mesh.lake_indices.count, 1);
         }
 
         // 2. The sea and the sky.
         {
-            // The seabed and sphere programs colour the sea in the same way,
-            // from the same textures and parameters.
-            var bindings: sg.Bindings = .{};
-            bindings.views[shd.VIEW_base_map] = (picture orelse r.blank_map).view;
-            bindings.views[shd.VIEW_heights] = terrain.heights.view;
-            bindings.views[shd.VIEW_highest_ground] = terrain.highest_ground.view;
-            bindings.views[shd.VIEW_slope_variance] = (terrain.slope_variance orelse r.blank_map).view;
-            bindings.views[shd.VIEW_cursor_shadow_map] = cursor_shadow_map;
-            bindings.views[shd.VIEW_tile_slots] = (if (tiles) |t| t.slots else r.blank_map).view;
-            bindings.views[shd.VIEW_tiles] = (if (tiles) |t| t.tiles else r.blank_tiles).view;
-            bindings.samplers[shd.SMP_map_sampler] = r.map_sampler;
-            bindings.samplers[shd.SMP_picture_sampler] = r.map_sampler;
-            bindings.samplers[shd.SMP_tile_sampler] = r.tile_sampler;
-            bindings.views[shd.VIEW_height_slots] = (if (r.height_tiles) |t| t.slots else r.blank_map).view;
-            bindings.views[shd.VIEW_height_tiles] = (if (r.height_tiles) |t| t.tiles else r.blank_tiles).view;
-            bindings.samplers[shd.SMP_height_tile_sampler] = r.tile_sampler;
-            bindings.samplers[shd.SMP_cursor_sampler] = r.shadow_sampler;
-            const params: shd.SphereParams = .{
-                .camera_position = camera_position,
-                .ray_right = math.toFloat4(math.scale(axes.right, half_height * aspect), 0),
-                .ray_up = math.toFloat4(math.scale(axes.up, half_height), 0),
-                .ray_forward = math.toFloat4(-axes.back, 0),
-                .ocean_color = style.ocean,
-                .sky_color = style.sky,
-                .graticule_color = graticule_over_water.lines,
-                .graticule_equator = graticule_over_water.equator,
-                .graticule_grid = graticule.grid,
-                .graticule_named = graticule.named,
-                // The sea is the satellite picture's as far as the land is.
-                .options = .{ if (satellite) picture_share else if (picture != null) 1 else 0, tile_grid[0], tile_grid[1], tile_grid[2] },
-                .look = full_look,
-                .light = light,
-                .lamp_color = lamp_color,
-                .varnish = varnish,
-                .relief = relief,
-                .room_up = room_up,
-                // The sea floor is part of the one surface that is lit: it
-                // is shaded by its own slopes, casts shadows and lies in
-                // the land's. With the floor switched off, the sea is a
-                // level sheet that the land's shadows fall on.
-                .terrain = .{ raise_scale, sink_scale, if (sea_mesh) sea_mesh_level else relief_level, ambient },
-                .heights_size = heights_size,
-                .heights_tiles = heights_tiles,
-                .cursor_ray = cursor.ray,
-                .cursor_ground = cursor.ground,
-                .cursor_u = cursor.u,
-                .cursor_v = cursor.v,
-                .cursor_w = cursor.w,
-                .cursor_x = cursor.x,
-                .cursor_y = cursor.y,
-            };
+            var bindings = lit_bindings;
+            const params = sea_params;
 
             if (sea_mesh) {
                 var mesh_bindings = bindings;

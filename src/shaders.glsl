@@ -874,7 +874,7 @@ layout(binding=0) uniform sphere_params {
     vec4 graticule_equator;
     vec4 graticule_grid;
     vec4 graticule_named;
-    vec4 options;         // x = base map opacity; yzw: see picture_color()
+    vec4 options;         // x = base map opacity, for the sea; yzw: see picture_color()
     vec4 look;            // see shade_surface()
     vec4 light;           // where the lamp is; see light_toward()
     vec4 lamp_color;      // see terrain_light()
@@ -1091,16 +1091,16 @@ void main() {
 @include_block globe
 @include_block raised_relief
 
-layout(binding=0) uniform fill_vs_params {
+layout(binding=1) uniform fill_vs_params {
     mat4 view_projection;
     // x = raised relief scale (see raise()), y = mip level of the heights to
     // sample, z = how far to nudge toward the camera (lakes lie exactly on
     // the land under them, and must win)
     vec4 relief_shape;
 };
-// The same height map the fragment shader reads as `land_heights`; a
-// texture used by both stages has to be declared once for each.
-layout(binding=2) uniform texture2D shape_heights;
+// The same height map the fragment shader reads as `heights`; a texture
+// used by both stages has to be declared once for each.
+layout(binding=3) uniform texture2D shape_heights;
 layout(binding=1) uniform sampler shape_sampler;
 in vec3 position; // on the unit sphere
 in vec4 color0;
@@ -1124,58 +1124,21 @@ void main() {
 @include_block equirect
 @include_block raised_relief
 
-layout(binding=1) uniform fill_fs_params {
-    vec4 camera_position;
-    vec4 look;         // see shade_surface()
-    vec4 light;        // where the lamp is; see light_toward()
-    vec4 lamp_color;   // see terrain_light()
-    vec4 varnish;      // see terrain_light()
-    vec4 relief;       // see terrain_light()
-    vec4 room_up;      // see terrain_light()
-    vec4 terrain;      // see terrain_light()
-    vec4 heights_size; // see terrain_light()
-    vec4 heights_tiles; // see fine_normal()
-    vec4 cursor_ray;   // these five: see cursor_light()
-    vec4 cursor_ground;
-    vec4 cursor_u;
-    vec4 cursor_v;
-    vec4 cursor_w;
-    vec4 cursor_x;
-    vec4 cursor_y;
+// The land is lit as the sea is, from the same inputs with the land's own
+// values: see the sea_inputs block.
+@include_block sea_inputs
+
+layout(binding=2) uniform fill_fs_params {
     // The fill is painted in rgb instead of its own colour, as far as a
     // says: a region's colour fades in from its country's.
     vec4 tint;
     // x = how much of the land's colour is the map picture's: the
-    // satellite map shows through the countries' colours. yzw: see
-    // picture_color().
+    // satellite map shows through the countries' colours.
     vec4 picture;
-    vec4 graticule_color; // these four: see the graticule block
-    vec4 graticule_equator;
-    vec4 graticule_grid;
-    vec4 graticule_named;
     // The look of the graticule, which is not dimmed with the land of the
     // countries beside the one entered.
     vec4 graticule_look;
 };
-layout(binding=0) uniform texture2D land_heights;
-layout(binding=1) uniform texture2D land_highest_ground; // see highest_ground.zig
-layout(binding=4) uniform texture2D land_cursor_shadow_map; // see cursor_light()
-layout(binding=10) uniform texture2D land_slope_variance; // see slope_variance.zig
-layout(binding=0) uniform sampler land_sampler;
-layout(binding=2) uniform sampler land_cursor_sampler;
-
-float terrain_height(vec2 uv, float level) {
-    return textureLod(sampler2D(land_heights, land_sampler), uv, level).r;
-}
-float terrain_highest(vec2 uv, float level) {
-    return textureLod(sampler2D(land_highest_ground, land_sampler), uv, level).r;
-}
-float terrain_roughness(vec2 uv, float level) {
-    return textureLod(sampler2D(land_slope_variance, land_sampler), uv, level).r;
-}
-vec2 cursor_occluder(vec2 at) {
-    return textureLod(sampler2D(land_cursor_shadow_map, land_cursor_sampler), at, 0.0).rg;
-}
 @include_block cursor_shadowing
 @include_block terrain_lighting
 @include_block graticule
@@ -1191,7 +1154,7 @@ void main() {
     vec2 uv_dx, uv_dy;
     vec2 uv = equirect_uv(point, uv_dx, uv_dy);
     vec3 land = mix(vertex_color.rgb, tint.rgb, tint.a);
-    if (picture.x > 0.0) land = mix(land, picture_color(uv, uv_dx, uv_dy, picture.yzw), picture.x);
+    if (picture.x > 0.0) land = mix(land, picture_color(uv, uv_dx, uv_dy, options.yzw), picture.x);
     vec3 color = terrain_light(land, point, uv, detail_level(uv_dx, uv_dy, heights_size.xy), camera_position.xyz, light, lamp_color, varnish, relief, room_up, terrain, heights_size);
     vec3 shaded = shade_surface(color, point, camera_position.xyz, look);
     if (graticule_color.a > 0.0) {
