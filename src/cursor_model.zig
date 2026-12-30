@@ -1353,9 +1353,10 @@ pub const Actor = struct {
             const hoisted = if (slot.*) |*hoisted| hoisted else continue;
             const hoist = hoisted.haul.now();
             const fly = hoist.height() * hoisted.haul.fly_per_hoist;
-            if (hoisted.cloth.columns != options.cloth_columns) {
-                hoisted.cloth = .init(hoist, halyard.at(run.length, hoist.top), halyard.at(run.length, hoist.bottom), flag.fly_direction, fly, options.cloth_columns);
-            }
+            // A flag on its way up or down has as much of the mesh as it
+            // has of its size.
+            const columns = cloth_zig.Cloth.columnsAt(options.cloth_columns, hoist.height() / hoisted.haul.full);
+            if (hoisted.cloth.columns != columns) hoisted.cloth = hoisted.cloth.remeshed(columns, 1 / hoisted.haul.fly_per_hoist);
             flown[count] = .{ .cloth = &hoisted.cloth, .hoist = hoist, .fly = fly };
             count += 1;
         }

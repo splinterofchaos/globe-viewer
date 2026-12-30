@@ -339,16 +339,61 @@ pub const Cloth = struct {
     /// many down the hoist as make its cells square.
     pub fn init(hoist: Hoist, top: Vec3, bottom: Vec3, fly_direction: Vec3, fly: f64, columns: usize) Cloth {
         const across = std.math.clamp(columns, 3, most_columns);
-        const cells_down = @as(f64, @floatFromInt(across - 1)) * math.length(top - bottom) / fly;
         var cloth: Cloth = .{
             .columns = across,
-            .rows = if (cells_down == cells_down) @intFromFloat(std.math.clamp(@round(cells_down) + 1, 3, most_rows)) else 3,
+            .rows = rowsFor(across, math.length(top - bottom) / fly),
             .positions = undefined,
             .previous = undefined,
             .hoist = hoist,
         };
         cloth.lay(top, bottom, fly_direction, fly);
         return cloth;
+    }
+
+    /// How many particles down the hoist make square cells of `columns`
+    /// along the fly, on a cloth `tall_per_fly` times as tall as long.
+    fn rowsFor(columns: usize, tall_per_fly: f64) usize {
+        const cells_down = @as(f64, @floatFromInt(columns - 1)) * tall_per_fly;
+        return if (cells_down == cells_down) @intFromFloat(std.math.clamp(@round(cells_down) + 1, 3, most_rows)) else 3;
+    }
+
+    /// How many particles along the fly a cloth has while it is `share`
+    /// of the size it flies at, of the `full` it has at that size: half
+    /// as many cells at half the size, and so on, so that a cell is never
+    /// smaller than it is on the flag as it flies. A flag being hoisted is
+    /// a few pixels of the screen, and is not worth the whole mesh.
+    pub fn columnsAt(full: usize, share: f64) usize {
+        const whole = std.math.clamp(full, 3, most_columns);
+        if (!(share > 0) or share >= 1) return whole;
+        const halvings: usize = @intFromFloat(@min(@floor(-@log2(share)), 16));
+        return @max(((whole - 1) >> @intCast(halvings)) + 1, 3);
+    }
+
+    /// The cloth as it is and as it moves, on a mesh of `columns`
+    /// particles along the fly: each particle is put where the cloth has
+    /// its place now (between four of the old ones).
+    pub fn remeshed(cloth: *const Cloth, columns: usize, tall_per_fly: f64) Cloth {
+        var new = cloth.*;
+        new.columns = std.math.clamp(columns, 3, most_columns);
+        new.rows = rowsFor(new.columns, tall_per_fly);
+        for (0..new.rows) |row| {
+            const down = @as(f64, @floatFromInt(row * (cloth.rows - 1))) / @as(f64, @floatFromInt(new.rows - 1));
+            const above = @min(@as(usize, @intFromFloat(down)), cloth.rows - 2);
+            for (0..new.columns) |column| {
+                const along = @as(f64, @floatFromInt(column * (cloth.columns - 1))) / @as(f64, @floatFromInt(new.columns - 1));
+                const left = @min(@as(usize, @intFromFloat(along)), cloth.columns - 2);
+                const from = above * cloth.columns + left;
+                const to = row * new.columns + column;
+                const weights = [2]f64{ along - @as(f64, @floatFromInt(left)), down - @as(f64, @floatFromInt(above)) };
+                inline for (.{ "positions", "previous" }) |field| {
+                    const old = &@field(cloth, field);
+                    const upper = old[from] + math.scale(old[from + 1] - old[from], weights[0]);
+                    const lower = old[from + cloth.columns] + math.scale(old[from + cloth.columns + 1] - old[from + cloth.columns], weights[0]);
+                    @field(new, field)[to] = upper + math.scale(lower - upper, weights[1]);
+                }
+            }
+        }
+        return new;
     }
 
     /// Lays the cloth out flat and at rest, as `init` does.
@@ -1067,6 +1112,27 @@ pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere,
 // Tests
 
 const testing = std.testing;
+
+test "a cloth has fewer cells while it is small, and keeps its shape on another mesh" {
+    try testing.expectEqual(@as(usize, 31), Cloth.columnsAt(31, 1));
+    try testing.expectEqual(@as(usize, 31), Cloth.columnsAt(31, 0.6));
+    try testing.expectEqual(@as(usize, 16), Cloth.columnsAt(31, 0.5));
+    try testing.expectEqual(@as(usize, 16), Cloth.columnsAt(31, 0.3));
+    try testing.expectEqual(@as(usize, 8), Cloth.columnsAt(31, 0.25));
+    try testing.expectEqual(@as(usize, 3), Cloth.columnsAt(31, 0.01));
+    try testing.expectEqual(@as(usize, 31), Cloth.columnsAt(31, 0));
+
+    const fine = Cloth.init(.{ .top = 2, .bottom = 20 }, .{ 0, 0, 36 }, .{ 0, 0, 18 }, .{ 1, 0, 0 }, 27, 31);
+    const coarse = fine.remeshed(16, 18.0 / 27.0);
+    try testing.expectEqual(@as(usize, 16), coarse.columns);
+    try testing.expectEqual(@as(usize, 11), coarse.rows);
+    const again = coarse.remeshed(31, 18.0 / 27.0);
+    try testing.expectEqual(fine.rows, again.rows);
+    // A flat cloth is the same flat cloth on any mesh.
+    for (fine.positions[0..fine.count()], again.positions[0..again.count()]) |was, is| {
+        try testing.expect(math.length(was - is) < 1e-9);
+    }
+}
 
 /// An upright pole on ground whose normal is z, and the wind along x: the
 /// halyard from 38 up the pole down to 5, and a flag 18 tall whose upper
