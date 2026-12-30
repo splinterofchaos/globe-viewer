@@ -1487,21 +1487,24 @@ fn wantedCursor() CursorLook {
 /// cursor while the app draws its own. Null while the mouse is not on
 /// the globe.
 /// For how long the mouse has to be on water before a flag gives way to
-/// a boat or a crab, and on land before those give way to a flag, in
-/// seconds.
-const cursor_look_delay = 0.1;
+/// a crab, and on land before a crab gives way to a flag, in seconds.
+const crab_delay = 0.1;
 
 fn syncCursor(dt: f64) ?renderer_zig.Cursor {
     const wanted = wantedCursor();
     if (std.meta.eql(wanted, app.cursor_look)) {
         app.cursor_look_awaited = 0;
     } else {
-        // A flag carried over a little water stays a flag, and a boat
-        // that brushes a shore stays a boat.
+        // A look gives way to another at once: between the flag and the
+        // boat the model itself goes over by degrees
+        // (`cursor_model.Actor`), and goes back from wherever it has got
+        // to. The crab is there or is not, so a flag carried over a
+        // little water stays a flag, and a crab that brushes a shore
+        // stays a crab.
         const lands = wanted == .flag or app.cursor_look == .flag;
-        const floats = wanted == .boat or wanted == .crab or app.cursor_look == .boat or app.cursor_look == .crab;
+        const crawls = wanted == .crab or app.cursor_look == .crab;
         app.cursor_look_awaited += dt;
-        if (!(lands and floats) or app.cursor_look_awaited >= cursor_look_delay) {
+        if (!(lands and crawls) or app.cursor_look_awaited >= crab_delay) {
             app.cursor_look_awaited = 0;
             app.cursor_look = wanted;
             setCursorLook(wanted);
