@@ -126,7 +126,7 @@
     "pole_obstructs_air": false,
     "cloth_columns": 24,
     "cloth_weight": 0.1,
-    "cloth_stiffness": 0,
+    "cloth_stiffness": 0.05,
     "cloth_stretch": 0.1,
     "halyard_slack": 0.0025,
     "cleat_height": 0.1,

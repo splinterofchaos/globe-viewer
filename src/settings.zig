@@ -355,7 +355,7 @@ pub const Settings = struct {
         /// designed one.
         cloth_weight: f64 = 0.5,
         /// How much the cloth resists a gentle bend, 0 to 1.
-        cloth_stiffness: f64 = 0,
+        cloth_stiffness: f64 = 0.05,
         /// How readily the cloth stretches, 0 to 1.
         cloth_stretch: f64 = 0.1,
         /// How much longer the halyard is than the straight line from the

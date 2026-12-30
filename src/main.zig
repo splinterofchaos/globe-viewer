@@ -106,6 +106,9 @@ const Options = struct {
     /// position: its radius as a share of the window's height, and the
     /// seconds a turn takes (negative for the other way round).
     cursor_circle: ?[2]f64 = null,
+    /// Writes what each flag's cloth is doing about itself to cloth.log
+    /// beside the program, twice a second (`cloth_zig.Cloth.State`).
+    cloth_log: bool = false,
 };
 
 const App = struct {
@@ -230,6 +233,7 @@ const App = struct {
     cursor_locked: ?[2]f64 = null,
     /// While dragging, the globe point that was grabbed.
     grabbed: ?math.Vec3 = null,
+    cloth_log: struct { text: std.ArrayList(u8) = .empty, elapsed: f64 = 0, next: f64 = 0 } = .{},
     /// Rotation speed in radians per second, carried on after a drag is released.
     spin: spin_zig.Velocity = .{ 0, 0 },
     /// Timestamped camera orientations of the drag in progress; the
@@ -344,6 +348,8 @@ fn parseOptions(args: []const [:0]const u8) !Options {
             fatal("Usage: globe [--map image.png|jpg] [--view lon,lat,altitude]\n\nUnrecognised argument: {s}", .{arg});
         }
     }
+        } else if (std.mem.eql(u8, arg, "--cloth-log")) {
+            options.cloth_log = true;
     return options;
 }
 
@@ -966,6 +972,27 @@ fn saveSettings() void {
 }
 
 // ---------------------------------------------------------------------------
+/// `--cloth-log`: a line for each flag on the halyard, twice a second, and
+/// the whole log written over cloth.log each time.
+fn logCloths(dt: f64, wind: f64) void {
+    const log = &app.cloth_log;
+    log.elapsed += dt;
+    if (log.elapsed < log.next) return;
+    log.next = log.elapsed + 0.5;
+    for (&app.cursor_actor.hoisted) |*slot| {
+        const hoisted = if (slot.*) |*hoisted| hoisted else continue;
+        const state = hoisted.cloth.state();
+        const line = std.fmt.allocPrint(app.gpa, "{d:.1}s {s} wind {d:.2} met {} folds {} touching {d:.2} clear {d:.2} passing {} hauled {} spread {d:.2}\n", .{
+            log.elapsed, std.mem.sliceTo(&hoisted.name, 0), wind, state.met, state.folds, state.touching_for, state.clear_for, state.passing, state.hauled, state.spread,
+        }) catch return;
+        defer app.gpa.free(line);
+        log.text.appendSlice(app.gpa, line) catch return;
+    }
+    const path = std.fs.path.join(app.gpa, &.{ app.exe_dir, "cloth.log" }) catch return;
+    defer app.gpa.free(path);
+    std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = log.text.items }) catch {};
+}
+
 // Input
 
 fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
@@ -1618,6 +1645,7 @@ fn setCursorLook(wanted: CursorLook) void {
             const host = std.mem.sliceTo(&flown.host, 0);
             const own = homeFlag().file;
             const courtesy: FlagFile = .country(host);
+        if (app.options.cloth_log) logCloths(dt, settings.wind);
             var files: [cursor_model.roles]FlagFile = @splat(.{});
             if (courtesy.readable() and !std.mem.eql(u8, home, host)) {
                 files[@intFromEnum(cursor_model.Role.ensign)] = own;

@@ -1372,6 +1372,7 @@ pub const Actor = struct {
         const air: cloth_zig.Air = .{
             .gravity = math.scale(space.up, -gravity * options.gravity),
             .wind = math.scale(flag.wind, wind_speed * options.wind),
+            .downwind = flag.wind,
             // No ground: a flag is not to lie on it. Cloth that hangs
             // lower than the pole's foot passes the map and is drawn over
             // it, as all of the model is.

@@ -183,6 +183,24 @@ const thickness = 1.0;
 /// rounder than that, or do not last.
 const caught_after = 1.0;
 const flat_fold = -0.8;
+/// A cloth is caught in itself, too, if balls of it have met without a
+/// break for this many seconds in a wind of at least `breeze`: what
+/// flies touches itself in passing, and what has passed through itself (a
+/// flag hauled up from a bundle faster than its particles can keep out
+/// of each other's way) is held there by its own balls. A cloth that is
+/// caught is let through itself until none of its balls have met for
+/// `clear_after` seconds: the wind blows it out, and what only comes
+/// apart for a moment on its way out is not caught again at once.
+///
+/// In less wind a cloth lies on itself and is not caught by that. But
+/// one that has been hauled since it last blew clear may have passed
+/// through itself, and is caught if its balls meet as long; and while a
+/// cloth is let through itself the wind blows at `burst` at the least,
+/// so that it blows out in still air too, and then hangs again.
+const held_after = 0.5;
+const clear_after = 0.5;
+const burst = 10.0;
+const breeze = 3.0;
 /// How far above the ground a particle is kept, and the share of its
 /// sliding speed it loses per step while it lies there.
 const ground_clearance = 0.5;
@@ -242,6 +260,9 @@ pub const Air = struct {
     gravity: Vec3,
     /// The wind's mean velocity.
     wind: Vec3,
+    /// A unit vector to where the wind blows, which it has in a calm too:
+    /// the way of a burst (`burst`). Null for the way of `wind`.
+    downwind: ?Vec3 = null,
     /// The unit normal of the ground, a plane through the origin that the
     /// cloth cannot pass; null for none.
     ground: ?Vec3 = null,
@@ -299,6 +320,18 @@ pub const Cloth = struct {
     /// For how long the cloth has been folded flat on itself somewhere
     /// (`folds`), in seconds.
     folded_for: f64 = 0,
+    /// For how long balls of it have met without a break, in a breeze, in
+    /// seconds, and how many pairs of them met in the last step.
+    touching_for: f64 = 0,
+    /// It is caught and let through itself, and for how long none of its
+    /// balls have met since, in seconds.
+    passing: bool = false,
+    clear_for: f64 = 0,
+    /// How tall it was at the last step, and whether it has been hauled
+    /// since it last blew clear.
+    tall: f64 = -1,
+    hauled: bool = false,
+    met: usize = 0,
 
     /// A flat cloth `fly` long, its hoist from `top` to `bottom`, lying
     /// along `fly_direction` (a unit vector) and at rest. It has `columns`
@@ -392,6 +425,10 @@ pub const Cloth = struct {
         const positions = cloth.positions[0..cloth.count()];
         const previous = cloth.previous[0..cloth.count()];
 
+        cloth.met = 0;
+        if (cloth.tall >= 0 and @abs(tall - cloth.tall) > 1e-9) cloth.hauled = true;
+        cloth.tall = tall;
+
         var acceleration: [most]Vec3 = undefined;
         @memset(acceleration[0..cloth.count()], air.gravity);
         cloth.addAirForces(&acceleration, fabric.weight / @max(air.density, 1e-6), seconds, grid);
@@ -454,7 +491,7 @@ pub const Cloth = struct {
             cloth.tetherRows(along * (1 + most_stretch * std.math.clamp(fabric.stretch, 0, 1)));
             // A cloth caught in itself is let through itself, to come
             // free.
-            if (cloth.folded_for < caught_after) cloth.separate(@min(along, down));
+            cloth.met = @max(cloth.met, cloth.separate(thickness * @min(along, down), cloth.folded_for < caught_after and !cloth.passing));
             if (air.pole) |pole| {
                 // Particles kept this far from the axis keep the threads
                 // between them, a cell's diagonal long at most, off the
@@ -500,10 +537,44 @@ pub const Cloth = struct {
 
     /// The end of a step: the hoist is where its places on the halyard
     /// have come to.
-    fn finish(cloth: *Cloth, seconds: f64, halyard: *const Halyard, hoist: Hoist, length: f64) void {
+    fn finish(cloth: *Cloth, seconds: f64, halyard: *const Halyard, hoist: Hoist, length: f64, windy: bool) void {
         for (0..cloth.rows) |row| cloth.positions[row * cloth.columns] = halyard.at(length, hoist.row(row, cloth.rows));
         cloth.folded_for = if (cloth.folds() > 0) cloth.folded_for + seconds else 0;
+        if (cloth.passing) {
+            cloth.clear_for = if (cloth.met == 0) cloth.clear_for + seconds else 0;
+            if (cloth.clear_for >= clear_after) {
+                cloth.passing = false;
+                cloth.hauled = false;
+                cloth.touching_for = 0;
+            }
+        } else if (!windy and !cloth.hauled) {
+            cloth.touching_for = 0;
+        } else {
+            cloth.touching_for = if (cloth.met > 0) cloth.touching_for + seconds else 0;
+            if (cloth.touching_for >= held_after) {
+                cloth.passing = true;
+                cloth.clear_for = 0;
+            }
+        }
         cloth.last_step = seconds;
+    }
+
+    /// What the cloth is doing about itself, for a log: how many pairs
+    /// of its balls met in the last step, how many of its cells are
+    /// folded flat on their neighbours, for how long balls have met and
+    /// for how long none have, whether it is let through itself, and the
+    /// share of its area that is spread out (a crumpled cloth has little).
+    pub const State = struct { met: usize, folds: usize, touching_for: f64, clear_for: f64, passing: bool, hauled: bool, spread: f64 };
+
+    pub fn state(cloth: *const Cloth) State {
+        var area: f64 = 0;
+        for (0..cloth.rows - 1) |row| {
+            for (0..cloth.columns - 1) |column| area += math.length(cloth.cellNormal(row, column)) / 2;
+        }
+        // Its cells are square, as tall as the hoist's share of each.
+        const cell = cloth.tall / @as(f64, @floatFromInt(cloth.rows - 1));
+        const whole = cell * cell * @as(f64, @floatFromInt((cloth.rows - 1) * (cloth.columns - 1)));
+        return .{ .met = cloth.met, .folds = cloth.folds(), .touching_for = cloth.touching_for, .clear_for = cloth.clear_for, .passing = cloth.passing, .hauled = cloth.hauled, .spread = if (whole > 0) area / whole else 0 };
     }
 
     fn cellNormal(cloth: *const Cloth, row: usize, column: usize) Vec3 {
@@ -538,9 +609,12 @@ pub const Cloth = struct {
     /// particles within two places of each other on the grid may meet:
     /// the cloth creases there. The balls are looked up in a hashed grid
     /// of cells one ball wide.
-    fn separate(cloth: *Cloth, spacing: f64) void {
+    ///
+    /// `apart` is the width of a ball. The answer is how many pairs of
+    /// balls met; with `part` false they are counted and left.
+    fn separate(cloth: *Cloth, apart: f64, part: bool) usize {
         const columns = cloth.columns;
-        const apart = thickness * spacing;
+        var met: usize = 0;
         const none = std.math.maxInt(u16);
         const buckets = 16384;
         const Cell = [3]i32;
@@ -590,6 +664,8 @@ pub const Cloth = struct {
                     if (square >= apart * apart or square < 1e-18) continue;
                     const columns_apart = @max(a % columns, b % columns) - @min(a % columns, b % columns);
                     if (b / columns - a / columns <= 2 and columns_apart <= 2) continue;
+                    met += 1;
+                    if (!part) continue;
                     const distance = @sqrt(square);
                     const toward_b = math.scale(between, 1 / distance);
                     const push = math.scale(toward_b, (apart - distance) / 2);
@@ -606,6 +682,7 @@ pub const Cloth = struct {
                 }
             }
         }
+        return met;
     }
 
     /// Keeps the cloth from stretching along the fly, in the same way:
@@ -921,7 +998,7 @@ pub const Atmosphere = struct {
 /// The halyard and the cloths are relaxed turn about, so that each
 /// relaxation of one has the other where it now is. Nothing joins one
 /// cloth to another.
-pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere, seconds: f64, run: Run, span: [2]Vec3, reach: f64, shift: Vec3, air: Air, fabric: Fabric, shaft: anytype) void {
+pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere, seconds: f64, run: Run, span: [2]Vec3, reach: f64, shift: Vec3, set: Air, fabric: Fabric, shaft: anytype) void {
     if (!(seconds > 0)) return;
     const flying = flown[0..@min(flown.len, most_cloths)];
     const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
@@ -934,6 +1011,16 @@ pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere,
     for (1..steps + 1) |nth| {
         const share = @as(f64, @floatFromInt(nth)) / @as(f64, @floatFromInt(steps));
         const ends = [2]Vec3{ ends_from[0] + math.scale(run.ends[0] - ends_from[0], share), ends_from[1] + math.scale(run.ends[1] - ends_from[1], share) };
+        // The wind, or a burst of it while a cloth is let through itself.
+        var air = set;
+        if (math.length(set.wind) < burst) {
+            for (flying) |each| {
+                if (!each.cloth.passing) continue;
+                const way = set.downwind orelse if (math.length(set.wind) > 1e-9) math.normalize(set.wind) else Vec3{ 1, 0, 0 };
+                air.wind = math.scale(way, burst);
+                break;
+            }
+        }
         // A halyard or a cloth that has come to no number is laid out
         // anew, before the air meets it.
         halyard.mend(ends);
@@ -971,7 +1058,7 @@ pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere,
         // the cloths have drawn it to, and the hoists are then on it.
         halyard.relax(ends, run.length, run.width, shaft, 0);
         halyard.finish(step_seconds, ends);
-        for (flying, 0..) |each, which| each.cloth.finish(step_seconds, halyard, now[which], run.length);
+        for (flying, 0..) |each, which| each.cloth.finish(step_seconds, halyard, now[which], run.length, math.length(set.wind) >= breeze);
     }
     for (flying) |each| each.cloth.hoist = each.hoist;
 }
@@ -1139,6 +1226,95 @@ test "a cloth folded through itself comes unfolded" {
             try testing.expect(rig.cloth.folded_for < 0.25);
         }
     }
+}
+
+test "a cloth hauled up from a bundle at the cleat flies clear of itself" {
+    // In slow motion ("Simulation speed"), a hoist is few steps long.
+    const tick = 0.3 / 60.0;
+    const fabric: Fabric = .{ .weight = 0.1, .stiffness = 0, .stretch = 0.1 };
+    const aspect = test_fly / test_hoist.height();
+    const bundle: Hoist = .{ .top = test_run.length - 0.05 * test_hoist.height(), .bottom = test_run.length };
+    var worst: usize = 0;
+    for ([_]Vec3{ .{ 100, 0, 0 }, .{ 70, 70, 0 }, .{ 0, 100, 0 }, .{ -100, 0, 0 }, .{ 40, -90, 0 }, .{ 250, 0, 0 } }) |wind| {
+        var air = test_air;
+        air.wind = wind;
+        air.density = 20;
+        air.turbulence = 1.5;
+        var halyard: Halyard = .init(test_run.ends);
+        var atmosphere: Atmosphere = .{};
+        var cloth: Cloth = .init(bundle, halyard.at(test_run.length, bundle.top), halyard.at(test_run.length, bundle.bottom), .{ 1, 0, 0 }, aspect * bundle.height(), 30);
+        // Hauled up in a third of a second, and then left to fly.
+        for (0..1200) |frame| {
+            const hoist = Hoist.between(bundle, test_hoist, @min(@as(f64, @floatFromInt(frame + 1)) / 18, 1));
+            const span = [2]Vec3{ test_run.ends[0] - Vec3{ 0, 0, hoist.top }, test_run.ends[0] - Vec3{ 0, 0, hoist.bottom } };
+            advance(&halyard, &.{.{ .cloth = &cloth, .hoist = hoist, .fly = aspect * hoist.height() }}, &atmosphere, tick, test_run, span, test_fly, .{ 0, 0, 0 }, air, fabric, NoShaft{});
+        }
+        worst = @max(worst, cloth.met + cloth.folds() + @intFromBool(cloth.passing));
+    }
+    try testing.expectEqual(@as(usize, 0), worst);
+}
+
+test "in still air a cloth hauled up from a bundle is blown out by a burst, and then hangs" {
+    const tick = 0.3 / 60.0;
+    const fabric: Fabric = .{ .weight = 0.1, .stiffness = 0, .stretch = 0.1 };
+    const aspect = test_fly / test_hoist.height();
+    const bundle: Hoist = .{ .top = test_run.length - 0.05 * test_hoist.height(), .bottom = test_run.length };
+    var halyard: Halyard = .init(test_run.ends);
+    var atmosphere: Atmosphere = .{};
+    var cloth: Cloth = .init(bundle, halyard.at(test_run.length, bundle.top), halyard.at(test_run.length, bundle.bottom), .{ 1, 0, 0 }, aspect * bundle.height(), 30);
+    var furthest: f64 = 0;
+    var bursts: usize = 0;
+    for (0..4000) |frame| {
+        const hoist = Hoist.between(bundle, test_hoist, @min(@as(f64, @floatFromInt(frame + 1)) / 18, 1));
+        const span = [2]Vec3{ test_run.ends[0] - Vec3{ 0, 0, hoist.top }, test_run.ends[0] - Vec3{ 0, 0, hoist.bottom } };
+        const was = cloth.passing;
+        advance(&halyard, &.{.{ .cloth = &cloth, .hoist = hoist, .fly = aspect * hoist.height() }}, &atmosphere, tick, test_run, span, test_fly, .{ 0, 0, 0 }, still_air, fabric, NoShaft{});
+        if (cloth.passing and !was) bursts += 1;
+        furthest = @max(furthest, flyEnd(&cloth)[0]);
+    }
+    // It was caught once, blew out downwind, and hangs by the halyard
+    // again with nothing to blow it.
+    try testing.expectEqual(@as(usize, 1), bursts);
+    try testing.expect(!cloth.passing and !cloth.hauled);
+    try testing.expect(furthest > 0.6 * test_fly);
+    try testing.expect(flyEnd(&cloth)[0] < 0.3 * test_fly);
+}
+
+test "a cloth crumpled into a ball at its fly end blows out flat" {
+    const fabric: Fabric = .{ .weight = 0.1, .stiffness = 0, .stretch = 0.1 };
+    var air = test_air;
+    air.density = 20;
+    air.turbulence = 1.5;
+    air.wind = .{ 230, 0, 0 };
+    var halyard: Halyard = .init(test_run.ends);
+    var atmosphere: Atmosphere = .{};
+    var cloth: Cloth = .init(test_hoist, .{ 0, 0, 36 }, .{ 0, 0, 18 }, .{ 1, 0, 0 }, test_fly, 30);
+    const span = [2]Vec3{ test_run.ends[0] - Vec3{ 0, 0, test_hoist.top }, test_run.ends[0] - Vec3{ 0, 0, test_hoist.bottom } };
+    const flown = [_]Flown{.{ .cloth = &cloth, .hoist = test_hoist, .fly = test_fly }};
+    for (0..600) |_| advance(&halyard, &flown, &atmosphere, 0.005, test_run, span, test_fly, .{ 0, 0, 0 }, air, fabric, NoShaft{});
+    // The outer half of it, every particle put somewhere in a ball two
+    // cells wide.
+    var random = std.Random.DefaultPrng.init(7);
+    const centre = cloth.positions[(cloth.rows / 2) * cloth.columns + cloth.columns / 2];
+    const cell = test_fly / @as(f64, @floatFromInt(cloth.columns - 1));
+    for (0..cloth.rows) |row| {
+        for (cloth.columns / 2..cloth.columns) |column| {
+            const r = random.random();
+            cloth.positions[row * cloth.columns + column] = centre + math.scale(Vec3{ r.float(f64) - 0.5, r.float(f64) - 0.5, r.float(f64) - 0.5 }, 2 * cell);
+        }
+    }
+    cloth.previous = cloth.positions;
+    for (0..2400) |_| advance(&halyard, &flown, &atmosphere, 0.005, test_run, span, test_fly, .{ 0, 0, 0 }, air, fabric, NoShaft{});
+    // How much of its area the outer half has: a crumpled cloth has
+    // little.
+    var area: f64 = 0;
+    for (0..cloth.rows - 1) |row| {
+        for (cloth.columns / 2..cloth.columns - 1) |column| area += math.length(cloth.cellNormal(row, column)) / 2;
+    }
+    const whole = test_hoist.height() * cell * @as(f64, @floatFromInt(cloth.columns - 1 - cloth.columns / 2));
+    try testing.expect(area > 0.8 * whole);
+    try testing.expect(!cloth.passing and cloth.folds() == 0);
+    try testing.expect(flyEnd(&cloth)[0] > 0.6 * test_fly);
 }
 
 test "a finer cloth flies as a coarser one does" {
