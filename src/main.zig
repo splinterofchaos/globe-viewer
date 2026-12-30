@@ -196,8 +196,9 @@ const App = struct {
     /// can be.
     country_fonts: []const fonts_zig.Font = &.{},
     menu_lists: menu_zig.Lists = .{},
-    /// The Wikidata item of the region whose flag the cursor last flew.
-    cursor_region: u32 = 0,
+    /// The file of the flag that the cursor's halyard last had in each
+    /// role, which is still its picture while its cloth is hauled down.
+    cursor_flag_files: [cursor_model.roles]FlagFile = @splat(.{}),
     /// The code of the country whose flag the cursor last was; zeros
     /// before there has been one.
     cursor_host: [4]u8 = @splat(0),
@@ -1489,9 +1490,6 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
         };
         app.cursor_actor.update(look, space, place, dt, options);
         app.cursor_actor.build(&app.cursor_mesh, look, space, options);
-        // The ensign has been struck: the texture is the country's flag
-        // and its region's from here on.
-        if (look == .flag and look.flag.struck != null and app.cursor_actor.ensign == null) setCursorLook(app.cursor_look);
         return .{
             .pointer = at,
             .space = space,
@@ -1521,38 +1519,37 @@ fn setCursorLook(wanted: CursorLook) void {
             return;
         },
         .boat => |flown| {
-            var flags = loadBoatFlags(flown.home, flown.host);
-            // In its home waters the boat keeps the one flag, and the
-            // flag of the region that the pointer has left stays in the
-            // texture while its cloth is hauled down.
-            const at_home = std.mem.eql(u8, std.mem.sliceTo(&flown.home, 0), std.mem.sliceTo(&flown.host, 0));
-            if (at_home and app.cursor_region != 0 and app.cursor_actor.region_cloth != null and app.cursor_actor.ensign == null) {
-                if (loadFlags(flown.host, app.cursor_region)) |both| {
-                    flags = .{ .country = both.country, .left = both.region };
-                } else |_| {}
+            // The boat flies the flag of its home as its ensign and under
+            // it, as a courtesy flag, that of the country that was last
+            // pointed at. In its home country's waters, and with no
+            // country pointed at yet, it flies the one flag. A home that
+            // has no flag, as Antarctica has none, flies Earth's.
+            const home = std.mem.sliceTo(&flown.home, 0);
+            const host = std.mem.sliceTo(&flown.host, 0);
+            var own: FlagFile = .country(home);
+            if (!own.readable()) own = .country("EARTH");
+            const courtesy: FlagFile = .country(host);
+            var files: [cursor_model.roles]FlagFile = @splat(.{});
+            if (courtesy.readable() and !std.mem.eql(u8, home, host)) {
+                files[@intFromEnum(cursor_model.Role.ensign)] = own;
+                files[@intFromEnum(cursor_model.Role.country)] = courtesy;
+            } else {
+                files[@intFromEnum(cursor_model.Role.country)] = own;
             }
-            app.cursor_model = .{ .boat = flags };
+            app.cursor_model = .{ .boat = flyFlags(files) };
             return;
         },
         .flag => |flag| {
-            // The flag of a region that the pointer has left stays in the
-            // texture while its cloth is hauled down.
-            const striking = app.cursor_actor.ensign != null and app.cursor_actor.cloth != null and app.cursor_actor.region_cloth != null;
-            const leaving = !striking and flag.region == 0 and app.cursor_actor.region_cloth != null;
-            if (flag.region != 0) app.cursor_region = flag.region;
             app.cursor_host = flag.code;
-            // And a boat's ensign stays in it while that is struck; the
-            // region's flag is loaded once it is (`syncCursor`).
-            if (striking) {
-                if (loadStruck(flag.code)) |flags| {
-                    app.cursor_model = .{ .flag = flags };
-                    return;
-                } else |_| {}
-            }
-            if (loadFlags(flag.code, if (leaving) app.cursor_region else flag.region)) |flags| {
-                app.cursor_model = .{ .flag = if (leaving) .{ .country = flags.country, .left = flags.region } else flags };
+            var files: [cursor_model.roles]FlagFile = @splat(.{});
+            files[@intFromEnum(cursor_model.Role.country)] = .country(std.mem.sliceTo(&flag.code, 0));
+            files[@intFromEnum(cursor_model.Role.region)] = .region(flag.region);
+            // A country whose flag is not in the assets keeps the
+            // system's cursor.
+            if (flyFlags(files)) |flags| if (flags.flown[@intFromEnum(cursor_model.Role.country)]) {
+                app.cursor_model = .{ .flag = flags };
                 return;
-            } else |_| {}
+            };
         },
         .system => {},
     }
@@ -1582,33 +1579,71 @@ fn decodeFlag(name: []const u8) !texture.Pixels {
     return flag;
 }
 
-/// Hands the renderer a country's flag, from the flag's file in the
-/// assets, as the texture of the cursor's model, and with it the flag of
-/// the region with the Wikidata item `item`, if there is a file of it.
-/// The two are one texture, the region's under the country's.
-fn loadFlags(code: [4]u8, item: u32) !cursor_model.Flags {
-    var name: [40]u8 = undefined;
-    const country = try decodeFlag(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
-    defer country.deinit(app.gpa);
-    const region: ?texture.Pixels = if (item == 0) null else decodeFlag(try std.fmt.bufPrint(&name, "flags/regions/Q{d}.png", .{item})) catch null;
-    defer if (region) |under| under.deinit(app.gpa);
-    return flagSheet(country, region);
-}
+/// The file of a flag's picture in the assets; no name for no flag.
+const FlagFile = struct {
+    name: [40]u8 = @splat(0),
 
-/// Hands the renderer a country's flag and, under it in the one texture,
-/// the ensign of the boat that has come ashore there.
-fn loadStruck(code: [4]u8) !cursor_model.Flags {
-    var name: [40]u8 = undefined;
-    const country = try decodeFlag(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&code, 0)}));
-    defer country.deinit(app.gpa);
-    const home = homeCode(app.settings.cursor.home_country);
-    var own: ?texture.Pixels = null;
-    if (home[0] != 0) own = decodeFlag(try std.fmt.bufPrint(&name, "flags/{s}.png", .{std.mem.sliceTo(&home, 0)})) catch null;
-    // A home that has no flag flies Earth's.
-    const ensign = own orelse try decodeFlag("flags/EARTH.png");
-    defer ensign.deinit(app.gpa);
-    const sheet = try flagSheet(country, ensign);
-    return .{ .country = sheet.country, .struck = sheet.region };
+    /// The flag of the country with a code, or of Earth.
+    fn country(code: []const u8) FlagFile {
+        var file: FlagFile = .{};
+        if (code.len > 0) _ = std.fmt.bufPrint(&file.name, "flags/{s}.png", .{code}) catch {
+            file = .{};
+        };
+        return file;
+    }
+
+    /// The flag of the region with a Wikidata item; none for 0.
+    fn region(item: u32) FlagFile {
+        var file: FlagFile = .{};
+        if (item != 0) _ = std.fmt.bufPrint(&file.name, "flags/regions/Q{d}.png", .{item}) catch {
+            file = .{};
+        };
+        return file;
+    }
+
+    fn path(file: *const FlagFile) []const u8 {
+        return std.mem.sliceTo(&file.name, 0);
+    }
+
+    /// Whether there is such a file in the assets.
+    fn readable(file: *const FlagFile) bool {
+        if (file.path().len == 0) return false;
+        const bytes = readAsset(file.path()) catch return false;
+        app.gpa.free(bytes);
+        return true;
+    }
+};
+
+/// Hands the renderer the flags of the cursor's halyard as one texture:
+/// in each role the flag of `wanted`, which is to fly, and in a role that
+/// `wanted` has no flag for, the flag whose cloth is still on the halyard,
+/// which is hauled down under its own picture. A file that cannot be read
+/// is no flag. Null if there is then no flag at all.
+fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
+    var pixels: [cursor_model.roles]?texture.Pixels = @splat(null);
+    defer for (pixels) |held| if (held) |flag| flag.deinit(app.gpa);
+    var flags: cursor_model.Flags = .{};
+    var any = false;
+    for (&pixels, &flags.flown, &app.cursor_flag_files, wanted, 0..) |*flag, *flown, *last, file, role| {
+        if (file.path().len != 0) flag.* = decodeFlag(file.path()) catch null;
+        flown.* = flag.* != null;
+        if (flown.*) {
+            last.* = file;
+        } else if (app.cursor_actor.flies(@enumFromInt(role)) and last.path().len != 0) {
+            flag.* = decodeFlag(last.path()) catch null;
+        }
+        if (flag.* == null) last.* = .{};
+        any = any or flag.* != null;
+    }
+    if (any) {
+        if (flagSheet(pixels)) |pictures| {
+            flags.pictures = pictures;
+            return flags;
+        } else |_| {}
+    }
+    app.cursor_flag_files = @splat(.{});
+    app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
+    return null;
 }
 
 /// The "home_country" setting as the name of a flag's file: its letters,
@@ -1621,66 +1656,46 @@ fn homeCode(setting: []const u8) [8]u8 {
     return code;
 }
 
-/// Hands the renderer the flags that the boat of the country `home` flies
-/// where the country `host` was last pointed at, as the texture of the
-/// cursor's model: its ensign, and under it its courtesy flag, each from
-/// its file in the assets. A home with no file flies Earth's flag. A
-/// host with no file, or a code of zeros, has no courtesy flag flown.
-fn loadBoatFlags(home: [8]u8, host: [4]u8) ?cursor_model.Flags {
-    var name: [40]u8 = undefined;
-    var flown: [2]?texture.Pixels = .{ null, null };
-    defer for (flown) |flag| if (flag) |pixels| pixels.deinit(app.gpa);
-    for (&flown, [2][]const u8{ std.mem.sliceTo(&home, 0), std.mem.sliceTo(&host, 0) }) |*flag, code| {
-        if (code.len == 0) continue;
-        const file = std.fmt.bufPrint(&name, "flags/{s}.png", .{code}) catch continue;
-        flag.* = decodeFlag(file) catch null;
-    }
-    // A home that has no flag, as Antarctica has none, flies Earth's.
-    if (flown[0] == null) flown[0] = decodeFlag("flags/EARTH.png") catch null;
-    // A boat in its home country's waters flies the one flag.
-    const same = std.mem.eql(u8, std.mem.sliceTo(&home, 0), std.mem.sliceTo(&host, 0));
-    if (flown[0]) |ensign| return flagSheet(ensign, if (same) null else flown[1]) catch null;
-    if (flown[1]) |courtesy| return flagSheet(courtesy, null) catch null;
-    app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
-    return null;
-}
-
-/// Hands the renderer one flag's picture, or two as one texture, the
-/// second under the first, as the texture of the cursor's model: `Flags`
-/// has where each is in it.
-fn flagSheet(country: texture.Pixels, region: ?texture.Pixels) !cursor_model.Flags {
-    const proportion = @as(f64, @floatFromInt(country.size[0])) / @as(f64, @floatFromInt(country.size[1]));
-    const under = region orelse {
-        try app.renderer.setCursorPicture(app.gpa, country.rgba, country.size);
-        return .{ .country = .{ .aspect = proportion } };
-    };
-
-    // Each flag's own edge is drawn on into the gap between them and
-    // beside the narrower one, so that the smaller copies of the texture
-    // (its mipmaps) do not mix one flag into the other.
+/// Hands the renderer the flags' pictures as one texture, one under
+/// another, as the texture of the cursor's model. Returned is where each
+/// is in it.
+fn flagSheet(flags: [cursor_model.roles]?texture.Pixels) ![cursor_model.roles]?cursor_model.Picture {
+    // Each flag's own edge is drawn on into the gap between it and the
+    // next and beside the narrower ones, so that the smaller copies of
+    // the texture (its mipmaps) do not mix one flag into another.
     const gap = 16;
-    const size: [2]u32 = .{ @max(country.size[0], under.size[0]), country.size[1] + gap + under.size[1] };
+    var size: [2]u32 = .{ 0, 0 };
+    var tops: [cursor_model.roles]u32 = undefined;
+    for (flags, &tops) |held, *top| {
+        const flag = held orelse continue;
+        if (size[1] != 0) size[1] += gap;
+        top.* = size[1];
+        size = .{ @max(size[0], flag.size[0]), size[1] + flag.size[1] };
+    }
     const sheet = try app.gpa.alloc(u8, @as(usize, size[0]) * size[1] * 4);
     defer app.gpa.free(sheet);
-    const region_top = country.size[1] + gap;
-    for (0..size[1]) |y| {
-        const from = if (y < country.size[1] + gap / 2) country else under;
-        const row = if (y < country.size[1] + gap / 2) @min(y, country.size[1] - 1) else y -| region_top;
-        for (0..size[0]) |x| {
-            const source = (row * from.size[0] + @min(x, from.size[0] - 1)) * 4;
-            sheet[(y * size[0] + x) * 4 ..][0..4].* = from.rgba[source..][0..4].*;
-        }
-    }
-    try app.renderer.setCursorPicture(app.gpa, sheet, size);
+    var pictures: [cursor_model.roles]?cursor_model.Picture = @splat(null);
     const width: f32 = @floatFromInt(size[0]);
     const height: f32 = @floatFromInt(size[1]);
-    return .{
-        .country = .{ .aspect = proportion, .uv = .{ 0, 0, @as(f32, @floatFromInt(country.size[0])) / width, @as(f32, @floatFromInt(country.size[1])) / height } },
-        .region = .{
-            .aspect = @as(f64, @floatFromInt(under.size[0])) / @as(f64, @floatFromInt(under.size[1])),
-            .uv = .{ 0, @as(f32, @floatFromInt(region_top)) / height, @as(f32, @floatFromInt(under.size[0])) / width, 1 },
-        },
-    };
+    for (flags, tops, &pictures) |held, top, *picture| {
+        const flag = held orelse continue;
+        // Its rows, and half of the gap above it and below it.
+        const from = if (top == 0) 0 else top - gap / 2;
+        const to = @min(top + flag.size[1] + gap / 2, size[1]);
+        for (from..to) |y| {
+            const row = @min(y -| top, flag.size[1] - 1);
+            for (0..size[0]) |x| {
+                const source = (row * flag.size[0] + @min(x, flag.size[0] - 1)) * 4;
+                sheet[(y * size[0] + x) * 4 ..][0..4].* = flag.rgba[source..][0..4].*;
+            }
+        }
+        picture.* = .{
+            .aspect = @as(f64, @floatFromInt(flag.size[0])) / @as(f64, @floatFromInt(flag.size[1])),
+            .uv = .{ 0, @as(f32, @floatFromInt(top)) / height, @as(f32, @floatFromInt(flag.size[0])) / width, @as(f32, @floatFromInt(top + flag.size[1])) / height },
+        };
+    }
+    try app.renderer.setCursorPicture(app.gpa, sheet, size);
+    return pictures;
 }
 
 /// The cursor in framebuffer pixels while it points at the globe: not at

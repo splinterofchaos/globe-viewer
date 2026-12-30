@@ -53,9 +53,13 @@ read as a loop.
 - **Two long spans**, the two falls, each a single edge from the top of
   the pole to the cleat. Every other edge is shorter than half the longer
   fall.
-- **The fall farther from the pole's axis carries the flags.** Its upper
-  end is where the halyard leaves the sheave; its lower end is where it
-  comes to the cleat.
+- **The object's first vertex is the halyard's origin**: the upper end of
+  the fall that carries the flags, where the halyard leaves the sheave.
+  It is the first `v` line under the object's `o` line, which in Blender
+  is the vertex with index 0. The order of the edges does not matter. The
+  lower end of that fall is where the halyard comes to the cleat. If both
+  falls hang from the first vertex, the one farther from the pole's axis
+  carries the flags.
 - **The other fall returns** from the cleat to the sheave.
 - **At most 32 points**, no two neighbours in the same place.
 - **The remaining points** say where the rope passes between the falls:
@@ -69,8 +73,17 @@ inside of the bend that the route makes there, and clear of the `Pole`
 shape.
 
 Both falls are simulated as rope between their two ends, so they hang
-and take the wind. The returning fall collides with the model itself,
-every object of it, face by face. Faces must be wound so that their
-normals point out of the solid, as Blender's "Recalculate Outside"
-leaves them. The cloth and the fall that carries it collide with the
-`Pole` as a cylinder of the shaft's radius.
+and take the wind. The carrying fall is one rope from the origin to the
+cleat, and every flag is held on it at a distance along it from the
+origin: 0.7 feet of rope above the uppermost flag, which is 5 feet tall,
+and 1.05 feet between one flag and the next, each 4 feet tall. A flag is
+hoisted and hauled down by
+sliding along that rope, to and from the cleat. A fall too short for its
+flags holds what would be past the cleat at the cleat.
+
+The returning fall collides with the model itself, every object of it,
+face by face. Faces must be wound so that their normals point out of the
+solid, as Blender's "Recalculate Outside" leaves them. The carrying fall
+collides with the `Pole` as a round shaft of the radius that the `Pole`
+has at each height, and the cloth with the `Pole` as a cylinder of the
+shaft's radius at the cleat.

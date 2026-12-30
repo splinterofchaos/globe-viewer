@@ -7,16 +7,17 @@
 //! It is stepped by Verlet integration, and the constraints are then
 //! satisfied by relaxation (Gauss-Seidel projection), which is Jakobsen's
 //! scheme. One column of the grid is the hoist, and no particle of the
-//! cloth is fixed: it hangs from the halyard, a rope of the same
-//! particles and constraints, which is one line from a hook at the top of
-//! the pole down to a cleat. The line runs beside the hoist, and the hoist
-//! is made fast to it at its two corners (`hoist_ties`); the hoist is
-//! free of it between them. The halyard has some slack, and the wind
-//! draws it and the hoist off the pole in an arc. The hoist is the
-//! flag's heading, a doubled band of canvas: unlike the rest of the cloth
-//! it does not shorten when pushed together, and it does not bend
-//! readily. Its corners so stay as far apart as the line between them is
-//! long, and that length of the line is not left slack.
+//! cloth is fixed: it hangs on the halyard (rope.zig), one rope from where
+//! it leaves the top of the pole down to the cleat. Every particle of the
+//! hoist is made fast to a place on that rope, which is given by its
+//! distance along the rope from the rope's upper end (`Hoist`), and a flag
+//! is hoisted or hauled down by changing those distances: it slides along
+//! the rope. Any number of cloths hang on the one halyard, each at its own
+//! distances, and nothing joins one to another, so they may pass and
+//! overlap. The halyard may have some slack, and the wind then draws it
+//! and the hoists off the pole in an arc. The hoist is the flag's heading,
+//! a doubled band of canvas: unlike the rest of the cloth it does not
+//! shorten when pushed together, and it does not bend readily.
 //!
 //! The structural and shear constraints keep distances. The flexion
 //! constraint does not: it draws each particle toward the midpoint of its
@@ -35,8 +36,9 @@
 //! pushed along its normal in proportion to its area and to the component
 //! of the air's velocity relative to it along that normal, plus a little
 //! skin friction along its surface. The air is simulated too (air.zig):
-//! its velocity on a grid about the flag, into which the wind blows with
-//! its gusts and eddies. The air cannot pass through the cloth, the pole
+//! its velocity on a grid about the flags, all of which fly in the one
+//! air (`Atmosphere`), into which the wind blows with its gusts and
+//! eddies. The air cannot pass through the cloth, the pole
 //! or the ground, and goes round them; the cloth is pushed by the air a
 //! little way off either of its faces.
 //!
@@ -64,6 +66,7 @@
 const std = @import("std");
 const math = @import("math.zig");
 const air_zig = @import("air.zig");
+const rope_zig = @import("rope.zig");
 const Vec3 = math.Vec3;
 
 /// The most particles along the fly (from the pole outward) and down the
@@ -71,15 +74,9 @@ const Vec3 = math.Vec3;
 pub const most_columns = 61;
 pub const most_rows = 61;
 const most = most_columns * most_rows;
-/// How many links the halyard below the cloth is a chain of.
-const halyard_links = 8;
-/// The places at which the hoist is made fast to the halyard, spread
-/// evenly from its upper corner to its lower one.
-const hoist_ties = 2;
-/// The cloth's particles and the halyard's: a particle of the halyard
-/// beside each row of the cloth but the first and the last, where the
-/// cloth's corner is that particle; the links below; and the hook.
-const most_particles = most + (most_rows - 2) + halyard_links + 1;
+pub const Halyard = rope_zig.Halyard;
+/// How many cloths one halyard carries at most.
+pub const most_cloths = 3;
 /// The grid the constants below were chosen for.
 const designed_columns = 13;
 const designed_rows = 9;
@@ -113,9 +110,7 @@ const stiffest_bend = 0.1;
 const heading_bend = 0.5;
 /// The same for the halyard, which is hauled taut and made fast at the
 /// cleat: the tension in it draws each length of it straight between
-/// the places where something pulls it aside (the cloth's corners).
-/// Its links only keep their lengths, which leaves a line of them as
-/// ready to lie crooked as straight, so the tension is given here.
+/// the places where something pulls it aside (`rope_zig.Line.relax`).
 const halyard_tension = 0.5;
 /// The share of a particle's velocity that survives a second in still air
 /// with no cloth around it: numerical damping, apart from the air's drag.
@@ -197,41 +192,42 @@ const ground_friction = 0.3;
 /// draws it.
 const pole_friction = 0.02;
 
-/// Where the cloth hangs on the pole: from the halyard, a rope. A short
-/// length of it runs from `hook`, at the top of the pole, to the cloth's
-/// upper corner, and the rest from the cloth's lower corner down to
-/// `cleat`, where it is made fast. `top` and `bottom` are where those two
-/// corners are when the halyard is taut and the hoist lies straight.
+/// Where a cloth is bent on the halyard: its hoist's upper and lower
+/// corners, each as its distance along the halyard from the halyard's
+/// origin, the end at the top of the pole. The hoist is as tall as the
+/// two are apart.
 pub const Hoist = struct {
-    hook: Vec3,
-    top: Vec3,
-    bottom: Vec3,
-    cleat: Vec3,
-    /// The length of the halyard from the cloth's lower corner to the
-    /// cleat, for a halyard that carries something on the way and so does
-    /// not run straight there; null for one that does.
-    rope: ?f64 = null,
-    /// Where the halyard goes on to past the hook, and past the cleat,
-    /// when what are the hook and the cleat to this cloth are places on a
-    /// longer halyard that carries another cloth too.
-    above: ?Onward = null,
-    below: ?Onward = null,
+    top: f64,
+    bottom: f64,
 
-    /// The end of a halyard that goes on, and how long it is from there
-    /// to this cloth's end of it.
-    pub const Onward = struct { end: Vec3, length: f64 };
-
-    fn between(from: Hoist, to: Hoist, share: f64) Hoist {
-        return .{
-            .hook = from.hook + math.scale(to.hook - from.hook, share),
-            .top = from.top + math.scale(to.top - from.top, share),
-            .bottom = from.bottom + math.scale(to.bottom - from.bottom, share),
-            .cleat = from.cleat + math.scale(to.cleat - from.cleat, share),
-            .rope = to.rope,
-            .above = to.above,
-            .below = to.below,
-        };
+    pub fn height(hoist: Hoist) f64 {
+        return hoist.bottom - hoist.top;
     }
+
+    pub fn between(from: Hoist, to: Hoist, share: f64) Hoist {
+        return .{ .top = from.top + (to.top - from.top) * share, .bottom = from.bottom + (to.bottom - from.bottom) * share };
+    }
+
+    /// How far along the halyard a row of a cloth of `rows` is.
+    fn row(hoist: Hoist, nth: usize, rows: usize) f64 {
+        return hoist.top + hoist.height() * @as(f64, @floatFromInt(nth)) / @as(f64, @floatFromInt(rows - 1));
+    }
+};
+
+/// How the halyard runs: its two ends, the origin at the top of the pole
+/// and then the cleat, how long it is between them, and its thickness.
+pub const Run = struct {
+    ends: [2]Vec3,
+    length: f64,
+    width: f64,
+};
+
+/// A cloth that flies from the halyard: where its hoist is to be on it,
+/// and how long its fly is.
+pub const Flown = struct {
+    cloth: *Cloth,
+    hoist: Hoist,
+    fly: f64,
 };
 
 /// A round pole: the two ends of its axis, and its radius.
@@ -280,9 +276,10 @@ pub const Fabric = struct {
     stiffness: f64 = 0.2,
     /// How readily it stretches, 0 to 1. At 0 it keeps its size.
     stretch: f64 = 0,
-    /// How much longer the halyard is than the straight line from the
-    /// cloth's lower corner to the cleat, as a share of the hoist's
-    /// length: the slack that lets the wind draw the hoist off the pole.
+    /// How much longer the halyard is than the straight line from its
+    /// origin to the cleat, as a share of the hoist's length of a
+    /// country's flag: the slack that lets the wind draw the hoists off
+    /// the pole.
     halyard_slack: f64 = 0.06,
 };
 
@@ -292,200 +289,55 @@ pub const Cloth = struct {
     rows: usize,
     /// Row by row from the top, each from the hoist outward: `columns *
     /// rows` of them.
-    positions: [most_particles]Vec3,
+    positions: [most]Vec3,
     /// Where each particle was one step ago.
-    previous: [most_particles]Vec3,
+    previous: [most]Vec3,
+    /// Where its hoist was on the halyard when it was last advanced.
     hoist: Hoist,
     /// The length of the last step, which the velocities are measured over.
     last_step: f64 = longest_step,
-    time: f64 = 0,
     /// For how long the cloth has been folded flat on itself somewhere
     /// (`folds`), in seconds.
     folded_for: f64 = 0,
-    /// The air about the flag, once it has been set blowing. Of two
-    /// cloths on one halyard only the upper one's is in use
-    /// (`advanceTogether`).
-    air: air_zig.Grid = undefined,
-    air_started: bool = false,
-    /// Motes that the air carries, to show how it moves: where each is
-    /// and for how long it has been carried, in seconds.
-    motes: [mote_count]Vec3 = @splat(.{ 0, 0, 0 }),
-    mote_ages: [mote_count]f32 = @splat(std.math.inf(f32)),
-    random: std.Random.DefaultPrng = .init(0),
 
-    /// A flat cloth `fly` long, lying from the hoist along `fly_direction`
-    /// (a unit vector) and at rest. It has `columns` particles along the
-    /// fly, or as near to that as it can have, and as many down the hoist
-    /// as make its cells square.
-    pub fn init(hoist: Hoist, fly_direction: Vec3, fly: f64, columns: usize) Cloth {
+    /// A flat cloth `fly` long, its hoist from `top` to `bottom`, lying
+    /// along `fly_direction` (a unit vector) and at rest. It has `columns`
+    /// particles along the fly, or as near to that as it can have, and as
+    /// many down the hoist as make its cells square.
+    pub fn init(hoist: Hoist, top: Vec3, bottom: Vec3, fly_direction: Vec3, fly: f64, columns: usize) Cloth {
         const across = std.math.clamp(columns, 3, most_columns);
-        const cells_down = @as(f64, @floatFromInt(across - 1)) * math.length(hoist.top - hoist.bottom) / fly;
+        const cells_down = @as(f64, @floatFromInt(across - 1)) * math.length(top - bottom) / fly;
         var cloth: Cloth = .{
             .columns = across,
-            .rows = @intFromFloat(std.math.clamp(@round(cells_down) + 1, 3, most_rows)),
+            .rows = if (cells_down == cells_down) @intFromFloat(std.math.clamp(@round(cells_down) + 1, 3, most_rows)) else 3,
             .positions = undefined,
             .previous = undefined,
             .hoist = hoist,
         };
+        cloth.lay(top, bottom, fly_direction, fly);
+        return cloth;
+    }
+
+    /// Lays the cloth out flat and at rest, as `init` does.
+    fn lay(cloth: *Cloth, top: Vec3, bottom: Vec3, fly_direction: Vec3, fly: f64) void {
         for (0..cloth.rows) |row| {
+            const share = @as(f64, @floatFromInt(row)) / @as(f64, @floatFromInt(cloth.rows - 1));
+            const on_hoist = top + math.scale(bottom - top, share);
             for (0..cloth.columns) |column| {
                 const along = fly * @as(f64, @floatFromInt(column)) / @as(f64, @floatFromInt(cloth.columns - 1));
-                cloth.positions[row * cloth.columns + column] = cloth.onHoist(hoist, row) + math.scale(fly_direction, along);
+                cloth.positions[row * cloth.columns + column] = on_hoist + math.scale(fly_direction, along);
             }
         }
-        for (1..cloth.rows - 1) |row| cloth.positions[cloth.rope(row)] = cloth.onHoist(hoist, row);
-        for (cloth.positions[cloth.links()..cloth.hook()], 1..) |*position, link| {
-            position.* = hoist.bottom + math.scale(hoist.cleat - hoist.bottom, @as(f64, @floatFromInt(link)) / halyard_links);
-        }
-        cloth.positions[cloth.hook()] = hoist.hook;
         cloth.previous = cloth.positions;
-        return cloth;
     }
 
     pub fn count(cloth: *const Cloth) usize {
         return cloth.columns * cloth.rows;
     }
 
-    /// The cloth's particles and the halyard's, which follow them: the
-    /// halyard beside the hoist (`rope`), its links from the cloth's lower
-    /// corner down, the last at the cleat, and the hook.
-    fn total(cloth: *const Cloth) usize {
-        return cloth.links() + halyard_links + 1;
-    }
-
-    /// The halyard's particle beside a row of the cloth. At the first row
-    /// and the last it is the cloth's own corner.
-    fn rope(cloth: *const Cloth, row: usize) usize {
-        if (row == 0) return 0;
-        if (row == cloth.rows - 1) return cloth.lowerCorner();
-        return cloth.count() + row - 1;
-    }
-
-    /// The first of the halyard's links below the cloth.
-    fn links(cloth: *const Cloth) usize {
-        return cloth.count() + cloth.rows - 2;
-    }
-
-    /// The halyard where it runs beside the hoist, from the cloth's upper
-    /// corner to its lower one: `rows` points, in `points`.
-    pub fn hoistRope(cloth: *const Cloth, points: *[most_rows]Vec3) []const Vec3 {
-        for (0..cloth.rows) |row| points[row] = cloth.positions[cloth.rope(row)];
-        return points[0..cloth.rows];
-    }
-
-    /// The last particle of all: the hook at the top of the pole, which
-    /// the cloth's upper corner hangs from by a short length of halyard.
-    fn hook(cloth: *const Cloth) usize {
-        return cloth.total() - 1;
-    }
-
-    /// That length of halyard: the hook, then the cloth's upper corner.
-    pub fn upperHalyard(cloth: *const Cloth) [2]Vec3 {
-        return .{ cloth.positions[cloth.hook()], cloth.positions[0] };
-    }
-
-    /// The cloth's lower corner on the hoist, where the halyard is tied.
+    /// The cloth's lower corner on the hoist.
     fn lowerCorner(cloth: *const Cloth) usize {
         return (cloth.rows - 1) * cloth.columns;
-    }
-
-    /// The halyard, from the cloth's lower corner to the cleat: the
-    /// corner, then each link's lower end.
-    pub fn halyard(cloth: *const Cloth) [halyard_links + 1]Vec3 {
-        var points: [halyard_links + 1]Vec3 = undefined;
-        points[0] = cloth.positions[cloth.lowerCorner()];
-        @memcpy(points[1..], cloth.positions[cloth.links()..cloth.hook()]);
-        return points;
-    }
-
-    /// Where a row of the cloth meets a hoist that is straight.
-    fn onHoist(cloth: *const Cloth, hoist: Hoist, row: usize) Vec3 {
-        const share = @as(f64, @floatFromInt(row)) / @as(f64, @floatFromInt(cloth.rows - 1));
-        return hoist.top + math.scale(hoist.bottom - hoist.top, share);
-    }
-
-    /// Whether a particle is fixed to the pole: the hook, and the
-    /// halyard's end at the cleat. No particle of the cloth is.
-    fn tied(cloth: *const Cloth, i: usize) bool {
-        return i == cloth.hook() or i == cloth.hook() - 1;
-    }
-
-    /// Simulates `seconds` of time. Over it the hoist moves to `hoist`
-    /// and the origin moves by `shift` through the air; `fly` is the
-    /// cloth's length (the hoist's own length is its height).
-    pub fn advance(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air, fabric: Fabric) void {
-        if (seconds <= 0) return;
-        const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
-        // A frame too long for `most_steps` is simulated in slow motion.
-        const step_seconds = @min(seconds / @as(f64, @floatFromInt(steps)), longest_step);
-        const from = cloth.hoist;
-        const step_shift = math.scale(shift, 1 / @as(f64, @floatFromInt(steps)));
-        for (1..steps + 1) |nth| {
-            const share = @as(f64, @floatFromInt(nth)) / @as(f64, @floatFromInt(steps));
-            cloth.step(step_seconds, Hoist.between(from, hoist, share), step_shift, fly, air, fabric);
-        }
-        cloth.hoist = hoist;
-    }
-
-    /// Simulates `seconds` of two cloths on one halyard, `lower` under
-    /// `upper`: the halyard goes from `upper`'s lower corner on to
-    /// `lower`'s upper corner and from `lower`'s lower corner to the
-    /// cleat. To each cloth the other's corner is the end of its own
-    /// length of the halyard (its cleat to `upper`, its hook to `lower`),
-    /// and the two are relaxed together, turn about, so that each
-    /// relaxation of one has the other's corner where it now is. Both fly
-    /// in one air, which is `upper`'s and is about the two of them: each
-    /// is in the other's wake, and `upper`'s motes show the air of both.
-    pub fn advanceTogether(upper: *Cloth, lower: *Cloth, seconds: f64, hoists: [2]Hoist, shift: Vec3, flies: [2]f64, air: Air, fabric: Fabric) void {
-        if (seconds <= 0) return;
-        const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
-        const step_seconds = @min(seconds / @as(f64, @floatFromInt(steps)), longest_step);
-        const cloths = [2]*Cloth{ upper, lower };
-        const from = [2]Hoist{ upper.hoist, lower.hoist };
-        const step_shift = math.scale(shift, 1 / @as(f64, @floatFromInt(steps)));
-        for (1..steps + 1) |nth| {
-            const share = @as(f64, @floatFromInt(nth)) / @as(f64, @floatFromInt(steps));
-            var now: [2]Hoist = undefined;
-            var measures: [2]Measures = undefined;
-            for (cloths, 0..) |cloth, which| {
-                now[which] = Hoist.between(from[which], hoists[which], share);
-                cloth.carry(step_shift);
-            }
-            // The air's cube is about where the two hoists hang at rest:
-            // the lower one's own place swings with the upper cloth's
-            // corner, and a cube centred by it would carry all its air
-            // about with that corner.
-            const down = now[0].bottom - now[0].top;
-            const under = math.length(now[1].hook - now[1].top) + math.length(now[1].top - now[1].bottom);
-            const span = [2]Vec3{ now[0].top, now[0].bottom + math.scale(down, under / @max(math.length(down), 1e-9)) };
-            const fly = @max(flies[0], flies[1]);
-            upper.blow(step_seconds, span, step_shift, fly, air, fabric.weight, &.{ upper, lower });
-            upper.carryMotes(step_seconds, span, step_shift, fly, air);
-            for (cloths, 0..) |cloth, which| {
-                measures[which] = cloth.move(step_seconds, now[which], flies[which], air, fabric, &upper.air);
-            }
-            for (0..@max(measures[0].relaxations, measures[1].relaxations)) |_| {
-                upper.positions[upper.hook() - 1] = lower.positions[0];
-                upper.relax(now[0], air, fabric, measures[0]);
-                lower.positions[lower.hook()] = upper.positions[upper.lowerCorner()];
-                lower.relax(now[1], air, fabric, measures[1]);
-            }
-            // The two cloths' ends of the length of halyard between them
-            // are where the other cloth's corner now is: the last
-            // relaxation of each moved its corner after the other's end
-            // had been put there.
-            upper.positions[upper.hook() - 1] = lower.positions[0];
-            lower.positions[lower.hook()] = upper.positions[upper.lowerCorner()];
-            for (cloths) |cloth| cloth.finish(step_seconds);
-        }
-        upper.hoist = hoists[0];
-        lower.hoist = hoists[1];
-    }
-
-    fn step(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air, fabric: Fabric) void {
-        const measures = cloth.begin(seconds, hoist, shift, fly, air, fabric);
-        for (0..measures.relaxations) |_| cloth.relax(hoist, air, fabric, measures);
-        cloth.finish(seconds);
     }
 
     /// The lengths and stiffnesses that a step's relaxations go by.
@@ -493,36 +345,21 @@ pub const Cloth = struct {
         along: f64,
         down: f64,
         diagonal: f64,
-        link: f64,
         structural_stiffness: f64,
         gentle_bend: f64,
         relaxations: usize,
     };
 
-    /// The start of a step: the air moves on, and the particles move as
-    /// the forces on them have them move.
-    fn begin(cloth: *Cloth, seconds: f64, hoist: Hoist, shift: Vec3, fly: f64, air: Air, fabric: Fabric) Measures {
-        cloth.carry(shift);
-        const span = [2]Vec3{ hoist.top, hoist.bottom };
-        cloth.blow(seconds, span, shift, fly, air, fabric.weight, &.{cloth});
-        cloth.carryMotes(seconds, span, shift, fly, air);
-        return cloth.move(seconds, hoist, fly, air, fabric, &cloth.air);
+    /// Whether every particle has a place that is a number.
+    fn sound(cloth: *const Cloth) bool {
+        for (cloth.positions[0..cloth.count()], cloth.previous[0..cloth.count()]) |position, was| {
+            const sum = position + was;
+            if (!std.math.isFinite(sum[0] + sum[1] + sum[2])) return false;
+        }
+        return true;
     }
 
-    /// The origin has moved by `shift`: the same places in the air are
-    /// now here.
-    /// Makes the air and the motes of `other` this cloth's own, as they
-    /// are: for a cloth that takes the place of `other` as the one whose
-    /// air it is.
-    pub fn takeAir(cloth: *Cloth, other: *const Cloth) void {
-        @memcpy(std.mem.asBytes(&cloth.air), std.mem.asBytes(&other.air));
-        cloth.air_started = other.air_started;
-        @memcpy(&cloth.motes, &other.motes);
-        @memcpy(&cloth.mote_ages, &other.mote_ages);
-    }
-
-    /// Turns the cloth about the origin, with its motion and the hoist it
-    /// last hung on: each place becomes the three dot products of it with
+    /// Turns the cloth about the origin, with its motion: each place becomes the three dot products of it with
     /// `rows`, the rows of a rotation. For when the space the cloth is
     /// kept in turns under it and it is to stay as it is in the world.
     pub fn turn(cloth: *Cloth, rows: [3]Vec3) void {
@@ -531,56 +368,51 @@ pub const Cloth = struct {
                 return .{ math.dot(by[0], place), math.dot(by[1], place), math.dot(by[2], place) };
             }
         }.turned;
-        for (cloth.positions[0..cloth.total()], cloth.previous[0..cloth.total()]) |*position, *was| {
+        for (cloth.positions[0..cloth.count()], cloth.previous[0..cloth.count()]) |*position, *was| {
             position.* = turned(rows, position.*);
             was.* = turned(rows, was.*);
         }
-        for (&cloth.motes) |*mote| mote.* = turned(rows, mote.*);
-        cloth.hoist.hook = turned(rows, cloth.hoist.hook);
-        cloth.hoist.top = turned(rows, cloth.hoist.top);
-        cloth.hoist.bottom = turned(rows, cloth.hoist.bottom);
-        cloth.hoist.cleat = turned(rows, cloth.hoist.cleat);
     }
 
+    /// The origin has moved by `shift`: the same places in the air are
+    /// now here.
     fn carry(cloth: *Cloth, shift: Vec3) void {
-        for (cloth.positions[0..cloth.total()], cloth.previous[0..cloth.total()]) |*position, *was| {
+        for (cloth.positions[0..cloth.count()], cloth.previous[0..cloth.count()]) |*position, *was| {
             position.* -= shift;
             was.* -= shift;
         }
     }
 
     /// Moves the particles as the forces on them have them move, in the
-    /// air of `grid`, which has been moved on by the step already.
-    fn move(cloth: *Cloth, seconds: f64, hoist: Hoist, fly: f64, air: Air, fabric: Fabric, grid: *const air_zig.Grid) Measures {
+    /// air of `grid`, which has been moved on by the step already. The
+    /// cloth is `tall` down its hoist and `fly` long.
+    fn move(cloth: *Cloth, seconds: f64, tall: f64, fly: f64, air: Air, fabric: Fabric, grid: *const air_zig.Grid) Measures {
         const columns = cloth.columns;
         const rows = cloth.rows;
-        const positions = cloth.positions[0..cloth.total()];
-        const previous = cloth.previous[0..cloth.total()];
+        const positions = cloth.positions[0..cloth.count()];
+        const previous = cloth.previous[0..cloth.count()];
 
-        var acceleration: [most_particles]Vec3 = undefined;
-        @memset(acceleration[0..cloth.total()], air.gravity);
+        var acceleration: [most]Vec3 = undefined;
+        @memset(acceleration[0..cloth.count()], air.gravity);
         cloth.addAirForces(&acceleration, fabric.weight / @max(air.density, 1e-6), seconds, grid);
 
         // Verlet integration, corrected for a step that differs in length
         // from the last.
         const kept = std.math.pow(f64, velocity_kept_per_second, seconds) * seconds / cloth.last_step;
-        for (positions, previous, 0..) |*position, *was, i| {
+        for (positions, previous, acceleration[0..cloth.count()]) |*position, *was, pushed| {
             const moved = math.scale(position.* - was.*, kept);
             was.* = position.*;
-            position.* = if (i == cloth.hook()) hoist.hook else if (cloth.tied(i)) hoist.cleat else position.* + moved + math.scale(acceleration[i], seconds * seconds);
+            position.* += moved + math.scale(pushed, seconds * seconds);
         }
 
         const along = fly / @as(f64, @floatFromInt(columns - 1));
-        const down = math.length(hoist.top - hoist.bottom) / @as(f64, @floatFromInt(rows - 1));
+        const down = @max(tall, 0) / @as(f64, @floatFromInt(rows - 1));
         const diagonal = @sqrt(along * along + down * down);
         const structural_stiffness = 1 - (1 - stretchiest) * std.math.clamp(fabric.stretch, 0, 1);
-        const slack = std.math.clamp(fabric.halyard_slack, 0, 1) * math.length(hoist.top - hoist.bottom);
-        const link = (hoist.rope orelse math.length(hoist.bottom - hoist.cleat) + slack) / halyard_links;
         return .{
             .along = along,
             .down = down,
             .diagonal = diagonal,
-            .link = link,
             .structural_stiffness = structural_stiffness,
             .gentle_bend = stiffest_bend * std.math.clamp(fabric.stiffness, 0, 1),
             // A correction crosses one cell in a relaxation.
@@ -588,16 +420,16 @@ pub const Cloth = struct {
         };
     }
 
-    /// One relaxation of everything that constrains the particles.
-    fn relax(cloth: *Cloth, hoist: Hoist, air: Air, fabric: Fabric, measures: Measures) void {
+    /// One relaxation of everything that constrains the particles but
+    /// the halyard (`bendOn`).
+    fn relax(cloth: *Cloth, air: Air, fabric: Fabric, measures: Measures) void {
         const columns = cloth.columns;
         const rows = cloth.rows;
-        const positions = cloth.positions[0..cloth.total()];
-        const previous = cloth.previous[0..cloth.total()];
+        const positions = cloth.positions[0..cloth.count()];
+        const previous = cloth.previous[0..cloth.count()];
         const along = measures.along;
         const down = measures.down;
         const diagonal = measures.diagonal;
-        const link = measures.link;
         const structural_stiffness = measures.structural_stiffness;
         const gentle_bend = measures.gentle_bend;
         const relaxations = measures.relaxations;
@@ -619,28 +451,6 @@ pub const Cloth = struct {
                     if (column == 0 and below) cloth.setApart(i, i + columns, down, 1);
                 }
             }
-            // The halyard: from the hook to the cloth's upper corner,
-            // beside the hoist, which is made fast to it at the ties, and
-            // a chain from the cloth's lower corner to the cleat.
-            cloth.constrain(cloth.hook(), 0, math.length(hoist.hook - hoist.top), 1);
-            for (0..rows - 1) |row| cloth.constrain(cloth.rope(row), cloth.rope(row + 1), down, 1);
-            for (1..hoist_ties - 1) |tie| {
-                const row = tie * (rows - 1) / (hoist_ties - 1);
-                if (row == 0 or row == rows - 1) continue;
-                cloth.constrain(cloth.rope(row), row * columns, 0, 1);
-            }
-            var upper = cloth.lowerCorner();
-            for (cloth.links()..cloth.hook()) |lower| {
-                cloth.constrain(upper, lower, link, 1);
-                upper = lower;
-            }
-            // Taut between the corners, and from the lower one down.
-            for (0..rows - 2) |row| cloth.bend(cloth.rope(row), cloth.rope(row + 1), cloth.rope(row + 2), halyard_tension);
-            for (0..halyard_links - 1) |nth| {
-                const first = if (nth == 0) cloth.lowerCorner() else cloth.links() + nth - 1;
-                cloth.bend(first, cloth.links() + nth, cloth.links() + nth + 1, halyard_tension);
-            }
-            cloth.tether(math.length(hoist.hook - hoist.top), down, link, hoist.above, hoist.below);
             cloth.tetherRows(along * (1 + most_stretch * std.math.clamp(fabric.stretch, 0, 1)));
             // A cloth caught in itself is let through itself, to come
             // free.
@@ -652,9 +462,10 @@ pub const Cloth = struct {
                 const reach = @sqrt(pole.radius * pole.radius + diagonal * diagonal / 4);
                 const axis = pole.top - pole.foot;
                 for (positions, previous, 0..) |*position, *was, i| {
-                    if (cloth.tied(i)) continue;
-                    // The hoist lies along the pole's surface.
-                    const kept_out = if (i % columns == 0 or i >= cloth.count()) pole.radius else reach;
+                    // The hoist is on the halyard, which is itself kept
+                    // off the pole.
+                    if (i % columns == 0) continue;
+                    const kept_out = reach;
                     const share = std.math.clamp(math.dot(position.* - pole.foot, axis) / math.dot(axis, axis), 0, 1);
                     const out = position.* - (pole.foot + math.scale(axis, share));
                     const distance = math.length(out);
@@ -668,8 +479,7 @@ pub const Cloth = struct {
                 }
             }
             if (air.ground) |normal| {
-                for (positions, previous, 0..) |*position, *was, i| {
-                    if (cloth.tied(i)) continue;
+                for (positions, previous) |*position, *was| {
                     const height = math.dot(position.*, normal);
                     if (height >= ground_clearance) continue;
                     position.* += math.scale(normal, ground_clearance - height);
@@ -681,151 +491,19 @@ pub const Cloth = struct {
         }
     }
 
-    /// The end of a step.
-    fn finish(cloth: *Cloth, seconds: f64) void {
+    /// Makes every particle of the hoist fast to its place on the
+    /// halyard, which is `length` long: the two are brought together,
+    /// each moving by its share.
+    fn bendOn(cloth: *Cloth, halyard: *Halyard, hoist: Hoist, length: f64) void {
+        for (0..cloth.rows) |row| halyard.hold(length, hoist.row(row, cloth.rows), &cloth.positions[row * cloth.columns]);
+    }
+
+    /// The end of a step: the hoist is where its places on the halyard
+    /// have come to.
+    fn finish(cloth: *Cloth, seconds: f64, halyard: *const Halyard, hoist: Hoist, length: f64) void {
+        for (0..cloth.rows) |row| cloth.positions[row * cloth.columns] = halyard.at(length, hoist.row(row, cloth.rows));
         cloth.folded_for = if (cloth.folds() > 0) cloth.folded_for + seconds else 0;
         cloth.last_step = seconds;
-        cloth.time += seconds;
-    }
-
-    /// The wind as it comes to the cube of air: steady but for its gusts
-    /// and for eddies that it carries along, which are waves in its
-    /// velocity across itself.
-    const Oncoming = struct {
-        wind: Vec3,
-        downwind: Vec3,
-        across: Vec3,
-        upward: Vec3,
-        /// The eddies' speed, and how far the wind has carried them.
-        eddies: f64,
-        carried: f64,
-
-        fn at(context: *const anyopaque, place: Vec3) Vec3 {
-            const oncoming: *const Oncoming = @ptrCast(@alignCast(context));
-            if (oncoming.eddies == 0) return oncoming.wind;
-            const s = math.dot(place, oncoming.downwind) - oncoming.carried;
-            const a = math.dot(place, oncoming.across);
-            const u = math.dot(place, oncoming.upward);
-            const sideways = 0.6 * @sin(0.23 * s + 0.11 * u) + 0.4 * @sin(0.41 * s - 0.19 * u + 0.13 * a + 2.0);
-            const lifting = 0.5 * @sin(0.29 * s + 0.17 * a + 1.0) + 0.3 * @sin(0.53 * s - 0.23 * a + 0.07 * u);
-            return oncoming.wind + math.scale(oncoming.across, oncoming.eddies * sideways) + math.scale(oncoming.upward, oncoming.eddies * lifting);
-        }
-    };
-
-    /// Moves this cloth's air on by a step: the wind blows into it, and it
-    /// goes round the pole, the ground and the `cloths` that fly in it.
-    /// The air is about `span`, the top and the bottom of the hoists of
-    /// them all, and `fly` is the longest of them.
-    fn blow(cloth: *Cloth, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air, weight: f64, cloths: []const *const Cloth) void {
-        const speed = math.length(air.wind);
-        const pole = span[0] - span[1];
-        const height = math.length(pole);
-        const t = cloth.time;
-        const upward = math.scale(pole, 1 / height);
-        // The wind gusts and lulls, and veers to either side of where it
-        // blows to, as Perlin noise in time and not by a rhythm. A gust
-        // multiplies the wind's speed by as much as a lull of the same
-        // depth divides it, so that no lull stills the wind.
-        const strength = @exp(air.wind_variation * gust_depth * (wander(t / 6.0) + 0.5 * wander(t / 1.9 + 17)) / 1.5);
-        const veer = air.wind_veer * gust_veer * (wander(t / 8.0 + 31) + 0.5 * wander(t / 2.7 + 47)) / 1.5;
-        const steady = math.scale(air.wind, @cos(veer)) + math.scale(math.cross(upward, air.wind), @sin(veer));
-        const sideways = math.cross(steady, upward);
-        const oncoming: Oncoming = .{
-            .wind = math.scale(steady, strength),
-            .downwind = if (speed > 1e-9) math.scale(steady, 1 / speed) else .{ 0, 0, 0 },
-            .across = if (math.length(sideways) > 1e-9) math.normalize(sideways) else .{ 0, 0, 0 },
-            .upward = upward,
-            .eddies = speed * eddy_speed * air.turbulence,
-            .carried = speed * t,
-        };
-        const wind: air_zig.Wind = .{ .context = &oncoming, .at = Oncoming.at };
-        const grid = &cloth.air;
-        const centre = math.scale(span[0] + span[1], 0.5);
-        const edge = air_edge * (fly + height);
-        // Anew for a cube of quite another size, as when a second flag is
-        // hoisted under this one; the slack in a halyard is no such change.
-        const cells = std.math.clamp(air.cells, air_zig.least_size, air_zig.most_size);
-        const resized = cloth.air_started and @abs(grid.cell * @as(f64, @floatFromInt(grid.size)) - edge) > 0.2 * edge;
-        if (!cloth.air_started or grid.size != cells or resized) {
-            grid.init(centre, edge, air.cells, wind);
-            cloth.air_started = true;
-        }
-        grid.centre = centre;
-        grid.advect(seconds, shift, confinement * air.turbulence, wind);
-        // Where cloth and air meet, the two share their momentum: the
-        // cloth takes from the air the share that its mass is of both.
-        const hold = weight / (weight + air.density * air_heft);
-        obstruct(grid, cloths, seconds, shift, air, hold);
-        grid.project();
-        obstruct(grid, cloths, seconds, shift, air, hold);
-    }
-
-    /// Carries the motes along with the air. One that has been carried
-    /// for `mote_life`, has left the air about the flag or has met the
-    /// ground starts again somewhere in that air.
-    fn carryMotes(cloth: *Cloth, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air) void {
-        const centre = math.scale(span[0] + span[1], 0.5);
-        const reach = mote_reach * fly;
-        const random = cloth.random.random();
-        for (&cloth.motes, &cloth.mote_ages) |*mote, *age| {
-            mote.* += math.scale(cloth.air.sample(mote.*), seconds) - shift;
-            age.* += @floatCast(seconds);
-            const grounded = if (air.ground) |normal| math.dot(mote.*, normal) < 0 else false;
-            if (age.* < mote_life and math.length(mote.* - centre) < reach and !grounded) continue;
-            // Anywhere in a ball: a place in its cube that is in it.
-            while (true) {
-                const from_centre: Vec3 = .{ 2 * random.float(f64) - 1, 2 * random.float(f64) - 1, 2 * random.float(f64) - 1 };
-                if (math.dot(from_centre, from_centre) > 1) continue;
-                mote.* = centre + math.scale(from_centre, reach);
-                break;
-            }
-            // Not all at once the next time.
-            age.* = if (std.math.isInf(age.*)) mote_life * random.float(f32) else 0;
-        }
-    }
-
-    /// The air's velocity at a place.
-    pub fn airAt(cloth: *const Cloth, place: Vec3) Vec3 {
-        return cloth.air.sample(place);
-    }
-
-    /// Imposes the pole, the ground and the cloths on the air.
-    fn obstruct(grid: *air_zig.Grid, cloths: []const *const Cloth, seconds: f64, shift: Vec3, air: Air, hold: f64) void {
-        if (air.ground) |normal| {
-            // The ground is at rest; the grid is carried over it.
-            for (0..grid.cells()) |i| {
-                if (math.dot(grid.place(i), normal) < 0) grid.obstructSolid(i, .{ 0, 0, 0 });
-            }
-        }
-        if (air.pole) |pole| if (air.pole_obstructs) {
-            const carried = math.scale(shift, 1 / seconds);
-            // No more steps than cross the cube, whatever the pole and the cell are.
-            const across = 4 * @as(f64, @floatFromInt(grid.size));
-            const wanted = @ceil(2 * math.length(pole.top - pole.foot) / grid.cell);
-            const steps: usize = @intFromFloat(if (std.math.isNan(wanted)) across else std.math.clamp(wanted, 1, across));
-            for (0..steps + 1) |step_along| {
-                const share = @as(f64, @floatFromInt(step_along)) / @as(f64, @floatFromInt(steps));
-                if (grid.cellAt(pole.foot + math.scale(pole.top - pole.foot, share))) |i| grid.obstructSolid(i, carried);
-            }
-        };
-        for (cloths) |cloth| {
-            const columns = cloth.columns;
-            for (0..cloth.rows - 1) |row| {
-                for (0..columns - 1) |column| {
-                    const i = row * columns + column;
-                    for ([2][3]usize{ .{ i, i + 1, i + columns + 1 }, .{ i, i + columns + 1, i + columns } }) |triangle| {
-                        const a = cloth.positions[triangle[0]];
-                        const b = cloth.positions[triangle[1]];
-                        const c = cloth.positions[triangle[2]];
-                        const area_normal = math.cross(b - a, c - a);
-                        if (math.length(area_normal) < 1e-9) continue;
-                        var velocity: Vec3 = .{ 0, 0, 0 };
-                        for (triangle) |corner| velocity += cloth.positions[corner] - cloth.previous[corner];
-                        grid.obstructSheet(math.scale(a + b + c, 1.0 / 3.0), math.normalize(area_normal), math.scale(velocity, 1 / (3 * cloth.last_step)), hold);
-                    }
-                }
-            }
-        }
     }
 
     fn cellNormal(cloth: *const Cloth, row: usize, column: usize) Vec3 {
@@ -946,47 +624,10 @@ pub const Cloth = struct {
         }
     }
 
-    /// Keeps the line that the cloth hangs on from stretching: the
-    /// halyard, from the hook past the hoist to the cleat. Each particle on
-    /// it is kept no further from the hook than the line is long between
-    /// them, and no further from the cleat (long-range attachments).
-    /// Relaxing the links one by one leaves a line of many links
-    /// stretched, and the wind then draws it far off the pole.
-    fn tether(cloth: *Cloth, upper: f64, down: f64, link: f64, above: ?Hoist.Onward, below: ?Hoist.Onward) void {
-        const hoist_length = down * @as(f64, @floatFromInt(cloth.rows - 1));
-        const whole = upper + hoist_length + link * halyard_links;
-        const ends = [2]Vec3{ cloth.positions[cloth.hook()], cloth.positions[cloth.hook() - 1] };
-        // On a halyard that goes on past this cloth's ends, its true ends
-        // hold the line as well.
-        for ([2]?Hoist.Onward{ above, below }, 0..) |onward, which| {
-            const past = onward orelse continue;
-            for (0..cloth.rows + halyard_links - 1) |nth| {
-                const on_hoist = nth < cloth.rows;
-                const i = if (on_hoist) cloth.rope(nth) else cloth.links() + nth - cloth.rows;
-                const from_hook = if (on_hoist) upper + down * @as(f64, @floatFromInt(nth)) else upper + hoist_length + link * @as(f64, @floatFromInt(nth - cloth.rows + 1));
-                const reach = past.length + (if (which == 0) from_hook else whole - from_hook);
-                const out = cloth.positions[i] - past.end;
-                const distance = math.length(out);
-                if (distance > reach) cloth.positions[i] = past.end + math.scale(out, reach / distance);
-            }
-        }
-        for (0..cloth.rows + halyard_links - 1) |nth| {
-            const on_hoist = nth < cloth.rows;
-            const i = if (on_hoist) cloth.rope(nth) else cloth.links() + nth - cloth.rows;
-            const from_hook = if (on_hoist) upper + down * @as(f64, @floatFromInt(nth)) else upper + hoist_length + link * @as(f64, @floatFromInt(nth - cloth.rows + 1));
-            for (ends, [2]f64{ from_hook, whole - from_hook }) |end, reach| {
-                const out = cloth.positions[i] - end;
-                const distance = math.length(out);
-                if (distance > reach) cloth.positions[i] = end + math.scale(out, reach / distance);
-            }
-        }
-    }
-
     /// Moves two particles along the line between them until they are
     /// `rest` apart, by `stiffness` of the way; two that are nearer than
     /// that are left, unless they are nearer than `buckled` of it, and
-    /// are then moved that far apart. A tied particle stays, and the
-    /// other moves for both.
+    /// are then moved that far apart.
     fn constrain(cloth: *Cloth, a: usize, b: usize, rest: f64, stiffness: f64) void {
         const between = cloth.positions[b] - cloth.positions[a];
         const distance = math.length(between);
@@ -1003,17 +644,8 @@ pub const Cloth = struct {
         const distance = math.length(between);
         if (distance < 1e-9) return;
         const correction = math.scale(between, stiffness * (distance - kept) / distance);
-        const a_tied = cloth.tied(a);
-        const b_tied = cloth.tied(b);
-        if (a_tied and b_tied) return;
-        if (a_tied) {
-            cloth.positions[b] -= correction;
-        } else if (b_tied) {
-            cloth.positions[a] += correction;
-        } else {
-            cloth.positions[a] += math.scale(correction, 0.5);
-            cloth.positions[b] -= math.scale(correction, 0.5);
-        }
+        cloth.positions[a] += math.scale(correction, 0.5);
+        cloth.positions[b] -= math.scale(correction, 0.5);
     }
 
     /// Straightens three particles in a row by drawing the middle one and
@@ -1032,13 +664,13 @@ pub const Cloth = struct {
         // Cloth takes a sharp crease as readily as a gentle bend: only a
         // fold nearly flat on itself is resisted.
         const stiffness = gentle + (fold_stiffness - gentle) * std.math.pow(f64, folded, 8);
-        if (!cloth.tied(a)) positions[a] += math.scale(off, 0.25 * stiffness);
-        if (!cloth.tied(middle)) positions[middle] -= math.scale(off, 0.5 * stiffness);
-        if (!cloth.tied(b)) positions[b] += math.scale(off, 0.25 * stiffness);
+        positions[a] += math.scale(off, 0.25 * stiffness);
+        positions[middle] -= math.scale(off, 0.5 * stiffness);
+        positions[b] += math.scale(off, 0.25 * stiffness);
     }
 
     /// The air's push on each triangle, shared among its corners.
-    fn addAirForces(cloth: *const Cloth, acceleration: *[most_particles]Vec3, weight: f64, seconds: f64, grid: *const air_zig.Grid) void {
+    fn addAirForces(cloth: *const Cloth, acceleration: *[most]Vec3, weight: f64, seconds: f64, grid: *const air_zig.Grid) void {
         // What the air does to each particle, and the rate (per second)
         // at which it brings the particle to its own velocity.
         var pushes: [most]Vec3 = @splat(.{ 0, 0, 0 });
@@ -1105,31 +737,289 @@ pub const Cloth = struct {
     }
 };
 
+/// The air about the flags of one halyard, which all of them fly in:
+/// each is in the others' wake.
+pub const Atmosphere = struct {
+    grid: air_zig.Grid = undefined,
+    /// Whether the air has been set blowing: `grid` is nothing before.
+    started: bool = false,
+    time: f64 = 0,
+    /// Motes that the air carries, to show how it moves: where each is
+    /// and for how long it has been carried, in seconds.
+    motes: [mote_count]Vec3 = @splat(.{ 0, 0, 0 }),
+    mote_ages: [mote_count]f32 = @splat(std.math.inf(f32)),
+    random: std.Random.DefaultPrng = .init(0),
+
+    /// The wind as it comes to the cube of air: steady but for its gusts
+    /// and for eddies that it carries along, which are waves in its
+    /// velocity across itself.
+    const Oncoming = struct {
+        wind: Vec3,
+        downwind: Vec3,
+        across: Vec3,
+        upward: Vec3,
+        /// The eddies' speed, and how far the wind has carried them.
+        eddies: f64,
+        carried: f64,
+
+        fn at(context: *const anyopaque, place: Vec3) Vec3 {
+            const oncoming: *const Oncoming = @ptrCast(@alignCast(context));
+            if (oncoming.eddies == 0) return oncoming.wind;
+            const s = math.dot(place, oncoming.downwind) - oncoming.carried;
+            const a = math.dot(place, oncoming.across);
+            const u = math.dot(place, oncoming.upward);
+            const sideways = 0.6 * @sin(0.23 * s + 0.11 * u) + 0.4 * @sin(0.41 * s - 0.19 * u + 0.13 * a + 2.0);
+            const lifting = 0.5 * @sin(0.29 * s + 0.17 * a + 1.0) + 0.3 * @sin(0.53 * s - 0.23 * a + 0.07 * u);
+            return oncoming.wind + math.scale(oncoming.across, oncoming.eddies * sideways) + math.scale(oncoming.upward, oncoming.eddies * lifting);
+        }
+    };
+
+    /// Moves the air on by a step: the wind blows into it, and it goes
+    /// round the pole, the ground and the `cloths` that fly in it. The
+    /// air is about `span`, the top and the bottom of the hoists of them
+    /// all, and `fly` is the longest of them.
+    fn blow(atmosphere: *Atmosphere, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air, weight: f64, cloths: []const Flown) void {
+        const speed = math.length(air.wind);
+        const pole = span[0] - span[1];
+        const height = math.length(pole);
+        const t = atmosphere.time;
+        atmosphere.time += seconds;
+        const upward: Vec3 = if (height > 1e-9) math.scale(pole, 1 / height) else .{ 0, 0, 1 };
+        // The wind gusts and lulls, and veers to either side of where it
+        // blows to, as Perlin noise in time and not by a rhythm. A gust
+        // multiplies the wind's speed by as much as a lull of the same
+        // depth divides it, so that no lull stills the wind.
+        const strength = @exp(air.wind_variation * gust_depth * (wander(t / 6.0) + 0.5 * wander(t / 1.9 + 17)) / 1.5);
+        const veer = air.wind_veer * gust_veer * (wander(t / 8.0 + 31) + 0.5 * wander(t / 2.7 + 47)) / 1.5;
+        const steady = math.scale(air.wind, @cos(veer)) + math.scale(math.cross(upward, air.wind), @sin(veer));
+        const sideways = math.cross(steady, upward);
+        const oncoming: Oncoming = .{
+            .wind = math.scale(steady, strength),
+            .downwind = if (speed > 1e-9) math.scale(steady, 1 / speed) else .{ 0, 0, 0 },
+            .across = if (math.length(sideways) > 1e-9) math.normalize(sideways) else .{ 0, 0, 0 },
+            .upward = upward,
+            .eddies = speed * eddy_speed * air.turbulence,
+            .carried = speed * t,
+        };
+        const wind: air_zig.Wind = .{ .context = &oncoming, .at = Oncoming.at };
+        const grid = &atmosphere.grid;
+        const centre = math.scale(span[0] + span[1], 0.5);
+        const edge = air_edge * (fly + height);
+        // Anew for a cube of quite another size, as when a second flag is
+        // hoisted under the first; the slack in a halyard is no such change.
+        const cells = std.math.clamp(air.cells, air_zig.least_size, air_zig.most_size);
+        const resized = atmosphere.started and @abs(grid.cell * @as(f64, @floatFromInt(grid.size)) - edge) > 0.2 * edge;
+        if (!atmosphere.started or grid.size != cells or resized) {
+            grid.init(centre, edge, air.cells, wind);
+            atmosphere.started = true;
+        }
+        grid.centre = centre;
+        grid.advect(seconds, shift, confinement * air.turbulence, wind);
+        // Where cloth and air meet, the two share their momentum: the
+        // cloth takes from the air the share that its mass is of both.
+        const hold = weight / (weight + air.density * air_heft);
+        obstruct(grid, cloths, seconds, shift, air, hold);
+        grid.project();
+        obstruct(grid, cloths, seconds, shift, air, hold);
+    }
+
+    /// Carries the motes along with the air. One that has been carried
+    /// for `mote_life`, has left the air about the flag or has met the
+    /// ground starts again somewhere in that air.
+    fn carryMotes(atmosphere: *Atmosphere, seconds: f64, span: [2]Vec3, shift: Vec3, fly: f64, air: Air) void {
+        const centre = math.scale(span[0] + span[1], 0.5);
+        const reach = mote_reach * fly;
+        const random = atmosphere.random.random();
+        for (&atmosphere.motes, &atmosphere.mote_ages) |*mote, *age| {
+            mote.* += math.scale(atmosphere.grid.sample(mote.*), seconds) - shift;
+            age.* += @floatCast(seconds);
+            const grounded = if (air.ground) |normal| math.dot(mote.*, normal) < 0 else false;
+            if (age.* < mote_life and math.length(mote.* - centre) < reach and !grounded) continue;
+            // Anywhere in a ball: a place in its cube that is in it.
+            while (true) {
+                const from_centre: Vec3 = .{ 2 * random.float(f64) - 1, 2 * random.float(f64) - 1, 2 * random.float(f64) - 1 };
+                if (math.dot(from_centre, from_centre) > 1) continue;
+                mote.* = centre + math.scale(from_centre, reach);
+                break;
+            }
+            // Not all at once the next time.
+            age.* = if (std.math.isInf(age.*)) mote_life * random.float(f32) else 0;
+        }
+    }
+
+    /// The air's velocity at a place; none before the air has been set
+    /// blowing.
+    pub fn airAt(atmosphere: *const Atmosphere, place: Vec3) Vec3 {
+        return if (atmosphere.started) atmosphere.grid.sample(place) else .{ 0, 0, 0 };
+    }
+
+    /// Turns the motes about the origin, as `Cloth.turn` turns a cloth.
+    pub fn turn(atmosphere: *Atmosphere, rows: [3]Vec3) void {
+        for (&atmosphere.motes) |*mote| mote.* = .{ math.dot(rows[0], mote.*), math.dot(rows[1], mote.*), math.dot(rows[2], mote.*) };
+    }
+
+    /// Imposes the pole, the ground and the cloths on the air.
+    fn obstruct(grid: *air_zig.Grid, cloths: []const Flown, seconds: f64, shift: Vec3, air: Air, hold: f64) void {
+        if (air.ground) |normal| {
+            // The ground is at rest; the grid is carried over it.
+            for (0..grid.cells()) |i| {
+                if (math.dot(grid.place(i), normal) < 0) grid.obstructSolid(i, .{ 0, 0, 0 });
+            }
+        }
+        if (air.pole) |pole| if (air.pole_obstructs) {
+            const carried = math.scale(shift, 1 / seconds);
+            // No more steps than cross the cube, whatever the pole and the cell are.
+            const across = 4 * @as(f64, @floatFromInt(grid.size));
+            const wanted = @ceil(2 * math.length(pole.top - pole.foot) / grid.cell);
+            const steps: usize = @intFromFloat(if (std.math.isNan(wanted)) across else std.math.clamp(wanted, 1, across));
+            for (0..steps + 1) |step_along| {
+                const share = @as(f64, @floatFromInt(step_along)) / @as(f64, @floatFromInt(steps));
+                if (grid.cellAt(pole.foot + math.scale(pole.top - pole.foot, share))) |i| grid.obstructSolid(i, carried);
+            }
+        };
+        for (cloths) |flown| {
+            const cloth = flown.cloth;
+            const columns = cloth.columns;
+            for (0..cloth.rows - 1) |row| {
+                for (0..columns - 1) |column| {
+                    const i = row * columns + column;
+                    for ([2][3]usize{ .{ i, i + 1, i + columns + 1 }, .{ i, i + columns + 1, i + columns } }) |triangle| {
+                        const a = cloth.positions[triangle[0]];
+                        const b = cloth.positions[triangle[1]];
+                        const c = cloth.positions[triangle[2]];
+                        const area_normal = math.cross(b - a, c - a);
+                        if (math.length(area_normal) < 1e-9) continue;
+                        var velocity: Vec3 = .{ 0, 0, 0 };
+                        for (triangle) |corner| velocity += cloth.positions[corner] - cloth.previous[corner];
+                        grid.obstructSheet(math.scale(a + b + c, 1.0 / 3.0), math.normalize(area_normal), math.scale(velocity, 1 / (3 * cloth.last_step)), hold);
+                    }
+                }
+            }
+        }
+    }
+};
+
+/// Simulates `seconds` of the halyard and of the cloths that fly from it,
+/// in the one air. Over that time the halyard's ends move to `run.ends`,
+/// each cloth's hoist slides along the halyard to where `flown` has it,
+/// and the origin moves by `shift` through the air. The air is simulated
+/// about `span`, where the flags' hoists reach from and to when they hang
+/// straight, and `reach` is the longest fly among them. What the halyard
+/// cannot pass is `shaft`: `shaft.keptOut(place, clear)` is `place`, moved
+/// out of it until it is `clear` of its surface.
+///
+/// The halyard and the cloths are relaxed turn about, so that each
+/// relaxation of one has the other where it now is. Nothing joins one
+/// cloth to another.
+pub fn advance(halyard: *Halyard, flown: []const Flown, atmosphere: *Atmosphere, seconds: f64, run: Run, span: [2]Vec3, reach: f64, shift: Vec3, air: Air, fabric: Fabric, shaft: anytype) void {
+    if (!(seconds > 0)) return;
+    const flying = flown[0..@min(flown.len, most_cloths)];
+    const steps: usize = @intFromFloat(std.math.clamp(@ceil(seconds / longest_step), 1, most_steps));
+    // A frame too long for `most_steps` is simulated in slow motion.
+    const step_seconds = @min(seconds / @as(f64, @floatFromInt(steps)), longest_step);
+    const step_shift = math.scale(shift, 1 / @as(f64, @floatFromInt(steps)));
+    const ends_from = [2]Vec3{ halyard.positions[0], halyard.positions[Halyard.particles - 1] };
+    var from: [most_cloths]Hoist = undefined;
+    for (flying, from[0..flying.len]) |each, *was| was.* = each.cloth.hoist;
+    for (1..steps + 1) |nth| {
+        const share = @as(f64, @floatFromInt(nth)) / @as(f64, @floatFromInt(steps));
+        const ends = [2]Vec3{ ends_from[0] + math.scale(run.ends[0] - ends_from[0], share), ends_from[1] + math.scale(run.ends[1] - ends_from[1], share) };
+        // A halyard or a cloth that has come to no number is laid out
+        // anew, before the air meets it.
+        halyard.mend(ends);
+        var now: [most_cloths]Hoist = undefined;
+        for (flying, 0..) |each, which| {
+            now[which] = Hoist.between(from[which], each.hoist, share);
+            if (each.cloth.sound()) continue;
+            const top = halyard.at(run.length, now[which].top);
+            const hung = halyard.at(run.length, now[which].bottom) - top;
+            const downwind = air.wind - math.scale(hung, math.dot(air.wind, hung) / @max(math.dot(hung, hung), 1e-12));
+            each.cloth.lay(top, top + hung, if (math.length(downwind) > 1e-9) math.normalize(downwind) else .{ 1, 0, 0 }, each.fly);
+        }
+        for (flying) |each| each.cloth.carry(step_shift);
+        atmosphere.blow(step_seconds, span, step_shift, reach, air, fabric.weight, flying);
+        atmosphere.carryMotes(step_seconds, span, step_shift, reach, air);
+        halyard.begin(step_seconds, ends, step_shift, air.gravity, atmosphere);
+
+        var measures: [most_cloths]Cloth.Measures = undefined;
+        var rounds: usize = 0;
+        for (flying, 0..) |each, which| {
+            measures[which] = each.cloth.move(step_seconds, now[which].height(), each.fly, air, fabric, &atmosphere.grid);
+            rounds = @max(rounds, measures[which].relaxations);
+        }
+        // A halyard that carries nothing is relaxed as a rope alone is.
+        if (rounds == 0) rounds = rope_zig.relaxations_in_step;
+        const of_halyard = (rope_zig.relaxations_in_step + rounds - 1) / rounds;
+        for (0..rounds) |round| {
+            for (0..of_halyard) |turn| halyard.relax(ends, run.length, run.width, shaft, if (turn == 0) halyard_tension else 0);
+            for (flying, 0..) |each, which| {
+                if (round < measures[which].relaxations) each.cloth.relax(air, fabric, measures[which]);
+                each.cloth.bendOn(halyard, now[which], run.length);
+            }
+        }
+        // The halyard keeps its length and stays off the pole whatever
+        // the cloths have drawn it to, and the hoists are then on it.
+        halyard.relax(ends, run.length, run.width, shaft, 0);
+        halyard.finish(step_seconds, ends);
+        for (flying, 0..) |each, which| each.cloth.finish(step_seconds, halyard, now[which], run.length);
+    }
+    for (flying) |each| each.cloth.hoist = each.hoist;
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 
 const testing = std.testing;
 
-/// An upright pole on ground whose normal is z, and the wind along x.
-const test_hoist: Hoist = .{ .hook = .{ 0, 0, 38 }, .top = .{ 0, 0, 36 }, .bottom = .{ 0, 0, 18 }, .cleat = .{ 0, 0, 5 } };
+/// An upright pole on ground whose normal is z, and the wind along x: the
+/// halyard from 38 up the pole down to 5, and a flag 18 tall whose upper
+/// corner is 2 along it.
+const test_run: Run = .{ .ends = .{ .{ 0, 0, 38 }, .{ 0, 0, 5 } }, .length = 33, .width = 0.2 };
+const test_hoist: Hoist = .{ .top = 2, .bottom = 20 };
 const test_fly = 27.0;
 const test_air: Air = .{ .gravity = .{ 0, 0, -110 }, .wind = .{ 100, 0, 0 }, .ground = .{ 0, 0, 1 } };
 const still_air: Air = .{ .gravity = .{ 0, 0, -110 }, .wind = .{ 0, 0, 0 }, .ground = .{ 0, 0, 1 } };
 
-fn simulate(cloth: *Cloth, seconds: f64, shift_per_second: Vec3, air: Air) void {
-    const frame = 1.0 / 60.0;
-    var elapsed: f64 = 0;
-    while (elapsed < seconds) : (elapsed += frame) {
-        cloth.advance(frame, test_hoist, math.scale(shift_per_second, frame), test_fly, air, .{});
+/// Nothing that a halyard cannot pass.
+const NoShaft = struct {
+    pub fn keptOut(_: NoShaft, place: Vec3, _: f64) Vec3 {
+        return place;
     }
-}
+};
 
-/// A cloth that has been flying for a while.
-fn flying(columns: usize) Cloth {
-    var cloth = Cloth.init(test_hoist, .{ 1, 0, 0 }, test_fly, columns);
-    simulate(&cloth, 5, .{ 0, 0, 0 }, test_air);
-    return cloth;
-}
+/// A halyard, the air about it and one cloth that flies from it.
+const Rig = struct {
+    halyard: Halyard,
+    atmosphere: Atmosphere = .{},
+    cloth: Cloth,
+    run: Run = test_run,
+    hoist: Hoist = test_hoist,
+
+    fn init(fly_direction: Vec3, columns: usize) Rig {
+        return .{
+            .halyard = .init(test_run.ends),
+            .cloth = .init(test_hoist, .{ 0, 0, 36 }, .{ 0, 0, 18 }, fly_direction, test_fly, columns),
+        };
+    }
+
+    fn simulate(rig: *Rig, seconds: f64, shift_per_second: Vec3, air: Air) void {
+        const tick = 1.0 / 60.0;
+        var elapsed: f64 = 0;
+        while (elapsed < seconds) : (elapsed += tick) rig.frame(tick, shift_per_second, air);
+    }
+
+    fn frame(rig: *Rig, seconds: f64, shift_per_second: Vec3, air: Air) void {
+        const span = [2]Vec3{ rig.run.ends[0] - Vec3{ 0, 0, rig.hoist.top }, rig.run.ends[0] - Vec3{ 0, 0, rig.hoist.bottom } };
+        advance(&rig.halyard, &.{.{ .cloth = &rig.cloth, .hoist = rig.hoist, .fly = test_fly }}, &rig.atmosphere, seconds, rig.run, span, test_fly, math.scale(shift_per_second, seconds), air, .{}, NoShaft{});
+    }
+
+    /// A cloth that has been flying for a while.
+    fn flying(columns: usize) Rig {
+        var rig: Rig = .init(.{ 1, 0, 0 }, columns);
+        rig.simulate(5, .{ 0, 0, 0 }, test_air);
+        return rig;
+    }
+};
 
 /// The mean place of the fly end (the last column).
 fn flyEnd(cloth: *const Cloth) Vec3 {
@@ -1138,19 +1028,27 @@ fn flyEnd(cloth: *const Cloth) Vec3 {
     return math.scale(sum, 1 / @as(f64, @floatFromInt(cloth.rows)));
 }
 
-test "a flag flies downwind, stays tied to its pole and keeps its size" {
+test "a flag flies downwind, stays on its halyard and keeps its size" {
     // Started lying across the wind.
-    var cloth = Cloth.init(test_hoist, .{ 0, 1, 0 }, test_fly, designed_columns);
+    var rig: Rig = .init(.{ 0, 1, 0 }, designed_columns);
+    const cloth = &rig.cloth;
     try testing.expectEqual(@as(usize, designed_rows), cloth.rows);
-    simulate(&cloth, 6, .{ 0, 0, 0 }, test_air);
+    rig.simulate(6, .{ 0, 0, 0 }, test_air);
 
     for (cloth.positions[0..cloth.count()]) |position| for (@as([3]f64, position)) |component| try testing.expect(std.math.isFinite(component));
-    try testing.expect(math.length(cloth.positions[0] - test_hoist.hook) < 1.05 * 2.0);
-    try testing.expectEqual(test_hoist.cleat, cloth.halyard()[halyard_links]);
-    // The halyard holds the lower corner near the pole.
-    try testing.expect(math.length(cloth.positions[cloth.lowerCorner()] - test_hoist.bottom) < 0.5 * 18.0);
+    // The halyard's ends are where they were made fast, and each row of
+    // the hoist is at its distance along the halyard.
+    try testing.expectEqual(test_run.ends[0], rig.halyard.positions[0]);
+    try testing.expectEqual(test_run.ends[1], rig.halyard.positions[Halyard.particles - 1]);
+    for (0..cloth.rows) |row| {
+        const on_halyard = rig.halyard.at(test_run.length, test_hoist.row(row, cloth.rows));
+        try testing.expect(math.length(cloth.positions[row * cloth.columns] - on_halyard) < 1e-9);
+    }
+    // A halyard with no slack is a straight line, and holds the hoist by
+    // the pole.
+    try testing.expect(math.length(cloth.positions[cloth.lowerCorner()] - Vec3{ 0, 0, 18 }) < 0.5);
     // Most of its length lies downwind of the pole, and it is not folded.
-    try testing.expect(flyEnd(&cloth)[0] > 0.6 * test_fly);
+    try testing.expect(flyEnd(cloth)[0] > 0.6 * test_fly);
     try testing.expectEqual(@as(usize, 0), cloth.folds());
     // No thread of it is stretched or crumpled by much.
     const along = test_fly / @as(f64, @floatFromInt(cloth.columns - 1));
@@ -1164,36 +1062,43 @@ test "a flag flies downwind, stays tied to its pole and keeps its size" {
 }
 
 test "a flag trails behind a pole that is carried through still air" {
-    var cloth = Cloth.init(test_hoist, .{ 0, 1, 0 }, test_fly, designed_columns);
+    var rig: Rig = .init(.{ 0, 1, 0 }, designed_columns);
     // The pole is carried toward -x: the cloth streams out toward +x.
     var air = still_air;
     air.ground = null;
-    simulate(&cloth, 3, .{ -150, 0, 0 }, air);
-    try testing.expect(flyEnd(&cloth)[0] > 0.5 * test_fly);
+    rig.simulate(3, .{ -150, 0, 0 }, air);
+    try testing.expect(flyEnd(&rig.cloth)[0] > 0.5 * test_fly);
 }
 
 test "a flag with no wind hangs, and does not sink into the ground" {
     // A pole so short that the cloth reaches the ground.
-    const low: Hoist = .{ .hook = .{ 0, 0, 21 }, .top = .{ 0, 0, 20 }, .bottom = .{ 0, 0, 2 }, .cleat = .{ 0, 0, 1 } };
-    var cloth = Cloth.init(low, .{ 1, 0, 0 }, test_fly, designed_columns);
+    var rig: Rig = .init(.{ 1, 0, 0 }, designed_columns);
+    rig.run = .{ .ends = .{ .{ 0, 0, 21 }, .{ 0, 0, 1 } }, .length = 20, .width = 0.2 };
+    rig.hoist = .{ .top = 1, .bottom = 19 };
+    rig.halyard = .init(rig.run.ends);
+    rig.cloth = .init(rig.hoist, .{ 0, 0, 20 }, .{ 0, 0, 2 }, .{ 1, 0, 0 }, test_fly, designed_columns);
+    const cloth = &rig.cloth;
     // A cloth that is perfectly flat cannot buckle, and would stand out
     // from the pole like a board.
     for (cloth.positions[0..cloth.count()], 0..) |*position, i| position[1] += 0.3 * @sin(@as(f64, @floatFromInt(i)));
     cloth.previous = cloth.positions;
-    for (0..240) |_| cloth.advance(1.0 / 60.0, low, .{ 0, 0, 0 }, test_fly, still_air, .{});
+    rig.simulate(4, .{ 0, 0, 0 }, still_air);
     var lowest: f64 = std.math.inf(f64);
-    for (cloth.positions[0..cloth.count()]) |position| lowest = @min(lowest, position[2]);
+    for (cloth.positions[0..cloth.count()], 0..) |position, i| {
+        // The hoist is where the halyard is.
+        if (i % cloth.columns != 0) lowest = @min(lowest, position[2]);
+    }
     try testing.expect(lowest > ground_clearance - 0.05);
     // It has come down from where it started.
-    try testing.expect(flyEnd(&cloth)[2] < 8);
+    try testing.expect(flyEnd(cloth)[2] < 8);
 }
 
 test "a long frame is cut into steps, and the normal is a unit vector" {
-    var cloth = Cloth.init(test_hoist, .{ 1, 0, 0 }, test_fly, designed_columns);
-    cloth.advance(0.5, test_hoist, .{ 0, 0, 0 }, test_fly, test_air, .{});
-    try testing.expectApproxEqAbs(most_steps * longest_step, cloth.time, 1e-12);
-    try testing.expectApproxEqAbs(@as(f64, 1), math.length(cloth.normalAt(0, 0)), 1e-9);
-    try testing.expectApproxEqAbs(@as(f64, 1), math.length(cloth.normalAt(cloth.columns - 1, cloth.rows - 1)), 1e-9);
+    var rig: Rig = .init(.{ 1, 0, 0 }, designed_columns);
+    rig.frame(0.5, .{ 0, 0, 0 }, test_air);
+    try testing.expectApproxEqAbs(most_steps * longest_step, rig.atmosphere.time, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 1), math.length(rig.cloth.normalAt(0, 0)), 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 1), math.length(rig.cloth.normalAt(rig.cloth.columns - 1, rig.cloth.rows - 1)), 1e-9);
 }
 
 test "a cloth folded through itself comes unfolded" {
@@ -1201,59 +1106,60 @@ test "a cloth folded through itself comes unfolded" {
     const rows = designed_rows;
     // The fly end drawn back through the cloth: its last columns in
     // reverse order.
-    var reversed = flying(columns);
-    for (0..rows) |row| std.mem.reverse(Vec3, reversed.positions[row * columns + 8 .. row * columns + 13]);
+    var reversed: Rig = .flying(columns);
+    for (0..rows) |row| std.mem.reverse(Vec3, reversed.cloth.positions[row * columns + 8 .. row * columns + 13]);
     // The outer half laid back on the inner half.
-    var doubled = flying(columns);
+    var doubled: Rig = .flying(columns);
     for (0..rows) |row| {
-        for (7..columns) |column| doubled.positions[row * columns + column] = doubled.positions[row * columns + 12 - column];
+        for (7..columns) |column| doubled.cloth.positions[row * columns + column] = doubled.cloth.positions[row * columns + 12 - column];
     }
     // The bottom corner tucked up through the middle.
-    var tucked = flying(columns);
+    var tucked: Rig = .flying(columns);
     for (5..rows) |row| {
-        for (8..columns) |column| tucked.positions[row * columns + column] = tucked.positions[(8 - row) * columns + column];
+        for (8..columns) |column| tucked.cloth.positions[row * columns + column] = tucked.cloth.positions[(8 - row) * columns + column];
     }
-    for ([_]*Cloth{ &reversed, &doubled, &tucked }) |cloth| {
-        cloth.previous = cloth.positions;
-        try testing.expect(cloth.folds() > 0);
-        simulate(cloth, 3, .{ 0, 0, 0 }, test_air);
+    for ([_]*Rig{ &reversed, &doubled, &tucked }) |rig| {
+        rig.cloth.previous = rig.cloth.positions;
+        try testing.expect(rig.cloth.folds() > 0);
+        rig.simulate(3, .{ 0, 0, 0 }, test_air);
         // A cloth that flies creases flat for a moment now and then; one
         // that is caught stays so.
         for (0..120) |_| {
-            simulate(cloth, 1.0 / 60.0, .{ 0, 0, 0 }, test_air);
-            try testing.expect(cloth.folded_for < 0.25);
+            rig.frame(1.0 / 60.0, .{ 0, 0, 0 }, test_air);
+            try testing.expect(rig.cloth.folded_for < 0.25);
         }
     }
 }
 
 test "a finer cloth flies as a coarser one does" {
-    var coarse = flying(designed_columns);
-    var fine = flying(2 * designed_columns - 1);
-    try testing.expectEqual(@as(usize, 2 * designed_rows - 1), fine.rows);
+    var coarse: Rig = .flying(designed_columns);
+    var fine: Rig = .flying(2 * designed_columns - 1);
+    try testing.expectEqual(@as(usize, 2 * designed_rows - 1), fine.cloth.rows);
     // Where their fly ends are, on average over a while.
     var apart: Vec3 = .{ 0, 0, 0 };
     const frames = 6 * 60;
     for (0..frames) |_| {
-        simulate(&coarse, 1.0 / 60.0, .{ 0, 0, 0 }, test_air);
-        simulate(&fine, 1.0 / 60.0, .{ 0, 0, 0 }, test_air);
-        apart += flyEnd(&fine) - flyEnd(&coarse);
+        coarse.frame(1.0 / 60.0, .{ 0, 0, 0 }, test_air);
+        fine.frame(1.0 / 60.0, .{ 0, 0, 0 }, test_air);
+        apart += flyEnd(&fine.cloth) - flyEnd(&coarse.cloth);
     }
     try testing.expect(math.length(apart) / frames < 0.25 * test_fly);
 }
 
 test "a cloth blown at its pole does not pass through it" {
-    // The ties are on the pole's downwind side at first; then the wind
+    // The halyard is on the pole's downwind side at first; then the wind
     // turns right round.
     const pole: Pole = .{ .foot = .{ -1.1, 0, 0 }, .top = .{ -1.1, 0, 36 }, .radius = 1.1 };
     var air = test_air;
     air.pole = pole;
-    var cloth = Cloth.init(test_hoist, .{ 1, 0, 0 }, test_fly, designed_columns);
-    simulate(&cloth, 3, .{ 0, 0, 0 }, air);
+    var rig: Rig = .init(.{ 1, 0, 0 }, designed_columns);
+    const cloth = &rig.cloth;
+    rig.simulate(3, .{ 0, 0, 0 }, air);
     air.wind = .{ -100, 0, 0 };
     for (0..4 * 60) |_| {
-        simulate(&cloth, 1.0 / 60.0, .{ 0, 0, 0 }, air);
+        rig.frame(1.0 / 60.0, .{ 0, 0, 0 }, air);
         for (cloth.positions[0..cloth.count()], 0..) |position, i| {
-            if (cloth.tied(i) or i % cloth.columns == 0) continue;
+            if (i % cloth.columns == 0) continue;
             const out = Vec3{ position[0] - pole.foot[0], position[1], 0 };
             if (position[2] <= pole.top[2]) try testing.expect(math.length(out) > pole.radius);
         }
@@ -1261,38 +1167,72 @@ test "a cloth blown at its pole does not pass through it" {
     // It has gone round the pole to fly the other way, on average.
     var downwind: f64 = 0;
     for (0..6 * 60) |_| {
-        simulate(&cloth, 1.0 / 60.0, .{ 0, 0, 0 }, air);
-        downwind += flyEnd(&cloth)[0] / (6 * 60);
+        rig.frame(1.0 / 60.0, .{ 0, 0, 0 }, air);
+        downwind += flyEnd(cloth)[0] / (6 * 60);
     }
     try testing.expect(downwind < -0.25 * test_fly);
 }
 
-test "two cloths on one halyard stay joined, and the halyard stays by the pole" {
-    // A pole 60 tall: a cloth 18 by 27 under the hook, and one 15 by 22
-    // under that, 3 lower.
-    const gap = 3.0;
-    const hook: Vec3 = .{ 0, 0, 60 };
-    const cleat: Vec3 = .{ 0, 0, 5 };
-    const upper_hoist: Hoist = .{ .hook = hook, .top = .{ 0, 0, 58 }, .bottom = .{ 0, 0, 40 }, .cleat = .{ 0, 0, 37 }, .rope = gap, .below = .{ .end = cleat, .length = 15 + 17 } };
-    const lower_hoist: Hoist = .{ .hook = .{ 0, 0, 40 }, .top = .{ 0, 0, 37 }, .bottom = .{ 0, 0, 22 }, .cleat = cleat, .rope = 17, .above = .{ .end = hook, .length = 2 + 18 } };
-    var upper = Cloth.init(upper_hoist, .{ 1, 0, 0 }, 27, designed_columns);
-    var lower = Cloth.init(lower_hoist, .{ 1, 0, 0 }, 22, designed_columns);
-    var air = test_air;
-    air.pole = .{ .foot = .{ 0, 0, 0 }, .top = hook, .radius = 1.1 };
-    var widest_join: f64 = 0;
-    var furthest: f64 = 0;
-    for (0..240) |frame| {
-        Cloth.advanceTogether(&upper, &lower, 1.0 / 60.0, .{ upper_hoist, lower_hoist }, .{ 0, 0, 0 }, .{ 27, 22 }, air, .{});
-        if (frame < 60) continue;
-        const corner = upper.positions[upper.lowerCorner()];
-        const top = lower.positions[0];
-        widest_join = @max(widest_join, math.length(corner - top));
-        for ([2]Vec3{ corner, top }) |on_line| furthest = @max(furthest, @sqrt(on_line[0] * on_line[0] + on_line[1] * on_line[1]));
+test "a slack halyard is drawn off the pole by its flag, and no farther than its slack allows" {
+    var rig: Rig = .init(.{ 1, 0, 0 }, designed_columns);
+    rig.run.length = 33 + 0.06 * 18;
+    var farthest: f64 = 0;
+    for (0..300) |tick| {
+        rig.frame(1.0 / 60.0, .{ 0, 0, 0 }, test_air);
+        if (tick < 60) continue;
+        for (rig.halyard.positions) |position| farthest = @max(farthest, @sqrt(position[0] * position[0] + position[1] * position[1]));
     }
-    // The halyard is 55 long between ends 55 apart, but for the slack.
-    try testing.expect(widest_join < gap * 1.1);
-    try testing.expect(furthest < 6);
-    // Both fly.
-    try testing.expect(flyEnd(&upper)[0] > 0.5 * 27);
-    try testing.expect(flyEnd(&lower)[0] > 0.5 * 22);
+    // The farthest that a line of that length can be from its chord.
+    const bow = @sqrt(rig.run.length * rig.run.length - 33.0 * 33.0) / 2;
+    try testing.expect(farthest > 0.2 * bow);
+    try testing.expect(farthest <= bow + 1e-6);
+}
+
+test "three cloths fly from one halyard, and one slides past another" {
+    // A halyard 55 long: a cloth 18 by 27 at the top, one 15 by 22 under
+    // it, and a third that is hauled from the cleat up past the second to
+    // the top, shrinking the first out of its way.
+    const run: Run = .{ .ends = .{ .{ 0, 0, 60 }, .{ 0, 0, 5 } }, .length = 55, .width = 0.2 };
+    const hoists = [3]Hoist{ .{ .top = 2, .bottom = 20 }, .{ .top = 23, .bottom = 38 }, .{ .top = 54, .bottom = 55 } };
+    const flies = [3]f64{ 27, 22, 1.5 };
+    var halyard: Halyard = .init(run.ends);
+    var atmosphere: Atmosphere = .{};
+    var cloths: [3]Cloth = undefined;
+    for (&cloths, hoists, flies) |*cloth, hoist, fly| {
+        cloth.* = .init(hoist, halyard.at(run.length, hoist.top), halyard.at(run.length, hoist.bottom), .{ 1, 0, 0 }, fly, designed_columns);
+    }
+    var air = test_air;
+    air.pole = .{ .foot = .{ 0, 0, 0 }, .top = run.ends[0], .radius = 0 };
+    const span = [2]Vec3{ .{ 0, 0, 58 }, .{ 0, 0, 22 } };
+    const frames = 240;
+    for (0..frames) |frame| {
+        // The third is hauled up over the second half of the first second.
+        const hauled = std.math.clamp((@as(f64, @floatFromInt(frame)) - 30) / 30, 0, 1);
+        const third = Hoist.between(hoists[2], .{ .top = 2, .bottom = 17 }, hauled);
+        const flown = [3]Flown{
+            .{ .cloth = &cloths[0], .hoist = hoists[0], .fly = flies[0] },
+            .{ .cloth = &cloths[1], .hoist = hoists[1], .fly = flies[1] },
+            .{ .cloth = &cloths[2], .hoist = third, .fly = third.height() * 1.5 },
+        };
+        advance(&halyard, &flown, &atmosphere, 1.0 / 60.0, run, span, 27, .{ 0, 0, 0 }, air, .{}, NoShaft{});
+        for (flown) |each| {
+            // Every corner is where its distance along the halyard is.
+            const corner = each.cloth.positions[each.cloth.lowerCorner()];
+            try testing.expect(math.length(corner - halyard.at(run.length, each.hoist.bottom)) < 1e-9);
+            try testing.expect(math.length(each.cloth.positions[0] - halyard.at(run.length, each.hoist.top)) < 1e-9);
+        }
+    }
+    // The halyard is 55 long between ends 55 apart: it is by the pole.
+    for (halyard.positions) |position| try testing.expect(@sqrt(position[0] * position[0] + position[1] * position[1]) < 1e-6);
+    // All three fly, the third from where the first is.
+    for (&cloths, [3]f64{ 27, 22, 22.5 }) |*cloth, fly| try testing.expect(flyEnd(cloth)[0] > 0.5 * fly);
+    try testing.expect(@abs(cloths[2].positions[0][2] - 58) < 1e-6);
+}
+
+test "a cloth that has come to no number is laid out anew" {
+    var rig: Rig = .flying(designed_columns);
+    rig.cloth.positions[40] = @splat(std.math.nan(f64));
+    rig.simulate(1, .{ 0, 0, 0 }, test_air);
+    for (rig.cloth.positions[0..rig.cloth.count()]) |position| try testing.expect(std.math.isFinite(position[0] + position[1] + position[2]));
+    for (rig.halyard.positions) |position| try testing.expect(std.math.isFinite(position[0] + position[1] + position[2]));
 }

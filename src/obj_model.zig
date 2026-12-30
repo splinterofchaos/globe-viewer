@@ -122,6 +122,9 @@ pub const Object = struct {
     /// none, or if they are not one chain. A closed chain ends on the
     /// point it starts from.
     path: []Vec3 = &.{},
+    /// Its first vertex, as the file has them in order; null if it has
+    /// none.
+    origin: ?Vec3 = null,
     /// Its triangles: which of the model's is its first, and how many.
     first: usize = 0,
     count: usize = 0,
@@ -298,6 +301,7 @@ fn endObject(gpa: Allocator, objects: []Object, edges: *std.ArrayList([2]usize),
     if (objects.len == 0) return;
     const last = &objects[objects.len - 1];
     for (positions[own..]) |position| last.bounds.include(position);
+    if (positions.len > own) last.origin = positions[own];
     if (edges.items.len == 0) return;
     last.path = try chain(gpa, edges.items, positions);
     for (last.path) |position| last.bounds.include(position);
@@ -423,6 +427,9 @@ test "an object's loose edges are one path from end to end" {
         const height: f64 = @floatFromInt(if (ascending) nth + 1 else 4 - nth);
         try testing.expectEqual(Vec3{ 0, 0, height }, position);
     }
+    // Its first vertex is the first that the file gives it, wherever the
+    // path starts.
+    try testing.expectEqual(Vec3{ 0, 0, 1 }, model.object("halyard").?.origin.?);
     try testing.expectEqual(@as(usize, 0), model.object("shaft").?.path.len);
 }
 

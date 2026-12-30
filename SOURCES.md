@@ -369,12 +369,14 @@ the ends of the block's principal axis, the "range fit" of libsquish.
 The flag is simulated cloth: a grid of point masses with the structural,
 shear and flexion links of Provot's mass-spring model, moved by Verlet
 integration and held together by relaxing the links, which is Jakobsen's
-scheme. The flag hangs from a halyard, a rope simulated the same way, and
-the line of halyard and hoist is kept from stretching by long-range
-attachments, the method of Kim, Chentanez and Müller-Fischer. On a
-modelled flagpole the halyard's other fall, from the cleat back up to the
-sheave, is a rope simulated by Jakobsen's scheme too, in the same air,
-and kept taut by the same long-range attachments. It collides with the
+scheme. The flags hang on a halyard, one rope simulated the same way from
+the top of the pole to the cleat. Each flag's hoist is held to the rope at
+a distance along it, and a flag is hoisted or hauled down by changing that
+distance. The rope is kept from stretching by long-range attachments, the
+method of Kim, Chentanez and Müller-Fischer. On a modelled flagpole the
+halyard's other fall, from the cleat back up to the sheave, is a rope
+simulated by Jakobsen's scheme too, in the same air, and kept taut by the
+same long-range attachments. It collides with the
 flagpole's model face by face, by the nearest point of each triangle as
 Ericson's book finds it.
 

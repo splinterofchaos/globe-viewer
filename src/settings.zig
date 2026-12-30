@@ -356,8 +356,8 @@ pub const Settings = struct {
         /// How readily the cloth stretches, 0 to 1.
         cloth_stretch: f64 = 0.1,
         /// How much longer the halyard is than the straight line from the
-        /// cloth's lower corner to the cleat, as a share of the hoist's
-        /// length.
+        /// top of the pole to the cleat, as a share of the hoist's length
+        /// of a country's flag.
         halyard_slack: f64 = 0,
         /// How far up the pole the halyard's cleat is, as a share of the
         /// pole.
@@ -383,6 +383,9 @@ pub const Settings = struct {
         /// How fast the flag's cloth and the air are simulated, as a
         /// multiple of real time.
         simulation_speed: f64 = 1,
+        /// How long a flag takes to be hoisted to its place on the
+        /// halyard, to slide from one place to another and to be hauled
+        /// down, in seconds, whatever `simulation_speed` is.
         region_hoist_time: f64 = 0.3,
         /// Whose flag the boat flies as its ensign: Natural Earth's ADM0_A3
         /// of a country, or "EARTH".
