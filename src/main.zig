@@ -1023,6 +1023,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             // it, and one anywhere but on the open number field commits what
             // was typed there.
             if (!app.search.covers(mousePixels().?)) app.search.focused = false;
+            if (!app.menu.query.covers(mousePixels().?)) app.menu.query.focused = false;
             if (!app.menu.number_entry.covers(mousePixels().?)) app.menu.number_entry.commit();
             app.pressed_at = null;
             if (overMenu()) {
@@ -1109,6 +1110,8 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             app.menu.number_entry.insert(event.char_code);
         } else if (app.menu.overlay.typing()) {
             app.menu.overlay.insert(event.char_code);
+        } else if (app.menu.query.focused) {
+            app.menu.query.insert(event.char_code);
         } else if (app.plus_key_pasted and (event.char_code == '+' or event.char_code == 0xFF0B)) {
             app.plus_key_pasted = false;
         } else if (app.search.focused) {
@@ -1119,12 +1122,14 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         // Sent by sokol on Ctrl+V.
         .CLIPBOARD_PASTED => if (app.menu.number_entry.editing != null) {
             app.menu.number_entry.paste(sapp.getClipboardString());
+        } else if (app.menu.query.focused and !app.menu.overlay.typing()) {
+            app.menu.query.paste(sapp.getClipboardString());
         } else if (app.search.focused or !app.sources.open) pasteIntoSearch(),
         // "+", vim's name for the clipboard's register, pastes: no place
         // has one in its name. It is taken from the key press, whose
         // character sokol gives by the keyboard layout (ToUnicode); the
         // WM_CHAR that follows is then skipped.
-        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (app.menu.overlay.typing()) listKey(event) else if (isPlusKey(event) and !app.search.focused and !app.sources.open) {
+        .KEY_DOWN => if (app.menu.number_entry.editing != null) numberKey(event) else if (app.menu.overlay.typing()) listKey(event) else if (app.menu.query.focused) queryKey(event) else if (isPlusKey(event) and !app.search.focused and !app.sources.open) {
             if (!event.key_repeat) pasteIntoSearch();
             app.plus_key_pasted = true;
         } else if (app.search.focused) searchKey(event) else if (app.sources.open) switch (event.key_code) {
@@ -1185,7 +1190,10 @@ fn globeKey(event: sapp.Event) void {
             app.turning[3] = true;
         },
         else => if (!event.key_repeat) switch (event.key_code) {
-            .ESCAPE => if (app.menu.open or app.shortcuts.open) {
+            // What the menu's options are searched for goes first.
+            .ESCAPE => if (app.menu.open and app.menu.query.text().len > 0) {
+                app.menu.query.clear();
+            } else if (app.menu.open or app.shortcuts.open) {
                 app.menu.open = false;
                 app.shortcuts.open = false;
             } else if (app.entered != null) {
@@ -1251,7 +1259,8 @@ fn clipboardKey(event: sapp.Event) ?ClipboardKey {
     };
 }
 
-/// Carries out a clipboard command on the search box or a number field.
+/// Carries out a clipboard command on the search box, a number field or
+/// the box that options are searched by.
 fn clipboard(field: anytype, key: ClipboardKey) void {
     if (key != .paste) copy(field.selected());
     switch (key) {
@@ -1333,6 +1342,22 @@ fn numberKey(event: sapp.Event) void {
     switch (event.key_code) {
         .ESCAPE => entry.cancel(),
         .ENTER, .KP_ENTER, .TAB => entry.commit(),
+        .F11 => sapp.toggleFullscreen(),
+        else => {},
+    }
+}
+
+/// A key pressed while the box that the menu's options are searched by
+/// has the keyboard: the keys of a single-line edit control; Escape
+/// empties the box, and gives the keyboard up if it is empty.
+fn queryKey(event: sapp.Event) void {
+    const query = &app.menu.query;
+    if (clipboardKey(event)) |key| return clipboard(query, key);
+    if (editKey(event)) |key| return query.press(key, editModifiers(event));
+    switch (event.key_code) {
+        .ESCAPE => if (query.text().len > 0) query.clear() else {
+            query.focused = false;
+        },
         .F11 => sapp.toggleFullscreen(),
         else => {},
     }
@@ -2077,7 +2102,7 @@ fn update(dt: f64) void {
     // that crosses the same share of the view at any altitude.
     const turn_east = @as(f64, @floatFromInt(@intFromBool(app.turning[1]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[0])));
     const turn_north = @as(f64, @floatFromInt(@intFromBool(app.turning[2]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[3])));
-    const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null and !app.menu.overlay.typing();
+    const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null and !app.menu.overlay.typing() and !app.menu.query.focused;
     if (globe_has_keys and app.grabbed == null and (turn_east != 0 or turn_north != 0)) {
         callOffFlight();
         app.spin = .{ 0, 0 };

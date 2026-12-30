@@ -29,7 +29,7 @@ writes the unmet requirement to its log.
   is at z = 0, within 1% of the shaft's height. A base plate stands on
   the ground with the shaft on top of it.
 - **The halyard's side is +Y.** The truck's arm, the sheave, the cleat
-  and the halyard are all on the +Y side of the shaft. The "Halyard, Side"
+  and the halyard are all on the +Y side of the shaft. The "Halyard (rope), Side"
   setting turns that side about the pole.
 
 ## Objects
@@ -70,7 +70,7 @@ read as a loop.
 Place each point on the surface of what the rope goes round there: the
 sheave's groove, the cleat's horn, the shaft. The points give the bounds
 of the rope, not its centre line. The app adds the rope's thickness: it
-moves each point out by half the "Halyard, Diameter" setting, away from the
+moves each point out by half the "Halyard (rope), Diameter" setting, away from the
 inside of the bend that the route makes there, and clear of the `Pole`
 shape.
 

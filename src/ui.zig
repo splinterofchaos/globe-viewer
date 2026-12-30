@@ -10,10 +10,18 @@
 //!
 //! What is remembered between frames: which control the mouse button is
 //! holding, identified by the address of the value it edits; how far open
-//! each `Subsection` is; the `Overlay`, which holds the open dropdown's
-//! list and the hover hint and is drawn after every control, over them;
-//! and the `NumberEntry`, the number field that is being typed into or
-//! scrubbed.
+//! each branch is (`Branches`); the `Overlay`, which holds the open
+//! dropdown's list and the hover hint and is drawn after every control,
+//! over them; the `NumberEntry`, the number field that is being typed into
+//! or scrubbed; and the `Query` that options are searched by.
+//!
+//! The controls of a column are the leaves of a tree. `Column.branch`
+//! opens a collapsible branch under a title, and the titles of the branches
+//! that a control is within, the outermost first, with the control's own
+//! label last, are its address: "Cursor, Cloth, Weight". Nothing stores an
+//! address; it is there while its control is laid out. A branch's state is
+//! kept under a hash of its address, and a column with a `query` lays out
+//! only the controls whose addresses match it (see `matches`).
 
 const std = @import("std");
 const canvas_zig = @import("canvas.zig");
@@ -238,15 +246,144 @@ pub const NumberEntry = struct {
     fn isNumeric(code_point: u32) bool {
         return (code_point >= '0' and code_point <= '9') or code_point == '.' or code_point == '-';
     }
+};
 
-    /// The byte offset in the typed text nearest to `x`, in pixels from
-    /// the start of the text.
-    fn offsetAt(entry: *const NumberEntry, font: anytype, x: f32) usize {
-        const typed = entry.field.text();
-        for (0..typed.len) |offset| {
-            if (x < (font.measure(typed[0..offset]) + font.measure(typed[0 .. offset + 1])) / 2) return offset;
+/// The cluster boundary in a field's text nearest to `x`, in pixels from
+/// the start of the text.
+fn offsetAt(field: anytype, font: anytype, x: f32) usize {
+    const typed = field.text();
+    var offset: usize = 0;
+    var left: f32 = 0;
+    while (offset < typed.len) {
+        const after = field.next(offset);
+        const right = left + font.measure(typed[offset..after]);
+        if (x < (left + right) / 2) return offset;
+        offset = after;
+        left = right;
+    }
+    return typed.len;
+}
+
+/// Draws a field's text from `left` on the line whose top is `line_top`,
+/// with its selection marked, or else its caret if `caret` is set.
+fn drawTyped(canvas: *Canvas, field: anytype, left: f32, line_top: f32, caret: bool, s: f32) void {
+    const font = canvas.font;
+    const typed = field.text();
+    if (field.hasSelection()) {
+        const range = field.selection();
+        const from = left + font.measure(typed[0..range.start]);
+        const to = left + font.measure(typed[0..range.end]);
+        canvas.rect(.{ .x = from, .y = line_top, .w = to - from, .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
+    } else if (caret) {
+        const caret_x = left + font.measure(typed[0..field.caret]);
+        canvas.rect(.{ .x = @round(caret_x), .y = line_top + 1 * s, .w = @max(1, @round(1.5 * s)), .h = font.line_height - 2 * s }, style.menu_text_bright);
+    }
+    canvas.text(left, line_top, typed, style.menu_text_bright);
+}
+
+/// Seconds of each second for which a caret is lit.
+const caret_lit = 0.55;
+
+/// The box that options are searched by (`Column.queryBox`), kept between
+/// frames. While `focused` is set the app sends the keyboard here.
+pub const Query = struct {
+    /// The most that can be typed, in bytes.
+    pub const longest = 48;
+
+    field: text_field.TextField(longest) = .{},
+    focused: bool = false,
+    /// Where the box was drawn last frame.
+    area: Rect = .{},
+    /// Seconds since the last keystroke, for the caret's blinking.
+    since_key: f32 = 0,
+
+    pub fn text(query: *const Query) []const u8 {
+        return query.field.text();
+    }
+
+    pub fn covers(query: *const Query, point: Point) bool {
+        return query.area.contains(point);
+    }
+
+    /// Empties the box.
+    pub fn clear(query: *Query) void {
+        query.field.selectAll();
+        query.cut();
+    }
+
+    /// A character was typed.
+    pub fn insert(query: *Query, code_point: u32) void {
+        if (code_point < 0x20 or code_point == 0x7F or code_point > 0x10FFFF) return;
+        if (query.field.typeCodepoint(@intCast(code_point))) query.since_key = 0;
+    }
+
+    pub fn press(query: *Query, key: text_field.Key, held: text_field.Modifiers) void {
+        _ = query.field.press(key, held);
+        query.since_key = 0;
+    }
+
+    /// Puts the first line of the clipboard's text in place of the
+    /// selection.
+    pub fn paste(query: *Query, clipboard: []const u8) void {
+        const from = std.mem.trimStart(u8, clipboard, " \t\r\n");
+        const line = from[0 .. std.mem.indexOfAny(u8, from, "\t\r\n") orelse from.len];
+        if (std.unicode.utf8ValidateSlice(line) and query.field.insert(line)) query.since_key = 0;
+    }
+
+    /// The selected text, for the clipboard.
+    pub fn selected(query: *const Query) []const u8 {
+        return query.field.selected();
+    }
+
+    /// Erases the selection, after the app has put it on the clipboard.
+    pub fn cut(query: *Query) void {
+        if (query.field.hasSelection()) _ = query.field.erase(.backward, false);
+        query.since_key = 0;
+    }
+};
+
+/// Whether an address has every word of `query`, whatever the case of its
+/// ASCII: the address is the titles of `path` and then `label`, and the
+/// words are what white space separates.
+pub fn matches(query: []const u8, path: []const []const u8, label: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, query, " \t");
+    while (words.next()) |word| {
+        if (std.ascii.indexOfIgnoreCase(label, word) != null) continue;
+        for (path) |title| {
+            if (std.ascii.indexOfIgnoreCase(title, word) != null) break;
+        } else return false;
+    }
+    return true;
+}
+
+/// A number for an address, the same each frame: each title is hashed
+/// with the hash of the titles before it as its seed, so that branches of
+/// one title under different parents have different numbers.
+pub fn addressHash(path: []const []const u8) u64 {
+    var hash: u64 = 0;
+    for (path) |title| hash = std.hash.Wyhash.hash(hash, title);
+    return hash;
+}
+
+/// How far open every branch is, each under the hash of its address. A
+/// branch is put in the first time it is laid out, shut.
+pub const Branches = struct {
+    const capacity = 64;
+
+    hashes: [capacity]u64 = undefined,
+    states: [capacity]Subsection = @splat(.{}),
+    count: usize = 0,
+
+    /// The state of the branch of that address. Branches past `capacity`
+    /// share the last state.
+    pub fn of(branches: *Branches, address: u64) *Subsection {
+        const known = std.mem.indexOfScalar(u64, branches.hashes[0..branches.count], address) orelse branches.count;
+        if (known == capacity) return &branches.states[capacity - 1];
+        if (known == branches.count) {
+            branches.hashes[known] = address;
+            branches.count += 1;
         }
-        return typed.len;
+        return &branches.states[known];
     }
 };
 
@@ -257,7 +394,8 @@ pub const Option = struct {
     hint: []const u8 = "",
 };
 
-/// A collapsible group of controls in a column, under a title of its own.
+/// How far open a branch is: a collapsible group of controls in a column,
+/// under a title of its own.
 pub const Subsection = struct {
     open: bool = false,
     /// Eased toward 1 while open and 0 while shut: the share of `height`
@@ -444,20 +582,7 @@ pub const Overlay = struct {
                 const field = &overlay.filter;
                 const box: Rect = .{ .x = list.x + 6 * s, .y = list.y + 6 * s, .w = list.w - 12 * s, .h = field_height - 6 * s };
                 canvas.roundedRect(box, 5 * s, style.menu_button);
-                const font = canvas.font;
-                const text_left = box.x + 10 * s;
-                const line_top = box.y + (box.h - font.line_height) / 2;
-                const typed_text = field.text();
-                if (field.hasSelection()) {
-                    const range = field.selection();
-                    const from = text_left + font.measure(typed_text[0..range.start]);
-                    const to = text_left + font.measure(typed_text[0..range.end]);
-                    canvas.rect(.{ .x = from, .y = line_top, .w = to - from, .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
-                } else if (@mod(overlay.since_key, 1.0) < 0.55) {
-                    const caret_x = text_left + font.measure(typed_text[0..field.caret]);
-                    canvas.rect(.{ .x = @round(caret_x), .y = line_top + 1 * s, .w = @max(1, @round(1.5 * s)), .h = font.line_height - 2 * s }, style.menu_text_bright);
-                }
-                canvas.text(text_left, line_top, typed_text, style.menu_text_bright);
+                drawTyped(canvas, field, box.x + 10 * s, box.y + (box.h - canvas.font.line_height) / 2, @mod(overlay.since_key, 1.0) < caret_lit, s);
             }
             if (listed > rows) {
                 // A thumb at the right, as long as the share that shows.
@@ -550,15 +675,29 @@ pub const Column = struct {
     dragged_from: *Point,
     overlay: *Overlay,
     number_entry: *NumberEntry,
+    branches: *Branches,
+    /// What options are searched for. While this has text, the column is
+    /// a list of what was found: a branch has no title and is open, a
+    /// control is laid out only if its address matches (see `matches`),
+    /// under a line that has its path, and notes, headings and dividers
+    /// are left out.
+    query: []const u8 = "",
     /// Set when a control changed its value this frame.
     changed: bool = false,
-    /// While a subsection's contents are laid out: where they began, and
-    /// `visible` as it was outside the subsection.
-    /// The open subsections that are being laid out, the outermost
-    /// first: where the contents of each began, and what was visible
-    /// outside it.
-    subsections: [most_nested]struct { top: f32, outside: Rect } = undefined,
+    /// The titles that the next control's address begins with, the
+    /// outermost first: its section (see `root`), then each branch and
+    /// group that it is within.
+    path: [most_nested + 2][]const u8 = undefined,
+    depth: usize = 0,
+    /// The open branches that are being laid out, the outermost first:
+    /// where the contents of each began, what was visible outside it,
+    /// and its state.
+    subsections: [most_nested]struct { top: f32, outside: Rect, state: *Subsection } = undefined,
     nested: usize = 0,
+    /// How many controls the query has found so far, and the hash of the
+    /// path written over the last of them.
+    found: usize = 0,
+    path_shown: u64 = 0,
 
     const row_height = 40;
     const number_box_width = 92;
@@ -574,46 +713,141 @@ pub const Column = struct {
     const line_height = 24;
     const subsection_height = 38;
     const most_nested = 4;
-    /// How far the title of a subsection within another is set in.
+    /// How far the contents of a branch are set in from its title.
     const nested_indent = 14;
     /// Higher is snappier; see `ease`.
     const subsection_speed = 16;
 
-    /// The title of a collapsible group of controls; a click on it opens or
-    /// shuts the group. When this returns true, lay the group's controls
-    /// out and then call `endSubsection`. One may be within another,
+    /// Starts a path anew at the title of a section.
+    pub fn root(c: *Column, title: []const u8) void {
+        c.path[0] = title;
+        c.depth = 1;
+    }
+
+    /// The title of a collapsible branch of controls; a click on it opens
+    /// or shuts the branch. When this returns true, lay the branch's
+    /// controls out and then call `endBranch`. One may be within another,
     /// `most_nested` deep.
-    pub fn beginSubsection(c: *Column, title: []const u8, state: *Subsection) bool {
+    pub fn branch(c: *Column, title: []const u8) bool {
         const s = c.scale;
-        const row = c.take(subsection_height);
-        const hovered = c.hovers(row);
-        if (hovered and c.input.pressed) state.open = !state.open;
-        ease(&state.openness, if (state.open) 1 else 0, subsection_speed, c.dt);
+        c.path[c.depth] = title;
+        const state = c.branches.of(addressHash(c.path[0 .. c.depth + 1]));
+        const searching = c.query.len > 0;
+        if (!searching) {
+            const row = c.take(subsection_height);
+            const hovered = c.hovers(row);
+            if (hovered and c.input.pressed) state.open = !state.open;
+            ease(&state.openness, if (state.open) 1 else 0, subsection_speed, c.dt);
 
-        c.canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
-        const indent = nested_indent * s * @as(f32, @floatFromInt(c.nested));
-        drawArrow(c.canvas, .{ row.x + indent + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
-        c.canvas.textInRow(.{ .x = row.x + indent + 22 * s, .y = row.y, .w = row.w - indent - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
-        if (state.openness == 0 or c.nested == most_nested) return false;
+            c.canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
+            drawArrow(c.canvas, .{ row.x + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
+            c.canvas.textInRow(.{ .x = row.x + 22 * s, .y = row.y, .w = row.w - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
+            if (state.openness == 0) return false;
+        }
+        if (c.nested == most_nested) return false;
 
+        c.depth += 1;
+        c.subsections[c.nested] = .{ .top = c.y, .outside = c.visible, .state = state };
+        c.nested += 1;
+        if (searching) return true;
+        // The contents are set in from their title, branches among them
+        // too.
+        c.x += nested_indent * s;
+        c.width -= nested_indent * s;
         // The contents are laid out whole and clipped to the share of
         // their height that is open so far.
-        c.subsections[c.nested] = .{ .top = c.y, .outside = c.visible };
-        c.nested += 1;
         const shown: Rect = .{ .x = c.visible.x, .y = c.y, .w = c.visible.w, .h = state.openness * state.height };
         c.visible = shown.intersect(c.visible);
         c.canvas.setClip(c.visible);
         return true;
     }
 
-    pub fn endSubsection(c: *Column, state: *Subsection) void {
-        _ = c.take(8);
+    pub fn endBranch(c: *Column) void {
+        c.depth -= 1;
         c.nested -= 1;
+        if (c.query.len > 0) return;
+        _ = c.take(8);
+        c.x -= nested_indent * c.scale;
+        c.width += nested_indent * c.scale;
         const within = c.subsections[c.nested];
+        const state = within.state;
         state.height = c.y - within.top;
         c.y = within.top + state.openness * state.height;
         c.visible = within.outside;
         c.canvas.setClip(c.visible);
+    }
+
+    /// A heading that is part of the address of the controls under it,
+    /// as far as `endGroup`.
+    pub fn group(c: *Column, title: []const u8) void {
+        c.heading(title);
+        c.path[c.depth] = title;
+        c.depth += 1;
+    }
+
+    pub fn endGroup(c: *Column) void {
+        c.depth -= 1;
+    }
+
+    /// Whether the control of that label is to be laid out: any is, but
+    /// while options are searched for only one whose address matches the
+    /// query. Over the first such control of each path goes a line that
+    /// has the path.
+    fn leaf(c: *Column, label: []const u8) bool {
+        if (c.query.len == 0) return true;
+        const path = c.path[0..c.depth];
+        if (!matches(c.query, path, label)) return false;
+        const address = addressHash(path);
+        if (c.found == 0 or address != c.path_shown) {
+            var buffer: [256]u8 = undefined;
+            var length: usize = 0;
+            for (path, 0..) |title, nth| {
+                const part = std.fmt.bufPrint(buffer[length..], "{s}{s}", .{ if (nth == 0) "" else ", ", title }) catch break;
+                length += part.len;
+            }
+            _ = c.take(if (c.found == 0) 0 else 10);
+            var rows = word_wrap.rows(buffer[0..length], c.width, c.canvas.font);
+            while (rows.next()) |row| c.canvas.textInRow(c.take(line_height), row, style.menu_text_dim);
+        }
+        c.path_shown = address;
+        c.found += 1;
+        return true;
+    }
+
+    /// A box to type what options are searched for in, with `placeholder`
+    /// in it while it is empty. A click on it takes the keyboard, and one
+    /// anywhere else in the menu gives the keyboard up.
+    pub fn queryBox(c: *Column, query: *Query, placeholder: []const u8) void {
+        const s = c.scale;
+        const font = c.canvas.font;
+        const id = @intFromPtr(query);
+        const row = c.take(row_height);
+        const box: Rect = .{ .x = row.x, .y = row.y + 5 * s, .w = row.w, .h = row.h - 10 * s };
+        const text_left = box.x + 10 * s;
+        const hovered = c.hovers(box);
+        query.area = box;
+        query.since_key += c.dt;
+        if (hovered) c.number_entry.cursor = .text;
+        if (c.input.pressed) {
+            if (hovered) {
+                c.held.* = id;
+                query.field.moveTo(offsetAt(&query.field, font, c.input.mouse.?[0] - text_left), c.input.shift and query.focused);
+                query.since_key = 0;
+            }
+            query.focused = hovered;
+        } else if (c.held.* == id and c.input.down) {
+            if (c.input.mouse) |mouse| query.field.moveTo(offsetAt(&query.field, font, mouse[0] - text_left), true);
+            query.since_key = 0;
+        }
+
+        if (query.focused) {
+            const ring = 1.5 * s;
+            c.canvas.roundedRect(.{ .x = box.x - ring, .y = box.y - ring, .w = box.w + ring * 2, .h = box.h + ring * 2 }, 6 * s + ring, style.menu_accent);
+        }
+        c.canvas.roundedRect(box, 6 * s, if (query.focused) style.menu_list else if (hovered) style.menu_button_hover else style.menu_button);
+        const line_top = box.y + (box.h - font.line_height) / 2;
+        if (query.text().len == 0) c.canvas.text(text_left, line_top, placeholder, style.menu_text_dim);
+        drawTyped(c.canvas, &query.field, text_left, line_top, query.focused and @mod(query.since_key, 1.0) < caret_lit, s);
     }
 
     /// One of a few alternatives, shown on a single row: the label, and a
@@ -646,6 +880,7 @@ pub const Column = struct {
     /// A "+" button that opens a field to type in, over a list of the
     /// options that have what is typed. The option picked, if one was.
     pub fn addFromList(c: *Column, id: usize, options: []const Option) ?usize {
+        if (!c.leaf("")) return null;
         const s = c.scale;
         const row = c.take(button_height + 10);
         const box: Rect = .{ .x = row.x, .y = row.y + 5 * s, .w = row.w, .h = button_height * s };
@@ -685,6 +920,7 @@ pub const Column = struct {
     }
 
     fn dropdownOf(c: *Column, id: usize, label: []const u8, options: []const Option, chosen: *usize, filtered: bool, removable: bool) bool {
+        if (!c.leaf(label)) return false;
         const s = c.scale;
         const whole_row = c.take(row_height);
         var row = whole_row;
@@ -755,6 +991,7 @@ pub const Column = struct {
 
     /// An on/off switch. Clicking anywhere on its row flips it.
     pub fn toggle(c: *Column, label: []const u8, value: *bool) void {
+        if (!c.leaf(label)) return;
         const row = c.take(row_height);
         const hovered = c.hovers(row);
         if (hovered and c.input.pressed) {
@@ -774,6 +1011,7 @@ pub const Column = struct {
     /// 1 at the right. A press anywhere on its track brings the knob
     /// there, and a drag moves it.
     pub fn slider(c: *Column, left: []const u8, right: []const u8, value: *f64) void {
+        if (!c.leaf(left) and !c.leaf(right)) return;
         const s = c.scale;
         const id = @intFromPtr(value);
         const labels = c.take(label_line_height + 6);
@@ -807,6 +1045,7 @@ pub const Column = struct {
     /// and typed in its unit (1 is 100%). See `NumberEntry` for how it is
     /// scrubbed and typed into. The label wraps beside the box.
     pub fn number(c: *Column, label: []const u8, value: *f64, options: NumberOptions) void {
+        if (!c.leaf(label)) return;
         const s = c.scale;
         const font = c.canvas.font;
         const entry = c.number_entry;
@@ -838,10 +1077,10 @@ pub const Column = struct {
             if (over_box) entry.cursor = .text;
             if (over_box and c.input.pressed) {
                 c.held.* = id;
-                entry.field.moveTo(entry.offsetAt(font, c.input.mouse.?[0] - text_left), c.input.shift);
+                entry.field.moveTo(offsetAt(&entry.field, font, c.input.mouse.?[0] - text_left), c.input.shift);
                 entry.since_key = 0;
             } else if (c.held.* == id and c.input.down) {
-                if (c.input.mouse) |mouse| entry.field.moveTo(entry.offsetAt(font, mouse[0] - text_left), true);
+                if (c.input.mouse) |mouse| entry.field.moveTo(offsetAt(&entry.field, font, mouse[0] - text_left), true);
                 entry.since_key = 0;
             }
         } else {
@@ -882,19 +1121,8 @@ pub const Column = struct {
         const line_top = box.y + (box.h - font.line_height) / 2;
         c.canvas.text(text_right - suffix_width, line_top, suffix, style.menu_text_dim);
         if (now_editing) {
-            const field = &entry.field;
-            const typed = field.text();
-            const text_left = text_right - suffix_width - font.measure(typed);
-            if (field.hasSelection()) {
-                const range = field.selection();
-                const from = text_left + font.measure(typed[0..range.start]);
-                const to = text_left + font.measure(typed[0..range.end]);
-                c.canvas.rect(.{ .x = from, .y = line_top, .w = to - from, .h = font.line_height }, style.withAlpha(style.menu_accent, 0.45));
-            } else if (@mod(entry.since_key, 1.0) < 0.55) {
-                const caret_x = text_left + font.measure(typed[0..field.caret]);
-                c.canvas.rect(.{ .x = @round(caret_x), .y = line_top + 1 * s, .w = @max(1, @round(1.5 * s)), .h = font.line_height - 2 * s }, style.menu_text_bright);
-            }
-            c.canvas.text(text_left, line_top, typed, style.menu_text_bright);
+            const text_left = text_right - suffix_width - font.measure(entry.field.text());
+            drawTyped(c.canvas, &entry.field, text_left, line_top, @mod(entry.since_key, 1.0) < caret_lit, s);
         } else {
             var buffer: [32]u8 = undefined;
             const shown = formatNumber(&buffer, value.*, options.unit, .grouped);
@@ -931,6 +1159,7 @@ pub const Column = struct {
     /// lit as the globe will be, and the rings on it are the places where
     /// the lamp is equally far away; they are there to show the rolling.
     pub fn lamp(c: *Column, label: []const u8, direction: *[3]f64, height: *f64, lights: lamp_zig.Lights) void {
+        if (!c.leaf(label)) return;
         const s = c.scale;
         const label_row = c.take(30);
         const area = c.take(lamp_area_height);
@@ -1011,6 +1240,7 @@ pub const Column = struct {
     /// `bearing` does, in degrees clockwise from the top of the screen.
     /// Pressing or dragging on the dial turns the arrow to the mouse.
     pub fn compass(c: *Column, label: []const u8, bearing: *f64) void {
+        if (!c.leaf(label)) return;
         const s = c.scale;
         const label_row = c.take(30);
         const area = c.take(compass_area_height);
@@ -1130,6 +1360,7 @@ pub const Column = struct {
     /// up, a strip of hues, the colour as "#RRGGBB", and a button that
     /// goes back to the default. One picker is open at a time.
     pub fn colorField(c: *Column, label: []const u8, value: *?[3]f64, default: [3]f64) void {
+        if (!c.leaf(label)) return;
         const s = c.scale;
         const overlay = c.overlay;
         const id = @intFromPtr(value);
@@ -1235,6 +1466,7 @@ pub const Column = struct {
     /// A list of alternatives under a title, one of which is chosen (pass
     /// an index past the end when none is). Clicking another chooses it.
     pub fn choice(c: *Column, title: []const u8, labels: []const []const u8, chosen: *usize) void {
+        if (!c.leaf(title)) return;
         const s = c.scale;
         c.canvas.textInRow(c.take(option_height), title, style.menu_text);
         for (labels, 0..) |label, i| {
@@ -1259,6 +1491,7 @@ pub const Column = struct {
     /// it. `draw` draws picture `index` about `centre`, `scale` being the
     /// framebuffer pixels to a logical one.
     pub fn pictureChoice(c: *Column, label: []const u8, count: usize, chosen: *usize, draw: *const fn (canvas: *Canvas, index: usize, centre: Point, scale: f32) void) void {
+        if (!c.leaf(label)) return;
         const row = c.take(row_height);
         const s = c.scale;
         c.canvas.textInRow(row, label, style.menu_text);
@@ -1283,6 +1516,7 @@ pub const Column = struct {
 
     /// Returns true on the frame the button is clicked.
     pub fn button(c: *Column, label: []const u8) bool {
+        if (!c.leaf(label)) return false;
         const row = c.take(button_height + 10);
         const s = c.scale;
         const box: Rect = .{ .x = row.x, .y = row.y + 5 * s, .w = row.w, .h = button_height * s };
@@ -1295,6 +1529,7 @@ pub const Column = struct {
 
     /// A paragraph of explanation, wrapped to the column's width.
     pub fn note(c: *Column, string: []const u8) void {
+        if (c.query.len > 0) return;
         _ = c.take(4);
         var rows = word_wrap.rows(string, c.width, c.canvas.font);
         while (rows.next()) |row| c.canvas.textInRow(c.take(line_height), row, style.menu_text_dim);
@@ -1303,12 +1538,14 @@ pub const Column = struct {
 
     /// A line and, under it, the title of the controls that follow.
     pub fn heading(c: *Column, title: []const u8) void {
+        if (c.query.len > 0) return;
         c.divider();
         c.canvas.textInRow(c.take(line_height), title, style.menu_text_dim);
     }
 
     /// A thin line between groups of controls.
     pub fn divider(c: *Column) void {
+        if (c.query.len > 0) return;
         const row = c.take(17);
         c.canvas.rect(.{ .x = row.x, .y = row.y + row.h / 2, .w = row.w, .h = @max(1, @round(c.scale)) }, style.menu_line);
     }
@@ -1533,4 +1770,46 @@ test "typing at a list with no field scrolls it to the option that starts with w
     try std.testing.expectEqual(@as(?usize, 0), overlay.sought);
     for (0..9) |_| overlay.step(1);
     try std.testing.expectEqual(@as(?usize, 4), overlay.sought);
+}
+
+test "an address matches a query that has only words of its path and label" {
+    const path = [_][]const u8{ "Cursor", "Cloth" };
+    try std.testing.expect(matches("weight", &path, "Weight"));
+    try std.testing.expect(matches("CLOTH  wei", &path, "Weight"));
+    try std.testing.expect(matches("eig urs", &path, "Weight"));
+    try std.testing.expect(matches(" \t", &path, "Weight"));
+    try std.testing.expect(!matches("cloth halyard", &path, "Weight"));
+    try std.testing.expect(!matches("weights", &path, "Weight"));
+    // A word is looked for within one title: none has "cursorcloth".
+    try std.testing.expect(!matches("cursorcloth", &path, "Weight"));
+    try std.testing.expect(matches("overlapping city", &.{ "Display", "Cities", "Include even if overlapping" }, "another city"));
+    try std.testing.expect(matches("font country", &.{ "Display", "Calligraphy", "Fonts", "Font by country" }, ""));
+}
+
+test "branches of one title under different parents have states of their own" {
+    try std.testing.expect(addressHash(&.{ "Cursor", "Pole" }) != addressHash(&.{ "Cursor", "Halyard" }));
+    try std.testing.expect(addressHash(&.{ "Display", "Cities", "Markers" }) != addressHash(&.{ "Display", "Graticule", "Markers" }));
+    try std.testing.expect(addressHash(&.{ "ab", "c" }) != addressHash(&.{ "a", "bc" }));
+    try std.testing.expect(addressHash(&.{"Wind"}) != addressHash(&.{ "Wind", "Wind" }));
+
+    var branches: Branches = .{};
+    const cities = branches.of(addressHash(&.{ "Display", "Cities", "Markers" }));
+    const graticule = branches.of(addressHash(&.{ "Display", "Graticule", "Markers" }));
+    try std.testing.expect(cities != graticule);
+    cities.open = true;
+    try std.testing.expect(branches.of(addressHash(&.{ "Display", "Cities", "Markers" })).open);
+    try std.testing.expect(!graticule.open);
+    try std.testing.expectEqual(@as(usize, 2), branches.count);
+}
+
+test "the query box takes what is typed and pasted, and is emptied" {
+    var query: Query = .{};
+    for ("clo") |byte| query.insert(byte);
+    query.insert(0x1B);
+    query.paste("  th weight\nand more");
+    try std.testing.expectEqualStrings("cloth weight", query.text());
+    query.press(.select_all, .{});
+    try std.testing.expectEqualStrings("cloth weight", query.selected());
+    query.clear();
+    try std.testing.expectEqualStrings("", query.text());
 }

@@ -400,7 +400,7 @@ pub const Options = struct {
     /// The "Wind direction" setting: where the wind blows to, in degrees
     /// clockwise from the top of the screen.
     wind_direction: f64 = 90,
-    /// The "Halyard, Side" setting: the side of the pole that its halyard
+    /// The "Halyard (rope), Side" setting: the side of the pole that its halyard
     /// and its cleat are on, in degrees clockwise from the top of the
     /// screen.
     halyard_side: f64 = 90,
@@ -424,9 +424,9 @@ pub const Options = struct {
     air_cells: usize = 24,
     /// The "Pole obstructs the air" setting.
     pole_obstructs_air: bool = false,
-    /// The "Halyard, Cleat height" setting: how far up the pole the halyard
+    /// The "Halyard (rope), Cleat height" setting: how far up the pole the halyard
     /// is made fast, as a share of the pole. The halyard is as long as
-    /// reaches there, and the "Halyard, Slack" longer.
+    /// reaches there, and the "Halyard (rope), Slack" longer.
     cleat_height: f64 = 0.1,
     /// The pole as a model, in metres, standing on the origin along z with
     /// its halyard's side toward y. It is drawn at its own size in place of
@@ -449,7 +449,7 @@ pub const Options = struct {
     finial_diameter: f64 = 1.3,
     /// The "Finial" setting: whether the pole has one.
     finial: bool = true,
-    /// The "Halyard, Diameter" setting, in inches.
+    /// The "Halyard (rope), Diameter" setting, in inches.
     halyard_diameter: f64 = 0.25,
     /// The "Cloth, Mesh columns" setting.
     cloth_columns: usize = 13,
@@ -477,7 +477,7 @@ pub const pole_heights = [2]f64{ 12, 40 };
 pub const pole_diameters = [2]f64{ 0.5, 24 };
 /// The "Finial diameter percentage" setting's range, in diameters of the pole.
 pub const finial_diameters = [2]f64{ 0.5, 4 };
-/// The "Halyard, Diameter" setting's range, in inches.
+/// The "Halyard (rope), Diameter" setting's range, in inches.
 pub const halyard_diameters = [2]f64{ 0.25, 4 };
 
 /// The most points that a model's halyard can have.
@@ -639,7 +639,7 @@ const Pole = struct {
     /// Where the halyard leaves the top of the pole, which is its origin,
     /// and where it is made fast, each as how far it is to the side of the
     /// pole's axis, how far out toward the halyard's side, and how high;
-    /// null for the top of the shaft, and for the "Halyard, Cleat height"
+    /// null for the top of the shaft, and for the "Halyard (rope), Cleat height"
     /// setting.
     hook: ?Vec3 = null,
     cleat: ?Vec3 = null,
@@ -945,7 +945,7 @@ fn flagPose(space: Space, options: Options, mast: ?Vec3) Flag {
         .wind = wind,
         .run = .{
             .ends = ends,
-            // As long as reaches the cleat, and the "Halyard, Slack" longer.
+            // As long as reaches the cleat, and the "Halyard (rope), Slack" longer.
             .length = math.length(ends[1] - ends[0]) + std.math.clamp(options.fabric.halyard_slack, 0, 1) * country_hoist,
             .width = shaft.halyard,
         },

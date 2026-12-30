@@ -3,11 +3,22 @@
 //! A gear button sits in the window's top-left corner. Clicking it drops
 //! down a panel of section titles; clicking a title opens that section,
 //! which grows to fill the height of the window. A section taller than the
-//! space it gets can be scrolled with the wheel or its scrollbar. Display,
-//! the largest, is divided into subsections that open and shut on their own.
+//! space it gets can be scrolled with the wheel or its scrollbar.
+//!
+//! The options are a tree. A section is its root, branches that open and
+//! shut on their own are within it and within one another, and the
+//! controls are the leaves. Each control has an address, the titles on
+//! the way to it and then its label ("Cursor, Cloth, Weight"), which the
+//! column works out as it lays the control out; the state of a branch is
+//! kept under its address, in `Menu.branches`.
+//!
+//! Over the titles is a box to search the options by. While it has text,
+//! the titles give way to one list of every control whose address has
+//! each word typed, whatever branch it is in, under its path.
 //!
 //! What is *in* each section is at the bottom of this file, one function
-//! per section. The controls themselves are in ui.zig.
+//! per section. The controls themselves, the branches and the matching
+//! are in ui.zig.
 
 const std = @import("std");
 const canvas_zig = @import("canvas.zig");
@@ -26,38 +37,6 @@ pub const Section = enum { display, cursor, tooltip, search, startup, config };
 const section_count = @typeInfo(Section).@"enum".fields.len;
 const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Search", "Startup", "Config" };
 
-/// The subsections of Display, each of which opens and shuts on its own.
-const Group = enum { map, regions, cities, calligraphy, terrain, graticule, graphics };
-const group_count = @typeInfo(Group).@"enum".fields.len;
-const group_titles = [group_count][]const u8{ "Map", "Regions", "Cities", "Calligraphy", "Terrain", "Graticule", "Graphics" };
-
-/// The subsections within Display's groups: Cities has `markers`,
-/// Calligraphy `fonts`, `style` and `fitting`, Graticule `circles` and
-/// Graphics `lighting`.
-const Inner = enum { markers, fonts, style, fitting, circles, lighting };
-const inner_count = @typeInfo(Inner).@"enum".fields.len;
-const Inners = [inner_count]ui.Subsection;
-
-/// The subsection of that title within one of Display's groups; see
-/// `ui.Column.beginSubsection`.
-fn beginInner(column: *ui.Column, inners: *Inners, inner: Inner, title: []const u8) bool {
-    return column.beginSubsection(title, &inners[@intFromEnum(inner)]);
-}
-
-fn endInner(column: *ui.Column, inners: *Inners, inner: Inner) void {
-    column.endSubsection(&inners[@intFromEnum(inner)]);
-}
-
-/// The subsections of Cursor, for the model's flag and the air it flies in.
-const CursorGroup = enum { pole, halyard, cloth, wind, air, simulation };
-const cursor_group_count = @typeInfo(CursorGroup).@"enum".fields.len;
-const cursor_group_titles = [cursor_group_count][]const u8{ "Pole", "Halyard", "Cloth", "Wind", "Air particles", "Simulation" };
-
-/// The subsections of Search.
-const SearchGroup = enum { flight, arrival, matches };
-const search_group_count = @typeInfo(SearchGroup).@"enum".fields.len;
-const search_group_titles = [search_group_count][]const u8{ "Flight", "Arrival", "Matches" };
-
 // Sizes, in logical pixels. (The search box, which stands beside the gear,
 // goes by the first three as well.)
 pub const margin = 12;
@@ -66,6 +45,8 @@ pub const panel_width = 390;
 const header_height = 46;
 /// The row above the sections' titles, which has the user's home.
 const home_height = 52;
+/// The row under it, which has the box that options are searched by.
+const query_height = 46;
 const padding = 16;
 /// Higher is snappier; see `ui.ease`.
 pub const animation_speed = 14;
@@ -153,12 +134,13 @@ pub const Menu = struct {
     section_openness: [section_count]f32 = @splat(0),
 
     scroll: [section_count]ui.Scroll = @splat(.{}),
-    groups: [group_count]ui.Subsection = @splat(.{}),
-    inners: Inners = @splat(.{}),
-    cursor_groups: [cursor_group_count]ui.Subsection = @splat(.{}),
-    search_groups: [search_group_count]ui.Subsection = @splat(.{}),
-    /// Config's subsection of the files the program keeps.
-    files_group: ui.Subsection = .{},
+    /// How far open each branch within the sections is.
+    branches: ui.Branches = .{},
+    /// What options are searched for, and the scroll state of the list
+    /// of those found. The app sends the keyboard here while
+    /// `query.focused` is set.
+    query: ui.Query = .{},
+    found_scroll: ui.Scroll = .{},
     /// The open dropdown's list and the hover hint, drawn over the panel.
     overlay: ui.Overlay = .{},
     /// The number field being typed into or scrubbed. The app sends the
@@ -206,6 +188,7 @@ pub const Menu = struct {
         };
         menu.number_entry.begin();
         defer menu.number_entry.end(input, dt);
+        if (!menu.open or menu.reveal == 0) menu.query.focused = false;
 
         if (menu.reveal == 0) {
             menu.gear_area = .{};
@@ -238,17 +221,21 @@ pub const Menu = struct {
         if (menu.openness == 0) {
             menu.overlay = .{};
             return false;
+        // The list of what a search has found takes all of that height.
+        const searching = menu.query.text().len > 0;
         }
 
         // The panel is as tall as its titles, plus whatever share of the
         // remaining window height the open section has grown to claim.
         const top = gear.bottom() + 8 * s;
-        // Above the titles is the user's home, which no section owns.
-        const headers_height = (home_height + header_height * section_count) * s;
+        // Above the titles are the user's home and the box that options
+        // are searched by, which no section owns.
+        const above_height = (home_height + query_height) * s;
+        const headers_height = above_height + header_height * section_count * s;
         const body_space = @max(window[1] - top - margin * s - headers_height, 0);
         var height = headers_height;
         for (menu.section_openness) |openness| height += openness * body_space;
-        height = @min(height, headers_height + body_space);
+        height = if (searching) headers_height + body_space else @min(height, headers_height + body_space);
         const panel: Rect = .{ .x = margin * s, .y = top, .w = panel_width * s, .h = height * menu.openness };
         menu.panel_area = panel;
 
@@ -259,26 +246,19 @@ pub const Menu = struct {
         canvas.roundedRect(panel, 10 * s, style.menu_background);
 
         {
-            const row: Rect = .{ .x = panel.x, .y = top, .w = panel.w, .h = home_height * s };
-            var column: ui.Column = .{
-                .canvas = canvas,
-                .input = input,
-                .dt = dt,
-                .scale = s,
-                .x = row.x + padding * s,
-                // A row of a column is 40 tall.
-                .y = row.y + (home_height - 40) / 2 * s,
-                .width = row.w - padding * 2 * s,
-                .visible = row.intersect(panel),
-                .held = &menu.held,
-                .dragged_from = &menu.dragged_from,
-                .overlay = &menu.overlay,
-                .number_entry = &menu.number_entry,
-            };
+            column.y = rows.y + (home_height + (query_height - 40) / 2) * s;
+            column.queryBox(&menu.query, "Search options");
+            const rows: Rect = .{ .x = panel.x, .y = top, .w = panel.w, .h = above_height };
+            // A row of a column is 40 tall.
+            var column = menu.columnAt(canvas, input, dt, s, rows.y + (home_height - 40) / 2 * s, rows.w - padding * 2 * s, rows.intersect(panel));
             homeRow(&column, &settings.cursor, lists);
             changed = changed or column.changed;
         }
-        var y = top + home_height * s;
+        var y = top + above_height;
+        if (searching) {
+            const body: Rect = .{ .x = panel.x, .y = y, .w = panel.w, .h = @max(panel.bottom() - y, 0) };
+            return menu.layOut(canvas, input, dt, s, body, null, &menu.found_scroll, settings, lists) or changed;
+        }
         for (0..section_count) |i| {
             const section: Section = @enumFromInt(i);
             const openness = menu.section_openness[i];
@@ -299,44 +279,66 @@ pub const Menu = struct {
             // An arrow that points right when closed and turns down as the section opens.
             ui.drawArrow(canvas, .{ header.right() - (padding + 6) * s, header.y + header.h / 2 }, 5 * s, openness * std.math.pi / 2, style.menu_text_dim);
 
-            // The section's contents.
             const body: Rect = .{ .x = panel.x, .y = y, .w = panel.w, .h = openness * body_space };
             y += body.h;
-            if (body.h < 1) continue;
-            const visible = body.intersect(panel);
-            canvas.setClip(visible);
-            defer canvas.setClip(panel);
-            canvas.rect(body, style.menu_body);
-
-            const scroll = &menu.scroll[i];
-            var column: ui.Column = .{
-                .canvas = canvas,
-                .input = input,
-                .dt = dt,
-                .scale = s,
-                .x = body.x + padding * s,
-                .y = body.y + padding / 2 * s - scroll.offset,
-                .width = body.w - (padding * 2 + ui.scrollbar_width) * s,
-                .visible = visible,
-                .held = &menu.held,
-                .dragged_from = &menu.dragged_from,
-                .overlay = &menu.overlay,
-                .number_entry = &menu.number_entry,
-            };
-            switch (section) {
-                .display => displaySection(&column, settings, lists, &menu.groups, &menu.inners),
-                .cursor => cursorSection(&column, &settings.cursor, settings.render.terrain_lighting, lists, &menu.cursor_groups),
-                .tooltip => tooltipSection(&column, &settings.tooltip),
-                .search => searchSection(&column, &settings.search, &menu.search_groups),
-                .startup => startupSection(&column, &settings.startup, &settings.config),
-                .config => configSection(&column, settings, menu),
-            }
-            changed = changed or column.changed;
-
-            const content_height = column.y + scroll.offset - body.y + padding / 2 * s;
-            scroll.frame(canvas, input, &menu.held, body, visible, content_height, s, dt);
+            if (menu.layOut(canvas, input, dt, s, body, section, &menu.scroll[i], settings, lists)) changed = true;
         }
         return changed;
+    }
+
+    /// A column `width` wide whose first control goes at `y`, within the
+    /// panel's padding.
+    fn columnAt(menu: *Menu, canvas: *Canvas, input: ui.Input, dt: f32, s: f32, y: f32, width: f32, visible: Rect) ui.Column {
+        return .{
+            .canvas = canvas,
+            .input = input,
+            .dt = dt,
+            .scale = s,
+            .x = menu.panel_area.x + padding * s,
+            .y = y,
+            .width = width,
+            .visible = visible,
+            .held = &menu.held,
+            .dragged_from = &menu.dragged_from,
+            .overlay = &menu.overlay,
+            .number_entry = &menu.number_entry,
+            .branches = &menu.branches,
+        };
+    }
+
+    /// Lays out in `area`, scrolled by `scroll`, the contents of `only`;
+    /// or, for none, what the query has found in every section. Returns
+    /// true when a setting was changed.
+    fn layOut(menu: *Menu, canvas: *Canvas, input: ui.Input, dt: f32, s: f32, area: Rect, only: ?Section, scroll: *ui.Scroll, settings: *Settings, lists: Lists) bool {
+        if (area.h < 1) return false;
+        const visible = area.intersect(menu.panel_area);
+        canvas.setClip(visible);
+        defer canvas.setClip(menu.panel_area);
+        canvas.rect(area, style.menu_body);
+
+        const top = area.y + padding / 2 * s - scroll.offset;
+        var within = menu.columnAt(canvas, input, dt, s, top, area.w - (padding * 2 + ui.scrollbar_width) * s, visible);
+        if (only == null) within.query = menu.query.text();
+        for (titles, 0..) |title, i| {
+            const section: Section = @enumFromInt(i);
+            if (only != null and only != section) continue;
+            within.root(title);
+            switch (section) {
+                .display => displaySection(&within, settings, lists),
+                .cursor => cursorSection(&within, &settings.cursor, settings.render.terrain_lighting, lists),
+                .tooltip => tooltipSection(&within, &settings.tooltip),
+                .search => searchSection(&within, &settings.search),
+                .startup => startupSection(&within, &settings.startup, &settings.config),
+                .config => configSection(&within, settings, menu),
+            }
+        }
+        if (only == null and within.found == 0) {
+            within.query = "";
+            within.note("No option has that name");
+        }
+        const content_height = within.y + scroll.offset - area.y + padding / 2 * s;
+        scroll.frame(canvas, input, &menu.held, area, visible, content_height, s, dt);
+        return within.changed;
     }
 };
 
@@ -366,23 +368,37 @@ fn drawGear(canvas: *Canvas, center: Point, radius: f32, rotation: f32, color: c
 // ---------------------------------------------------------------------------
 // What is in each section.
 
-/// How the globe is drawn, one subsection for each `Group`; the longer of
-/// them have subsections of their own, the `Inner` ones.
-fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists, groups: *[group_count]ui.Subsection, inners: *Inners) void {
+/// How the globe is drawn.
+fn displaySection(column: *ui.Column, settings: *Settings, lists: Lists) void {
     const names = &settings.names;
     const render = &settings.render;
-    for (groups, 0..) |*state, i| {
-        if (!column.beginSubsection(group_titles[i], state)) continue;
-        switch (@as(Group, @enumFromInt(i))) {
-            .map => mapGroup(column, render, names),
-            .regions => regionsGroup(column, &settings.regions),
-            .cities => citiesGroup(column, &settings.cities, inners),
-            .calligraphy => calligraphyGroup(column, names, lists, inners),
-            .terrain => terrainGroup(column, render),
-            .graticule => graticuleGroup(column, &settings.graticule, render.map_image.len > 0, inners),
-            .graphics => graphicsGroup(column, render, inners),
-        }
-        column.endSubsection(state);
+    if (column.branch("Map")) {
+        mapGroup(column, render, names);
+        column.endBranch();
+    }
+    if (column.branch("Regions")) {
+        regionsGroup(column, &settings.regions);
+        column.endBranch();
+    }
+    if (column.branch("Cities")) {
+        citiesGroup(column, &settings.cities);
+        column.endBranch();
+    }
+    if (column.branch("Calligraphy")) {
+        calligraphyGroup(column, names, lists);
+        column.endBranch();
+    }
+    if (column.branch("Terrain")) {
+        terrainGroup(column, render);
+        column.endBranch();
+    }
+    if (column.branch("Graticule")) {
+        graticuleGroup(column, &settings.graticule, render.map_image.len > 0);
+        column.endBranch();
+    }
+    if (column.branch("Graphics")) {
+        graphicsGroup(column, render);
+        column.endBranch();
     }
 }
 
@@ -401,7 +417,7 @@ fn regionsGroup(column: *ui.Column, regions: *Settings.Regions) void {
 }
 
 /// City markers and names; see cities.zig.
-fn citiesGroup(column: *ui.Column, cities: *Settings.Cities, inners: *Inners) void {
+fn citiesGroup(column: *ui.Column, cities: *Settings.Cities) void {
     column.toggle("Cities", &cities.show);
     var mark: usize = @intFromEnum(cities.capital_mark);
     column.pictureChoice("Capital marker", @typeInfo(Settings.Cities.Mark).@"enum".fields.len, &mark, drawCapitalMark);
@@ -415,35 +431,36 @@ fn citiesGroup(column: *ui.Column, cities: *Settings.Cities, inners: *Inners) vo
         .{ .label = "1 million" },
         .{ .label = "5 million" },
     }, &cities.least_population);
-    column.heading("Include even if overlapping");
+    // The two are the ends of the heading's sentence, so it is in their addresses.
+    column.group("Include even if overlapping");
     column.toggle("country name", &cities.over_country_names);
     column.toggle("another city", &cities.over_other_cities);
-    if (!beginInner(column, inners, .markers, "Markers")) return;
-    column.number("Marker size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
-    column.toggle("Marker size by population", &cities.size_by_population);
+    column.endGroup();
+    if (!column.branch("Markers")) return;
+    column.number("Size", &cities.marker_size, .{ .min = 0.5, .max = 2.5 });
+    column.toggle("Size by population", &cities.size_by_population);
     column.number("Halo", &cities.halo, .{});
-    column.note("Square or star: national capital. Ring: state or province capital. Dot: any other city.");
-    endInner(column, inners, .markers);
+    column.endBranch();
 }
 
 /// How the names are set and fitted to their countries; see labels.zig.
-fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists, inners: *Inners) void {
-    if (beginInner(column, inners, .fonts, "Fonts")) {
+fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists) void {
+    if (column.branch("Fonts")) {
         var font: usize = indexOfFont(lists.fonts, names.font);
         column.dropdownOfList(@intFromPtr(&names.font), "Font", lists.font_options, &font);
         if (font < lists.fonts.len) names.font = lists.fonts[font].name;
         countryFonts(column, names, lists) catch {};
-        endInner(column, inners, .fonts);
+        column.endBranch();
     }
-    if (beginInner(column, inners, .style, "Style")) {
+    if (column.branch("Style")) {
         column.toggle("ALLCAPS", &names.capitals);
         column.number("Opacity", &names.strength, .{});
         column.number("Halo", &names.halo, .{});
         column.number("Minimum size on screen", &names.smallest, .{ .min = 4, .max = 30, .unit = .pixels });
         column.toggle("Drape over the terrain", &names.drape);
-        endInner(column, inners, .style);
+        column.endBranch();
     }
-    if (!beginInner(column, inners, .fitting, "Fitting")) return;
+    if (!column.branch("Fitting")) return;
     column.number("Baseline smoothing", &names.smoothing, .{ .min = 0.01, .max = 0.3 });
     column.number("Baseline end trim", &names.end_trim, .{ .max = 4 });
     column.number("Maximum turn along a name", &names.max_turn, .{ .max = 180, .unit = .degrees });
@@ -461,7 +478,7 @@ fn calligraphyGroup(column: *ui.Column, names: *Settings.Names, lists: Lists, in
     column.number("Maximum tilt of several lines", &names.max_block_tilt, .{ .max = 90, .unit = .degrees });
     column.toggle("Show medial axes and bounds", &names.show_fit);
     if (names.show_fit) column.note("Grey: medial axis. Blue: baseline. Red: text bounds.");
-    endInner(column, inners, .fitting);
+    column.endBranch();
 }
 
 /// Where a font of that name is in a list; its length if nowhere.
@@ -470,13 +487,15 @@ fn indexOfFont(fonts: []const Font, name: []const u8) usize {
         if (std.mem.eql(u8, candidate.name, name)) return i;
     }
     return fonts.len;
+/// A row's label is its country, so the heading is in their addresses.
 }
 
 /// The countries that have a font of their own: a dropdown each, with a
 /// button that takes the country off the list, and a button to add one.
 fn countryFonts(column: *ui.Column, names: *Settings.Names, lists: Lists) !void {
     const CountryFont = Settings.Names.CountryFont;
-    column.heading("Font by country");
+    column.group("Font by country");
+    defer column.endGroup();
     for (names.country_fonts, 0..) |own, i| {
         const name = for (lists.countries) |country| {
             if (std.mem.eql(u8, country.code, own.country)) break country.name;
@@ -537,7 +556,7 @@ fn mapGroup(column: *ui.Column, render: *Settings.Render, names: *Settings.Names
 }
 
 /// Meridians, parallels and the named circles of latitude; see graticule.zig.
-fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_picture: bool, inners: *Inners) void {
+fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_picture: bool) void {
     column.toggle("Graticule", &graticule.show);
     if (!graticule.show) return;
     if (over_map_picture) column.note("A map picture hides the graticule: most have one of their own.");
@@ -551,19 +570,19 @@ fn graticuleGroup(column: *ui.Column, graticule: *Settings.Graticule, over_map_p
     column.number("Line strength", &graticule.strength, .{ .max = 1, .unit = .percent });
     const white: [3]f64 = .{ 1, 1, 1 };
     column.colorField("Colour", &graticule.color, white);
-    if (!beginInner(column, inners, .circles, "Named circles")) return;
+    if (!column.branch("Named circles")) return;
     column.number("Equator size", &graticule.equator_size, .{ .min = 1, .max = style.equator_size_max, .unit = .percent });
     column.colorField("Equator colour", &graticule.equator_color, graticule.color orelse white);
     column.toggle("Tropics", &graticule.tropics);
     column.toggle("Polar circles", &graticule.polar_circles);
-    endInner(column, inners, .circles);
+    column.endBranch();
 }
 
 /// Light, colour and line widths.
-fn graphicsGroup(column: *ui.Column, render: *Settings.Render, inners: *Inners) void {
+fn graphicsGroup(column: *ui.Column, render: *Settings.Render) void {
     column.number("Brightness", &render.brightness, .{ .min = 0.3, .max = 1.2 });
     column.number("Colour strength", &render.color_strength, .{ .max = 1.5 });
-    if (beginInner(column, inners, .lighting, "Lighting")) {
+    if (column.branch("Lighting")) {
         // One switch for everything that comes of lighting the height map:
         // the detail of the slopes, the light and the shadows.
         column.toggle("Terrain lighting", &render.terrain_lighting);
@@ -579,7 +598,7 @@ fn graphicsGroup(column: *ui.Column, render: *Settings.Render, inners: *Inners) 
             column.number("Specular strength", &render.specular_strength, .{ .max = 4 });
             column.number("Specular exponent", &render.specular_exponent, .{ .min = 4, .max = 1000, .unit = .count });
         }
-        endInner(column, inners, .lighting);
+        column.endBranch();
     }
     column.divider();
     column.number("Line width", &render.border_width, .{ .min = 0.5, .max = 3 });
@@ -601,11 +620,10 @@ fn homeRow(column: *ui.Column, cursor: *Settings.Cursor, lists: Lists) void {
 }
 
 /// The cursor over the globe: its model, and the shadow that the terrain's
-/// lamp makes it cast. The model's flag has a subsection for each
-/// `CursorGroup`.
-fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, lists: Lists, groups: *[cursor_group_count]ui.Subsection) void {
+/// lamp makes it cast; then the flag on its pole (see cursor_model.zig),
+/// and the air that it flies in (see cloth.zig).
+fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting: bool, lists: Lists) void {
     column.toggle("Model cursor", &cursor.model);
-    column.note("Over the globe the cursor is a model standing on the map: a country's flag (simulated cloth) on a pole, a paper boat on water, a crab on the sea floor.");
     if (cursor.model) {
         column.number("Size", &cursor.size, .{ .min = 0.5, .max = 20, .unit = .times });
     }
@@ -621,64 +639,63 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         // The occluder is the cursor made taller, from its hot spot.
         column.number("Shadow height exaggeration", &cursor.shadow_height, .{ .min = 1, .max = 10, .unit = .times });
     }
-    if (cursor.model) {
-        column.divider();
+    if (!cursor.model) return;
+    if (column.branch("Boat")) {
         column.number("Turn speed", &cursor.turn_speed, .{ .max = 5, .unit = .times });
         column.number("Travel before turning", &cursor.turn_travel, .{ .max = 20, .unit = .pixels, .hint = "Lower is more jittery, but captures more mouse motion" });
-        for (groups, 0..) |*state, i| {
-            if (!column.beginSubsection(cursor_group_titles[i], state)) continue;
-            cursorGroup(column, cursor, @enumFromInt(i), lists.pole_modelled);
-            column.endSubsection(state);
-        }
+        column.endBranch();
     }
-}
 
-/// The flag on its pole (see cursor_model.zig), and the air that it flies
-/// in (see cloth.zig).
-fn cursorGroup(column: *ui.Column, cursor: *Settings.Cursor, group: CursorGroup, pole_modelled: bool) void {
     const model = @import("cursor_model.zig");
-    switch (group) {
-        .pole => {
-            // A model has its own shaft, and its own place for the cleat.
-            if (!pole_modelled) {
-                column.number("Height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
-                column.number("Diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
-                column.number("Top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
-                column.number("Taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
-            }
-            column.toggle("Finial", &cursor.finial);
-            column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
-        },
-        .halyard => {
-            column.compass("Side", &cursor.halyard_side);
-            column.number("Diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
-            column.number("Slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
-            if (!pole_modelled) column.number("Cleat height", &cursor.cleat_height, .{ .max = model.highest_cleat, .unit = .percent });
-            column.number("Flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
-        },
-        .cloth => {
-            column.number("Mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
-            column.number("Weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
-            column.number("Bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
-            column.number("Stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
-        },
-        .wind => {
-            column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
-            column.compass("Wind direction", &cursor.wind_direction);
-            column.number("Wind variation", &cursor.wind_variation, .{ .max = 5, .unit = .times });
-            column.number("Wind veer", &cursor.wind_veer, .{ .max = 5, .unit = .times });
-            column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
-        },
-        .air => {
-            column.number("Air density", &cursor.air_density, .{ .max = 20, .unit = .times });
-            column.number("Air grid cells", &cursor.air_cells, .{ .min = 8, .max = 32, .unit = .count });
-            column.toggle("Pole obstructs the air", &cursor.pole_obstructs_air);
-            column.toggle("Show the air", &cursor.show_air);
-        },
-        .simulation => {
-            column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
-            column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
-        },
+    const pole_modelled = lists.pole_modelled;
+    if (!column.branch("Flag simulation")) return;
+    if (column.branch("Pole")) {
+        // A model has its own shaft, and its own place for the cleat.
+        if (!pole_modelled) {
+            column.number("Height", &cursor.pole_height, .{ .min = model.pole_heights[0], .max = model.pole_heights[1], .unit = .feet });
+            column.number("Diameter", &cursor.pole_diameter, .{ .min = model.pole_diameters[0], .max = model.pole_diameters[1], .unit = .inches });
+            column.number("Top diameter percentage", &cursor.pole_top_diameter, .{ .min = 0.1, .max = 1, .unit = .percent });
+            column.number("Taper length percentage", &cursor.pole_taper, .{ .max = 1, .unit = .percent });
+        }
+        column.toggle("Finial", &cursor.finial);
+        column.number("Finial diameter percentage", &cursor.finial_scale, .{ .min = model.finial_diameters[0], .max = model.finial_diameters[1], .unit = .percent });
+        column.endBranch();
+    }
+    if (column.branch("Halyard (rope)")) {
+        column.compass("Side", &cursor.halyard_side);
+        column.number("Diameter", &cursor.halyard_diameter, .{ .min = model.halyard_diameters[0], .max = model.halyard_diameters[1], .unit = .inches });
+        column.number("Slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
+        if (!pole_modelled) column.number("Cleat height", &cursor.cleat_height, .{ .max = model.highest_cleat, .unit = .percent });
+        column.number("Flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
+        column.endBranch();
+    }
+    if (column.branch("Cloth")) {
+        column.number("Mesh columns", &cursor.cloth_columns, .{ .min = 3, .max = @import("cloth.zig").most_columns, .unit = .count });
+        column.number("Weight", &cursor.cloth_weight, .{ .min = 0.05, .max = 20, .unit = .times });
+    if (column.branch("Wind")) {
+        column.number("Wind", &cursor.wind, .{ .max = 10, .unit = .times });
+        column.compass("Wind direction", &cursor.wind_direction);
+        column.number("Wind variation", &cursor.wind_variation, .{ .max = 5, .unit = .times });
+        column.number("Wind veer", &cursor.wind_veer, .{ .max = 5, .unit = .times });
+        column.number("Turbulence", &cursor.turbulence, .{ .max = 10, .unit = .times });
+        column.endBranch();
+    }
+    if (column.branch("Air particles")) {
+        column.number("Air density", &cursor.air_density, .{ .max = 20, .unit = .times });
+        column.number("Air grid cells", &cursor.air_cells, .{ .min = 8, .max = 32, .unit = .count });
+        column.toggle("Pole obstructs the air", &cursor.pole_obstructs_air);
+        column.toggle("Show the air", &cursor.show_air);
+        column.endBranch();
+    }
+    if (column.branch("Simulation")) {
+        column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
+        column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
+        column.endBranch();
+    }
+    column.endBranch();
+        column.number("Bending stiffness", &cursor.cloth_stiffness, .{ .max = 1, .unit = .percent });
+        column.number("Stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
+        column.endBranch();
     }
 }
 
@@ -688,39 +705,36 @@ fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
     column.note("The second line gives a country's continent or a sea's ocean.");
 }
 
-fn searchSection(column: *ui.Column, search: *Settings.Search, groups: *[search_group_count]ui.Subsection) void {
-    for (groups, 0..) |*state, i| {
-        if (!column.beginSubsection(search_group_titles[i], state)) continue;
-        switch (@as(SearchGroup, @enumFromInt(i))) {
-            .flight => {
-                column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
-                column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });
-            },
-            .arrival => {
-                var zoom: usize = @intFromEnum(search.zoom);
-                column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);
-                search.zoom = @enumFromInt(zoom);
-                if (search.zoom != .keep) {
-                    column.number("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
-                    column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
-                    column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
-                    column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
-                    column.number("Altitude on arrival at a city", &search.city_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
-                }
-            },
-            .matches => {
-                column.toggle("Find countries", &search.countries);
-                column.toggle("Find continents", &search.continents);
-                column.toggle("Find seas, gulfs and straits", &search.seas);
-                column.toggle("Find oceans", &search.oceans);
-                column.toggle("Find lakes", &search.lakes);
-                column.toggle("Find states and provinces", &search.regions);
-                column.toggle("Find cities", &search.cities);
-                column.toggle("Find countries and regions by their endonyms", &search.endonyms);
-                column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
-            },
+fn searchSection(column: *ui.Column, search: *Settings.Search) void {
+    if (column.branch("Fly to target animation")) {
+        column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
+        column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });
+        column.endBranch();
+    }
+    if (column.branch("Arrival")) {
+        var zoom: usize = @intFromEnum(search.zoom);
+        column.choice("Zoom on arrival", &.{ "Fit the place to the window", "Zoom out only if it does not fit", "Keep the zoom" }, &zoom);
+        search.zoom = @enumFromInt(zoom);
+        if (search.zoom != .keep) {
+            column.number("Share of the window a place fills", &search.fill, .{ .min = 0.2, .max = 1 });
+            column.number("Share of a place's area kept in view", &search.coverage, .{ .min = 0.5, .max = 1 });
+            column.number("Minimum altitude on arrival", &search.min_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
+            column.number("Maximum altitude on arrival", &search.max_altitude, .{ .min = 1, .max = Camera.max_distance - 1, .unit = .altitude });
+            column.number("Altitude on arrival at a city", &search.city_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
         }
-        column.endSubsection(state);
+        column.endBranch();
+    }
+    if (column.branch("Matches")) {
+        column.toggle("Find countries", &search.countries);
+        column.toggle("Find continents", &search.continents);
+        column.toggle("Find seas, gulfs and straits", &search.seas);
+        column.toggle("Find oceans", &search.oceans);
+        column.toggle("Find lakes", &search.lakes);
+        column.toggle("Find states and provinces", &search.regions);
+        column.toggle("Find cities", &search.cities);
+        column.toggle("Find countries and regions by their endonyms", &search.endonyms);
+        column.number("Most matches listed", &search.most_matches, .{ .min = 3, .max = 15, .unit = .count });
+        column.endBranch();
     }
 }
 
@@ -740,13 +754,13 @@ fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.number("Closest altitude", &settings.config.closest_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);
-    if (column.beginSubsection("Files", &menu.files_group)) {
+    if (column.branch("Files")) {
         if (column.button("Save settings to a file")) menu.settings_file_requested = .save;
         if (column.button("Load settings from a file")) menu.settings_file_requested = .load;
         if (column.button("Reset all settings")) menu.settings_file_requested = .reset;
         column.note("Settings are kept in settings.json, next to the program.");
         if (column.button("Reset font atlases")) menu.atlases_deletion_requested = true;
-        column.endSubsection(&menu.files_group);
+        column.endBranch();
     }
     column.divider();
     if (column.button(documents.title)) menu.sources_requested = true;
