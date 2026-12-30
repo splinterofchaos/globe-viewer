@@ -12,9 +12,9 @@
 //! zig build flags      fetch the countries' and regions' flags into assets/flags (needs Python and curl)
 //!
 //! The files those steps make (all but `test`) are not kept in version control. In a
-//! fresh copy of the project the map files and the cities are baked by the
-//! first build; the height map has to be asked for, since making it
-//! downloads 210 MB.
+//! fresh copy of the project the first build makes every one that is
+//! missing, which takes a while: the height map and the satellite picture
+//! are downloaded, over a gigabyte together.
 
 const std = @import("std");
 const sokol = @import("sokol");
@@ -27,6 +27,8 @@ const package_name = "globe-windows-x64";
 
 /// What tools/bake_heights.py writes and tools/pack_heights.zig reads.
 const heights_png = "data/heights.png";
+/// The same of tools/bake_satellite.py and tools/pack_satellite.zig.
+const satellite_png = "data/satellite.png";
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
@@ -44,12 +46,13 @@ pub fn build(b: *std.Build) !void {
     addPacking(b, "heights", heights_png, pack_step, heights_step, python(b, &.{"tools/bake_heights.py"}));
     // The height map at twice the size, as tiles, is extra.
     const height_tiles_step = b.step("height-tiles", "Make assets/heights_tiles.bin, the height map at twice the size for close views, from the Terrain Tiles data set (needs Python with numpy and Pillow)");
-    height_tiles_step.dependOn(&python(b, &.{ "tools/bake_heights.py", "fine" }).step);
+    const bake_height_tiles = python(b, &.{ "tools/bake_heights.py", "fine" });
+    height_tiles_step.dependOn(&bake_height_tiles.step);
     // The satellite picture is fetched and packed the same way. Without
     // it the app runs, with the political map only.
     const satellite_step = b.step("satellite", "Rebuild assets/satellite.bin from NASA's Blue Marble, fetched from Wikimedia Commons (needs Python with Pillow, and curl)");
     const pack_satellite_step = b.step("pack-satellite", "Rebuild assets/satellite.bin from the PNG that `zig build satellite` left in data");
-    addPacking(b, "satellite", "data/satellite.png", pack_satellite_step, satellite_step, python(b, &.{"tools/bake_satellite.py"}));
+    addPacking(b, "satellite", satellite_png, pack_satellite_step, satellite_step, python(b, &.{"tools/bake_satellite.py"}));
     // Without the flags the app runs, with the system's cursor over land.
     const flags_step = b.step("flags", "Fetch each country's and region's flag into assets/flags from Wikimedia Commons (needs Python and curl)");
     const fetch_flags = python(b, &.{"tools/fetch_flags.py"});
@@ -60,7 +63,6 @@ pub fn build(b: *std.Build) !void {
     const maps_missing = !exists(b, "assets/regions.bin") or for (map_scales) |scale| {
         if (!exists(b, b.fmt("assets/world_{s}.bin", .{scale}))) break true;
     } else false;
-    const heights_missing = !exists(b, "assets/heights.bin");
     const cities_missing = !exists(b, "assets/cities.tsv");
 
     // --- the app -----------------------------------------------------------
@@ -77,10 +79,19 @@ pub fn build(b: *std.Build) !void {
     });
     if (maps_missing) install_assets.step.dependOn(bake_step);
     if (cities_missing) install_assets.step.dependOn(cities_step);
-    if (heights_missing) {
-        // Packing the PNG takes seconds; making the PNG downloads its tiles.
-        install_assets.step.dependOn(if (exists(b, heights_png)) pack_step else &b.addFail("assets/heights.bin is missing. Make it with: zig build heights").step);
+    // Packing a PNG takes seconds; making the PNG downloads what it is made of.
+    if (!exists(b, "assets/heights.bin")) {
+        install_assets.step.dependOn(if (exists(b, heights_png)) pack_step else heights_step);
+        // Both height maps are made from the same downloaded tiles, so one at a time.
+        if (!exists(b, heights_png)) bake_height_tiles.step.dependOn(heights_step);
     }
+    if (!exists(b, "assets/heights_tiles.bin")) install_assets.step.dependOn(height_tiles_step);
+    if (!exists(b, "assets/satellite_tiles.bin")) {
+        install_assets.step.dependOn(satellite_step);
+    } else if (!exists(b, "assets/satellite.bin")) {
+        install_assets.step.dependOn(if (exists(b, satellite_png)) pack_satellite_step else satellite_step);
+    }
+    if (!exists(b, "assets/flags")) install_assets.step.dependOn(flags_step);
     b.getInstallStep().dependOn(&install_assets.step);
 
     // --- the release package ------------------------------------------------
