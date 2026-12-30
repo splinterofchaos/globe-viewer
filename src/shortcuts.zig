@@ -22,6 +22,7 @@ const list = [_]Shortcut{
     .{ .keys = "+, Ctrl+V", .does = "Paste from clipboard into search" },
     .{ .keys = "T", .does = "Terrain lighting" },
     .{ .keys = "B", .does = "Borders and coastlines" },
+    .{ .keys = "P", .does = "Pin the window on top" },
     .{ .keys = "Right click", .does = "Leave country" },
     .{ .keys = "Esc", .does = "Close, leave country, quit" },
 };

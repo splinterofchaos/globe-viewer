@@ -1125,6 +1125,10 @@ fn globeKey(event: sapp.Event) void {
             .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
             .B => if (!with_ctrl_or_alt) flip(&app.settings.render.borders),
             .T => if (!with_ctrl_or_alt) flip(&app.settings.render.terrain_lighting),
+            .P => if (!with_ctrl_or_alt) {
+                flip(&app.settings.config.always_on_top);
+                applyAlwaysOnTop();
+            },
             else => {},
         },
     }
