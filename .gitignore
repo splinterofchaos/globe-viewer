@@ -14,7 +14,3 @@ assets/
 # The app's saved options, written beside the program.
 settings.json
 __pycache__/
-
-# The Vulkan headers, for `zig build -Dvulkan`: copied from a Vulkan SDK or
-# another copy of them (see build.zig).
-third_party/vulkan/include/

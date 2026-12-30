@@ -205,7 +205,7 @@ Compiled into the app:
 - Zig 0.16 and its standard library (<https://ziglang.org>), MIT licence.
 - sokol, through sokol-zig, by Andre Weissflog
   (<https://github.com/floooh/sokol>), zlib licence: the window, input and
-  Direct3D 11.
+  Direct3D 11, or Vulkan in the trial build that draws with it.
 - HarfBuzz 15.2.0 (<https://github.com/harfbuzz/harfbuzz>), MIT-style
   licence: text shaping.
 - stb_truetype 1.28 and stb_image 2.34 by Sean Barrett
@@ -238,6 +238,12 @@ Additional resources:
 
 - sokol-shdc by Andre Weissflog (<https://github.com/floooh/sokol-tools>),
   MIT licence: shader cross-compilation.
+- Vulkan-Headers 1.3.275 by The Khronos Group
+  (<https://github.com/KhronosGroup/Vulkan-Headers>), Apache 2.0 licence:
+  the declarations of the Vulkan API that sokol is compiled with in the
+  trial build that draws with Vulkan. That build also carries a list of
+  the names of the functions that the Vulkan loader exports, read from
+  the loader that comes with the graphics driver.
 - Python with NumPy and Pillow: builds the height map.
 
 ### Map triangulation
