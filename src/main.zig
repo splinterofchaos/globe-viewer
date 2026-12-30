@@ -234,6 +234,10 @@ const App = struct {
     /// While dragging, the globe point that was grabbed.
     grabbed: ?math.Vec3 = null,
     cloth_log: struct { text: std.ArrayList(u8) = .empty, elapsed: f64 = 0, next: f64 = 0 } = .{},
+    /// While the middle button is held on the globe: where the mouse was
+    /// when it went down and where it was last, in logical pixels. The
+    /// drag tilts and turns the view.
+    tilting: ?struct { from: [2]f64, last: [2]f64 } = null,
     /// Rotation speed in radians per second, carried on after a drag is released.
     spin: spin_zig.Velocity = .{ 0, 0 },
     /// Timestamped camera orientations of the drag in progress; the
@@ -344,12 +348,12 @@ fn parseOptions(args: []const [:0]const u8) !Options {
         } else if (std.mem.eql(u8, arg, "--cursor-circle") and has_value) {
             i += 1;
             options.cursor_circle = try parseNumbers(2, args[i]);
+        } else if (std.mem.eql(u8, arg, "--cloth-log")) {
+            options.cloth_log = true;
         } else {
             fatal("Usage: globe [--map image.png|jpg] [--view lon,lat,altitude]\n\nUnrecognised argument: {s}", .{arg});
         }
     }
-        } else if (std.mem.eql(u8, arg, "--cloth-log")) {
-            options.cloth_log = true;
     return options;
 }
 
@@ -456,6 +460,8 @@ fn start() !void {
         app.camera.lon = std.math.degreesToRadians(view.lon_degrees);
         app.camera.lat = std.math.degreesToRadians(view.lat_degrees);
         app.camera.distance = 1 + view.altitude;
+        app.camera.tilt = std.math.clamp(std.math.degreesToRadians(view.tilt_degrees), 0, Camera.max_tilt);
+        app.camera.heading = camera_zig.wrapAngle(std.math.degreesToRadians(view.heading_degrees));
     }
     if (app.options.view) |view| {
         app.camera.lon = std.math.degreesToRadians(view[0]);
@@ -955,6 +961,8 @@ fn onCleanup() callconv(.c) void {
         .lon_degrees = std.math.radiansToDegrees(view.lon),
         .lat_degrees = std.math.radiansToDegrees(view.lat),
         .altitude = view.altitude(),
+        .tilt_degrees = std.math.radiansToDegrees(view.tilt),
+        .heading_degrees = std.math.radiansToDegrees(view.heading),
     };
     syncLastEntered();
     saveSettings();
@@ -964,14 +972,6 @@ fn onCleanup() callconv(.c) void {
     sg.shutdown();
 }
 
-fn saveSettings() void {
-    app.unsaved_for = null;
-    settings_zig.save(app.io, app.gpa, app.settings_path, app.settings) catch |err| {
-        std.log.err("could not save {s}: {s}", .{ app.settings_path, @errorName(err) });
-    };
-}
-
-// ---------------------------------------------------------------------------
 /// `--cloth-log`: a line for each flag on the halyard, twice a second, and
 /// the whole log written over cloth.log each time.
 fn logCloths(dt: f64, wind: f64) void {
@@ -993,6 +993,14 @@ fn logCloths(dt: f64, wind: f64) void {
     std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = path, .data = log.text.items }) catch {};
 }
 
+fn saveSettings() void {
+    app.unsaved_for = null;
+    settings_zig.save(app.io, app.gpa, app.settings_path, app.settings) catch |err| {
+        std.log.err("could not save {s}: {s}", .{ app.settings_path, @errorName(err) });
+    };
+}
+
+// ---------------------------------------------------------------------------
 // Input
 
 fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
@@ -1031,6 +1039,13 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             // A right click on the globe leaves the country that was entered.
             app.mouse = .{ event.mouse_x, event.mouse_y };
             if (!overMenu()) app.entered = null;
+        } else if (event.mouse_button == .MIDDLE) {
+            app.mouse = .{ event.mouse_x, event.mouse_y };
+            if (!overMenu()) {
+                app.tilting = .{ .from = app.mouse.?, .last = app.mouse.? };
+                app.spin = .{ 0, 0 };
+                callOffFlight();
+            }
         },
         .MOUSE_UP => if (event.mouse_button == .LEFT) {
             app.input.down = false;
@@ -1045,9 +1060,27 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             // A drag that ended outside the window: `MOUSE_LEAVE` came
             // while the button was down, and was passed over.
             if (event.mouse_x < 0 or event.mouse_y < 0 or event.mouse_x >= sapp.widthf() or event.mouse_y >= sapp.heightf()) app.mouse = null;
+        } else if (event.mouse_button == .MIDDLE) {
+            // A middle click, with no drag, sets the view straight again:
+            // from above, north up.
+            if (app.tilting) |tilting| {
+                const moved = std.math.hypot(@as(f64, event.mouse_x) - tilting.from[0], @as(f64, event.mouse_y) - tilting.from[1]);
+                if (moved <= click_slack * sapp.dpiScale()) {
+                    app.camera.tilt = 0;
+                    app.camera.heading = 0;
+                }
+            }
+            app.tilting = null;
         },
         .MOUSE_MOVE => {
             app.mouse = .{ event.mouse_x, event.mouse_y };
+            // The globe is turned as if by its near edge, and laid back
+            // as its far edge is pushed away.
+            if (app.tilting) |*tilting| {
+                const per_pixel = tilt_per_pixel / sapp.dpiScale();
+                app.camera.tiltBy((tilting.last[1] - app.mouse.?[1]) * per_pixel, (tilting.last[0] - app.mouse.?[0]) * per_pixel);
+                tilting.last = app.mouse.?;
+            }
             if (app.grabbed) |point| app.camera.moveUnderCursor(point, cursor().?, aspect());
         },
         .MOUSE_LEAVE => if (!app.input.down) {
@@ -1163,6 +1196,12 @@ fn globeKey(event: sapp.Event) void {
             .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
             .B => if (!with_ctrl_or_alt) flip(&app.settings.render.borders),
             .T => if (!with_ctrl_or_alt) flip(&app.settings.render.terrain_lighting),
+            // Sets the view straight: from above, north up.
+            ._0 => if (!with_ctrl_or_alt) {
+                callOffFlight();
+                app.camera.tilt = 0;
+                app.camera.heading = 0;
+            },
             .P => if (!with_ctrl_or_alt) {
                 flip(&app.settings.config.always_on_top);
                 applyAlwaysOnTop();
@@ -1606,6 +1645,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
         };
         app.cursor_actor.update(look, space, place, dt, options);
+        if (app.options.cloth_log) logCloths(dt, settings.wind);
         app.cursor_actor.build(&app.cursor_mesh, look, space, options);
         return .{
             .pointer = at,
@@ -1645,7 +1685,6 @@ fn setCursorLook(wanted: CursorLook) void {
             const host = std.mem.sliceTo(&flown.host, 0);
             const own = homeFlag().file;
             const courtesy: FlagFile = .country(host);
-        if (app.options.cloth_log) logCloths(dt, settings.wind);
             var files: [cursor_model.roles]FlagFile = @splat(.{});
             if (courtesy.readable() and !std.mem.eql(u8, home, host)) {
                 files[@intFromEnum(cursor_model.Role.ensign)] = own;
@@ -1872,6 +1911,9 @@ fn currentMesh() *const MapMesh {
 /// How far the mouse may move between press and release, in logical
 /// pixels, for the two to be a click.
 const click_slack = 4;
+/// How far a middle-button drag tilts or turns the view, in radians for
+/// each logical pixel.
+const tilt_per_pixel = 0.005;
 
 /// A click on the globe enters the country there, if none has been
 /// entered. With one entered, a click anywhere outside it only leaves it:
@@ -1980,6 +2022,9 @@ fn flyTo(place: places_zig.Place) void {
         .keep => now,
     };
     destination.distance = std.math.clamp(1 + altitude, 1 + closestAltitude(), Camera.max_distance);
+    // The view stays tilted and turned as it is.
+    destination.tilt = app.camera.tilt;
+    destination.heading = app.camera.heading;
     app.flight = .begin(app.camera, destination, search.flight_time, search.climb);
     app.grabbed = null;
     app.zoom_anchor = null;
@@ -2038,7 +2083,10 @@ fn update(dt: f64) void {
         app.spin = .{ 0, 0 };
         app.zoom_anchor = null;
         const speed = style.key_turn_speed * @min(camera.altitude(), 1) * dt;
-        camera.orbitBy(turn_east * speed / @max(@cos(camera.lat), 0.2), turn_north * speed);
+        // Along the view's own right and up, whichever way it is turned.
+        const east = turn_east * @cos(camera.heading) - turn_north * @sin(camera.heading);
+        const north = turn_east * @sin(camera.heading) + turn_north * @cos(camera.heading);
+        camera.orbitBy(east * speed / @max(@cos(camera.lat), 0.2), north * speed);
     }
 
     // While dragging, record where the globe has been turned to; the

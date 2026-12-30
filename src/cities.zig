@@ -129,6 +129,8 @@ const Projection = struct {
     matrix: math.Mat4,
     eye: math.Vec3,
     size: [2]f32,
+    /// The camera does not look at the globe's centre.
+    tilted: bool = false,
 
     /// Where a point of the unit sphere is in the window, or null if it is
     /// over the horizon.
@@ -156,13 +158,13 @@ fn findInk(arena: Allocator, projection: Projection, names: CountryNames, pixels
 
     // Nothing farther than this from the point below the camera is in the
     // window: where a ray through the window's corner meets the globe, or
-    // the horizon if it misses. A little is added for the land's height.
+    // the horizon if it misses or the camera is tilted. A little is added for the land's height.
     const distance = math.length(projection.eye);
     const below = math.scale(projection.eye, 1 / distance);
     const corner_angle = std.math.atan(@tan(Camera.fov_y / 2) * std.math.hypot(1.0, @as(f64, projection.size[0] / projection.size[1])));
     const horizon = std.math.acos(1 / distance);
     const reach = distance * @sin(corner_angle);
-    const in_view = if (reach < 1) @min(std.math.asin(reach) - corner_angle, horizon) else horizon;
+    const in_view = if (reach < 1 and !projection.tilted) @min(std.math.asin(reach) - corner_angle, horizon) else horizon;
     const least_dot: f32 = @floatCast(@cos(@min(in_view * 1.15 + 0.01, std.math.pi)));
     const below_f: [3]f32 = math.toFloat3(below);
 
@@ -263,7 +265,7 @@ pub fn draw(
         return;
     }
     const aspect: f64 = size[0] / size[1];
-    const projection: Projection = .{ .matrix = camera.viewProjection(aspect), .eye = camera.position(), .size = size };
+    const projection: Projection = .{ .matrix = camera.viewProjection(aspect), .eye = camera.position(), .size = size, .tilted = camera.tilt != 0 };
 
     const half_fov = @tan(Camera.fov_y / 2);
     const zoom: f32 = @floatCast(Camera.zoomAt(camera.altitude(), size[1] / dpi_scale) + settings.sooner);

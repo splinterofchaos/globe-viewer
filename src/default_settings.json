@@ -189,7 +189,9 @@
   "last_view": {
     "lon_degrees": -40.012451330092894,
     "lat_degrees": 22.692262344445016,
-    "altitude": 3.335889487051648
+    "altitude": 3.335889487051648,
+    "tilt_degrees": 0,
+    "heading_degrees": 0
   },
   "last_entered": ""
 }

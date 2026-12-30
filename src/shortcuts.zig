@@ -26,6 +26,8 @@ const list = [_]Shortcut{
     .{ .keys = "L", .does = "Lock the cursor in place" },
     .{ .keys = "Click", .does = "Release a locked cursor" },
     .{ .keys = "Right click", .does = "Leave country" },
+    .{ .keys = "Middle drag", .does = "Tilt and turn the view" },
+    .{ .keys = "Middle click, 0", .does = "Set the view straight" },
     .{ .keys = "Esc", .does = "Close, leave country, quit" },
 };
 

@@ -520,6 +520,10 @@ pub const Settings = struct {
         lat_degrees: f64 = 0,
         /// Height above the surface, in globe radii.
         altitude: f64 = 3,
+        /// How far the view is tilted back and turned (`Camera.tilt`,
+        /// `Camera.heading`).
+        tilt_degrees: f64 = 0,
+        heading_degrees: f64 = 0,
     };
 };
 

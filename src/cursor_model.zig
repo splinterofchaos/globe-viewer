@@ -107,7 +107,7 @@ pub const Space = struct {
         // The globe's centre is the origin of the camera's axes here, so
         // the place on the unit globe is also its normal there.
         const place = camera.globePointInCameraSpace(on_screen, aspect).point;
-        const eye: Vec3 = .{ 0, 0, camera.distance };
+        const eye = camera.eye();
         const toward_lamp = math.normalize(lamp - place);
 
         const axes = camera.axes();

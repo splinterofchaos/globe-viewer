@@ -26,7 +26,7 @@ pub fn framing(points: []const Vec3, middle: Vec3, aspect: f64, fill: f64) Camer
     // long way north-east). So move over the middle of what is seen, as it
     // is seen flat from above; a few rounds, because moving changes the view.
     for (0..3) |_| {
-        const axes = camera.axes();
+        const axes = camera.frame();
         var low: [2]f64 = @splat(std.math.inf(f64));
         var high: [2]f64 = @splat(-std.math.inf(f64));
         for (points) |point| {
@@ -49,7 +49,7 @@ pub fn framing(points: []const Vec3, middle: Vec3, aspect: f64, fill: f64) Camer
     // may be no more than the window's half-width, cut down by `fill`.
     const most_up = @tan(Camera.fov_y / 2) * fill;
     const most_right = most_up * aspect;
-    const axes = camera.axes();
+    const axes = camera.frame();
     var distance: f64 = Camera.min_distance;
     for (points) |point| {
         const x = math.dot(point, axes.right);
@@ -78,7 +78,7 @@ pub fn above(point: Vec3) Camera {
 /// enough off that the globe is a few pixels in the window, and a quarter turn to
 /// the east, so that the globe grows while it turns the way the Earth does.
 pub fn approach(to: Camera) Camera {
-    return .{ .lon = camera_zig.wrapAngle(to.lon + std.math.pi / 2.0), .lat = to.lat, .distance = approach_distance };
+    return .{ .lon = camera_zig.wrapAngle(to.lon + std.math.pi / 2.0), .lat = to.lat, .distance = approach_distance, .tilt = to.tilt, .heading = to.heading };
 }
 
 /// `Flight.turn_power` for that flight: between a constant friction's
@@ -133,7 +133,7 @@ pub const Flight = struct {
     /// toward `climb` globe radii for every radian it travels round the
     /// globe, if neither end of the flight is that high already.
     pub fn begin(from: Camera, to: Camera, duration: f64, climb: f64) Flight {
-        const way = std.math.acos(std.math.clamp(math.dot(from.axes().back, to.axes().back), -1, 1));
+        const way = std.math.acos(std.math.clamp(math.dot(from.frame().back, to.frame().back), -1, 1));
         const higher_end = @max(from.altitude(), to.altitude());
         return .{
             .from = from,
@@ -167,6 +167,8 @@ pub const Flight = struct {
             .lon = camera_zig.wrapAngle(from.lon + flight.longitudeWay() * turn_done),
             .lat = from.lat + (to.lat - from.lat) * done,
             .distance = 1 + @exp(log_altitude),
+            .tilt = from.tilt + (to.tilt - from.tilt) * done,
+            .heading = from.heading + camera_zig.wrapAngle(to.heading - from.heading) * done,
         };
     }
 
@@ -245,7 +247,7 @@ const wf = @import("worldfile.zig");
 /// Where a point appears in a camera's view: across and up from the middle
 /// of the window, as shares of its half-width and half-height.
 fn seenAt(camera: Camera, point: Vec3, aspect: f64) [2]f64 {
-    const axes = camera.axes();
+    const axes = camera.frame();
     const depth = camera.distance - math.dot(point, axes.back);
     const half_height = @tan(Camera.fov_y / 2);
     return .{
@@ -282,7 +284,7 @@ test "a place is framed in the middle of the window, as large as it is allowed t
         var low: [2]f64 = @splat(std.math.inf(f64));
         var high: [2]f64 = @splat(-std.math.inf(f64));
         for (points) |point| {
-            try testing.expect(math.dot(point, camera.axes().back) > 1 / camera.distance - 1e-9); // not over the horizon
+            try testing.expect(math.dot(point, camera.frame().back) > 1 / camera.distance - 1e-9); // not over the horizon
             for (&low, &high, seenAt(camera, point, 1.6)) |*l, *h, value| {
                 l.* = @min(l.*, value);
                 h.* = @max(h.*, value);
