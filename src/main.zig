@@ -380,6 +380,8 @@ fn onInit() callconv(.c) void {
         .environment = sokol.glue.environment(),
         .logger = .{ .func = sokol.log.func },
     });
+    // A build that draws with Vulkan says so (`zig build -Dvulkan`).
+    if (sg.queryBackend() == .VULKAN) sapp.setWindowTitle("Globe, Vulkan");
     start() catch |err| switch (err) {
         error.FileNotFound => fatal("The map files are missing from the assets folder.\n\nRun `zig build bake` to regenerate them.", .{}),
         else => fatal("Could not start: {s}", .{@errorName(err)}),

@@ -196,12 +196,12 @@ fn dxgiFormat(format: mipmap.Pyramid.Format) u32 {
 
 /// An array of textures of one size that are written one at a time while
 /// the array is in use: the tiles of satellite_tiles.zig, and the small
-/// texture that says which tile is where. Only Direct3D is asked this
-/// way; elsewhere `init` gives null. Main thread only.
+/// texture that says which tile is where. Direct3D is asked itself;
+/// without it (Vulkan) what is written goes into a texture of its own,
+/// which sokol copies from. Main thread only, and outside passes.
 pub const TileArray = struct {
-    native: *anyopaque,
-    native_slots: *anyopaque,
-    context: *const anyopaque,
+    /// Direct3D's textures and its context; null without Direct3D.
+    native: ?Native,
     /// The tiles: `slices` textures of `format`, `num_levels` levels each.
     tiles: Texture,
     /// One byte for each tile of the grid: 0, or one more than the slice
@@ -212,9 +212,12 @@ pub const TileArray = struct {
     /// How many pixels on each side of a tile are a gutter (see
     /// satellite_tiles.zig).
     gutter: u32,
+    format: mipmap.Pyramid.Format,
+
+    const Native = struct { tiles: *anyopaque, slots: *anyopaque, context: *const anyopaque };
 
     pub fn init(direct3d: anytype, format: mipmap.Pyramid.Format, size: [2]u32, num_levels: u32, slices: u32, grid: [2]u32, gutter: u32) ?TileArray {
-        if (builtin.os.tag != .windows) return null;
+        if (builtin.os.tag != .windows or direct3d.device == null) return initCopied(format, size, num_levels, slices, grid, gutter);
         const device = direct3d.device orelse return null;
         const context = direct3d.device_context orelse return null;
         const native = globe_d3d11_texture(device, dxgiFormat(format), size[0], size[1], num_levels, slices) orelse return null;
@@ -238,9 +241,8 @@ pub const TileArray = struct {
             .d3d11_texture = native_slots,
         });
         return .{
-            .native = native,
-            .native_slots = native_slots,
-            .context = context,
+            .native = .{ .tiles = native, .slots = native_slots, .context = context },
+            .format = format,
             .tiles = .{ .image = tiles, .view = sg.makeView(.{ .texture = .{ .image = tiles } }), .width = size[0], .height = size[1] },
             .slots = .{ .image = slots, .view = sg.makeView(.{ .texture = .{ .image = slots } }), .width = grid[0], .height = grid[1] },
             .num_levels = num_levels,
@@ -249,11 +251,59 @@ pub const TileArray = struct {
         };
     }
 
+    /// The same without Direct3D: textures that sokol copies into.
+    fn initCopied(format: mipmap.Pyramid.Format, size: [2]u32, num_levels: u32, slices: u32, grid: [2]u32, gutter: u32) ?TileArray {
+        const tiles = sg.makeImage(.{
+            .type = .ARRAY,
+            .usage = .{ .copy_dst = true },
+            .width = @intCast(size[0]),
+            .height = @intCast(size[1]),
+            .num_slices = @intCast(slices),
+            .num_mipmaps = @intCast(num_levels),
+            .pixel_format = pixelFormat(format),
+        });
+        const slots = sg.makeImage(.{
+            .usage = .{ .copy_dst = true },
+            .width = @intCast(grid[0]),
+            .height = @intCast(grid[1]),
+            .pixel_format = .R8,
+        });
+        return .{
+            .native = null,
+            .format = format,
+            .tiles = .{ .image = tiles, .view = sg.makeView(.{ .texture = .{ .image = tiles } }), .width = size[0], .height = size[1] },
+            .slots = .{ .image = slots, .view = sg.makeView(.{ .texture = .{ .image = slots } }), .width = grid[0], .height = grid[1] },
+            .num_levels = num_levels,
+            .grid = grid,
+            .gutter = gutter,
+        };
+    }
+
+    /// Copies a level's pixels into a level of a slice of `to`, by way of
+    /// a texture made for the purpose.
+    fn copy(to: sg.Image, level: u32, slice: u32, pixel_format: sg.PixelFormat, size: [2]u32, bytes: []const u8) void {
+        const staged = sg.makeImage(.{
+            .usage = .{ .copy_src = true },
+            .width = @intCast(size[0]),
+            .height = @intCast(size[1]),
+            .pixel_format = pixel_format,
+            .data = sg.asRange(bytes),
+        });
+        defer sg.destroyImage(staged);
+        sg.copyImageToImage(.{
+            .src = .{ .image = staged },
+            .dst = .{ .image = to, .mip_level = @intCast(level), .slice = @intCast(slice) },
+            .size = .{ .width = @intCast(size[0]), .height = @intCast(size[1]), .num_slices = 1 },
+        });
+    }
+
     pub fn deinit(array: TileArray) void {
         array.tiles.deinit();
         array.slots.deinit();
-        globe_d3d11_release(array.native);
-        globe_d3d11_release(array.native_slots);
+        if (array.native) |native| {
+            globe_d3d11_release(native.tiles);
+            globe_d3d11_release(native.slots);
+        }
     }
 
     /// Puts a tile, every level of it, in a slice.
@@ -261,27 +311,34 @@ pub const TileArray = struct {
         std.debug.assert(pyramid.num_levels == array.num_levels);
         for (0..array.num_levels) |index| {
             const level = pyramid.level(@intCast(index));
+            const native = array.native orelse {
+                copy(array.tiles.image, @intCast(index), slice, pixelFormat(array.format), level.size, level.bytes);
+                continue;
+            };
             const subresource: u32 = @intCast(index + slice * array.num_levels);
-            globe_d3d11_write_rows(array.context, array.native, subresource, 0, level.size[1], level.size[0], level.bytes.ptr, @intCast(pyramid.format.pitch(level.size[0])));
+            globe_d3d11_write_rows(native.context, native.tiles, subresource, 0, level.size[1], level.size[0], level.bytes.ptr, @intCast(pyramid.format.pitch(level.size[0])));
         }
     }
 
     /// Replaces the slots: a byte for each tile of the grid, row by row.
     pub fn writeSlots(array: TileArray, slots: []const u8) void {
         std.debug.assert(slots.len == array.grid[0] * array.grid[1]);
-        globe_d3d11_write_rows(array.context, array.native_slots, 0, 0, array.grid[1], array.grid[0], slots.ptr, array.grid[0]);
+        const native = array.native orelse return copy(array.slots.image, 0, 0, .R8, array.grid, slots);
+        globe_d3d11_write_rows(native.context, native.slots, 0, 0, array.grid[1], array.grid[0], slots.ptr, array.grid[0]);
     }
 };
 
 /// A pyramid on its way to the GPU a band of rows at a time, over many
 /// frames: handing hundreds of megabytes to the driver in one call takes a
-/// tenth of a second, a stall in the middle of whatever is moving. Only
-/// Direct3D is asked this way; elsewhere there is nothing to begin (`begin`
-/// gives null, and `fromPyramid` does the whole job at once).
+/// tenth of a second, a stall in the middle of whatever is moving.
+/// Direct3D is asked itself; without it (Vulkan) the bands are written
+/// through sokol, into a texture it keeps unsealed until the last.
 /// Main thread only.
 pub const Upload = struct {
-    native: *anyopaque,
-    context: *const anyopaque,
+    /// Direct3D's texture and its context; null without Direct3D.
+    native: ?struct { texture: *anyopaque, context: *const anyopaque },
+    /// sokol's texture, unsealed; without Direct3D only.
+    unsealed: sg.Image = .{},
     pyramid: mipmap.Pyramid,
     /// The level being copied, and how many of its bands have been.
     level: u32 = 0,
@@ -290,11 +347,19 @@ pub const Upload = struct {
     /// `direct3d` is sokol's device and its immediate context, both null
     /// with another backend. The pyramid's bytes have to outlive the upload.
     pub fn begin(direct3d: anytype, pyramid: mipmap.Pyramid) ?Upload {
-        if (builtin.os.tag != .windows) return null;
+        if (builtin.os.tag != .windows or direct3d.device == null) {
+            return .{ .native = null, .pyramid = pyramid, .unsealed = sg.makeImage(.{
+                .usage = .{ .write_unsealed = true },
+                .width = @intCast(pyramid.size[0]),
+                .height = @intCast(pyramid.size[1]),
+                .num_mipmaps = @intCast(pyramid.num_levels),
+                .pixel_format = pixelFormat(pyramid.format),
+            }) };
+        }
         const device = direct3d.device orelse return null;
         const context = direct3d.device_context orelse return null;
         const native = globe_d3d11_texture(device, dxgiFormat(pyramid.format), pyramid.size[0], pyramid.size[1], pyramid.num_levels, 1) orelse return null;
-        return .{ .native = native, .context = context, .pyramid = pyramid };
+        return .{ .native = .{ .texture = native, .context = context }, .pyramid = pyramid };
     }
 
     /// Copies some `bytes` more. True once the whole pyramid is copied.
@@ -310,7 +375,14 @@ pub const Upload = struct {
             const top = upload_.band * band_height;
             // A level smaller than a block is written as the size it is.
             const bottom = @min((upload_.band + bands) * band_height, level.size[1]);
-            globe_d3d11_write_rows(upload_.context, upload_.native, upload_.level, top, bottom, level.size[0], level.bytes[upload_.band * pitch ..].ptr, @intCast(pitch));
+            const rows = level.bytes[upload_.band * pitch ..];
+            if (upload_.native) |native| {
+                globe_d3d11_write_rows(native.context, native.texture, upload_.level, top, bottom, level.size[0], rows.ptr, @intCast(pitch));
+            } else sg.writeImageUnsealed(.{
+                .src = .{ .data = sg.asRange(rows[0 .. bands * pitch]), .bytes_per_row = @intCast(pitch), .bytes_per_slice = @intCast(bands * pitch) },
+                .dst = .{ .image = upload_.unsealed, .mip_level = @intCast(upload_.level), .y = @intCast(top) },
+                .size = .{ .width = @intCast(level.size[0]), .height = @intCast(bottom - top), .num_slices = 1 },
+            });
             upload_.band += bands;
             if (upload_.band == num_bands) {
                 upload_.level += 1;
@@ -324,13 +396,17 @@ pub const Upload = struct {
 
     /// Gives the texture to sokol, which keeps it.
     pub fn toTexture(upload_: Upload) Texture {
-        defer globe_d3d11_release(upload_.native);
+        const native = upload_.native orelse {
+            sg.sealImage(upload_.unsealed);
+            return adopt(upload_.pyramid, upload_.unsealed);
+        };
+        defer globe_d3d11_release(native.texture);
         return adopt(upload_.pyramid, sg.makeImage(.{
             .width = @intCast(upload_.pyramid.size[0]),
             .height = @intCast(upload_.pyramid.size[1]),
             .num_mipmaps = @intCast(upload_.pyramid.num_levels),
             .pixel_format = pixelFormat(upload_.pyramid.format),
-            .d3d11_texture = upload_.native,
+            .d3d11_texture = native.texture,
         }));
     }
 };

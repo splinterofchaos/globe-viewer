@@ -80,7 +80,14 @@ pub fn build(b: *std.Build) !void {
     // The steps above write into these, which a fresh copy does not have.
     for ([_][]const u8{"assets/downloads"}) |folder| try b.build_root.handle.createDirPath(b.graph.io, folder);
 
-    const exe = try addApp(b, target, optimize);
+    // Direct3D 11 unless asked: sokol's Vulkan backend is a trial.
+    const graphics: Graphics = if (b.option(bool, "vulkan", "Draw with Vulkan, not Direct3D 11 (a trial; needs the Vulkan headers, see -Dvulkan-headers)") orelse false)
+        .{ .vulkan_headers = b.option([]const u8, "vulkan-headers", "The folder that vulkan/vulkan.h is in (default: third_party/vulkan/include, which is not kept in version control)") orelse
+            b.pathFromRoot("third_party/vulkan/include") }
+    else
+        .direct3d11;
+
+    const exe = try addApp(b, target, optimize, graphics);
     b.installArtifact(exe);
     // The app reads one folder, beside itself: what is made (assets,
     // without the downloads) and what is kept (the fonts and models of
@@ -131,7 +138,7 @@ pub fn build(b: *std.Build) !void {
     // cache folder) or for debugging (globe.pdb). The attribution and
     // licence notices travel inside globe.exe and in assets/fonts.
     const package_step = b.step("package", "Make zig-out/" ++ package_name ++ ".zip, the app and its assets for 64-bit Windows");
-    const package_exe = try addApp(b, b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline }), optimize);
+    const package_exe = try addApp(b, b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu, .cpu_model = .baseline }), optimize, graphics);
     // Put together afresh each time, so that nothing else gets in.
     const package_files = b.addWriteFiles();
     _ = package_files.addCopyFile(package_exe.getEmittedBin(), package_name ++ "/globe.exe");
@@ -239,18 +246,26 @@ pub fn build(b: *std.Build) !void {
     bake_step.dependOn(&bake_regions.step);
 }
 
+/// What the app draws with.
+const Graphics = union(enum) {
+    direct3d11,
+    /// The folder that vulkan/vulkan.h is in.
+    vulkan_headers: []const u8,
+};
+
 /// The app, compiled for a target.
-fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) !*std.Build.Step.Compile {
-    const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize });
+fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, graphics: Graphics) !*std.Build.Step.Compile {
+    const vulkan = graphics == .vulkan_headers;
+    const sokol_dep = b.dependency("sokol", .{ .target = target, .optimize = optimize, .vulkan = vulkan });
     const sokol_module = sokol_dep.module("sokol");
 
-    // src/shaders.glsl is compiled for Direct3D 11 and exposed to the app
-    // as the "shaders" module.
+    // src/shaders.glsl is compiled for Direct3D 11 (or to SPIR-V, for
+    // Vulkan) and exposed to the app as the "shaders" module.
     const shaders_module = try sokol.shdc.createModule(b, "shaders", sokol_module, .{
         .shdc_dep = sokol_dep.builder.dependency("shdc", .{}),
         .input = "src/shaders.glsl",
         .output = "shaders.zig",
-        .slang = .{ .hlsl5 = true },
+        .slang = .{ .hlsl5 = !vulkan, .spirv_vk = vulkan },
         // Direct3D gets its shaders compiled here, not each time the app starts.
         .bytecode = true,
     });
@@ -265,6 +280,18 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
             .{ .name = "shaders", .module = shaders_module },
         },
     });
+    switch (graphics) {
+        .direct3d11 => {},
+        .vulkan_headers => |headers| {
+            sokol_dep.artifact("sokol_clib").root_module.addSystemIncludePath(.{ .cwd_relative = headers });
+            // The loader, vulkan-1.dll, comes with the graphics driver; its
+            // import library is made here from the list of its functions.
+            const dlltool = b.addSystemCommand(&.{ b.graph.zig_exe, "dlltool", "-m", "i386:x86-64", "-d" });
+            dlltool.addFileArg(b.path("third_party/vulkan/vulkan-1.def"));
+            dlltool.addArg("-l");
+            app_module.addObjectFile(dlltool.addOutputFileArg("libvulkan-1.a"));
+        },
+    }
     addStb(b, app_module);
     // The icon: the window's is decoded from the picture as the app starts
     // (src/app_icon.zig); the one Windows shows for the program's file is
