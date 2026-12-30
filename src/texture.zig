@@ -339,14 +339,17 @@ pub const TileArray = struct {
 /// A pyramid on its way to the GPU a band of rows at a time, over many
 /// frames: handing hundreds of megabytes to the driver in one call takes a
 /// tenth of a second, a stall in the middle of whatever is moving.
-/// Direct3D is asked itself; without it (Vulkan) the bands are written
-/// through sokol, into a texture it keeps unsealed until the last.
+/// Direct3D is asked itself; without it (Vulkan) a frame's bands go into
+/// a staging buffer, which sokol copies from with the frame's own commands.
 /// Main thread only.
 pub const Upload = struct {
     /// Direct3D's texture and its context; null without Direct3D.
     native: ?struct { texture: *anyopaque, context: *const anyopaque },
-    /// sokol's texture, unsealed; without Direct3D only.
-    unsealed: sg.Image = .{},
+    /// sokol's texture, and what a frame's bands are copied into it from
+    /// by the frame's own commands, which waits for nothing; without
+    /// Direct3D only.
+    copied: sg.Image = .{},
+    staged: sg.Buffer = .{},
     pyramid: mipmap.Pyramid,
     /// The level being copied, and how many of its bands have been.
     level: u32 = 0,
@@ -356,13 +359,13 @@ pub const Upload = struct {
     /// with another backend. The pyramid's bytes have to outlive the upload.
     pub fn begin(direct3d: anytype, pyramid: mipmap.Pyramid) ?Upload {
         if (builtin.os.tag != .windows or direct3d.device == null) {
-            return .{ .native = null, .pyramid = pyramid, .unsealed = sg.makeImage(.{
-                .usage = .{ .write_unsealed = true },
+            return .{ .native = null, .pyramid = pyramid, .copied = sg.makeImage(.{
+                .usage = .{ .copy_dst = true },
                 .width = @intCast(pyramid.size[0]),
                 .height = @intCast(pyramid.size[1]),
                 .num_mipmaps = @intCast(pyramid.num_levels),
                 .pixel_format = pixelFormat(pyramid.format),
-            }) };
+            }), .staged = sg.makeBuffer(.{ .usage = .{ .staging_buffer = true, .write_transient = true, .copy_src = true }, .size = most_staged }) };
         }
         const device = direct3d.device orelse return null;
         const context = direct3d.device_context orelse return null;
@@ -370,11 +373,25 @@ pub const Upload = struct {
         return .{ .native = .{ .texture = native, .context = context }, .pyramid = pyramid };
     }
 
+    /// The most bytes that a frame stages without Direct3D.
+    const most_staged = 8 << 20;
+
     /// Copies some `bytes` more. True once the whole pyramid is copied.
     pub fn step(upload_: *Upload, bytes: usize) bool {
         const format = upload_.pyramid.format;
         const band_height = format.bandHeight();
         var left = bytes;
+        // Without Direct3D, all that this call can come to is staged
+        // first: at most a band more than `left`.
+        var staged: []const u8 = &.{};
+        if (upload_.native == null and upload_.level < upload_.pyramid.num_levels) {
+            const widest = format.pitch(upload_.pyramid.size[0]);
+            left = @min(left, most_staged - widest);
+            const from = upload_.pyramid.level(upload_.level).bytes[upload_.band * format.pitch(upload_.pyramid.level(upload_.level).size[0]) ..];
+            const start = @intFromPtr(from.ptr) - @intFromPtr(upload_.pyramid.bytes.ptr);
+            staged = upload_.pyramid.bytes[start..@min(start + left + widest, upload_.pyramid.bytes.len)];
+            sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(staged) }, .dst = .{ .buffer = upload_.staged } });
+        }
         while (upload_.level < upload_.pyramid.num_levels) {
             const level = upload_.pyramid.level(upload_.level);
             const pitch = format.pitch(level.size[0]);
@@ -386,9 +403,9 @@ pub const Upload = struct {
             const rows = level.bytes[upload_.band * pitch ..];
             if (upload_.native) |native| {
                 globe_d3d11_write_rows(native.context, native.texture, upload_.level, top, bottom, level.size[0], rows.ptr, @intCast(pitch));
-            } else sg.writeImageUnsealed(.{
-                .src = .{ .data = sg.asRange(rows[0 .. bands * pitch]), .bytes_per_row = @intCast(pitch), .bytes_per_slice = @intCast(bands * pitch) },
-                .dst = .{ .image = upload_.unsealed, .mip_level = @intCast(upload_.level), .y = @intCast(top) },
+            } else sg.copyBufferToImage(.{
+                .src = .{ .buffer = upload_.staged, .offset = @intFromPtr(rows.ptr) - @intFromPtr(staged.ptr), .bytes_per_row = @intCast(pitch), .bytes_per_slice = @intCast(bands * pitch) },
+                .dst = .{ .image = upload_.copied, .mip_level = @intCast(upload_.level), .y = @intCast(top) },
                 .size = .{ .width = @intCast(level.size[0]), .height = @intCast(bottom - top), .num_slices = 1 },
             });
             upload_.band += bands;
@@ -405,8 +422,8 @@ pub const Upload = struct {
     /// Gives the texture to sokol, which keeps it.
     pub fn toTexture(upload_: Upload) Texture {
         const native = upload_.native orelse {
-            sg.sealImage(upload_.unsealed);
-            return adopt(upload_.pyramid, upload_.unsealed);
+            sg.destroyBuffer(upload_.staged);
+            return adopt(upload_.pyramid, upload_.copied);
         };
         defer globe_d3d11_release(native.texture);
         return adopt(upload_.pyramid, sg.makeImage(.{
@@ -423,15 +440,20 @@ pub const Upload = struct {
 /// it is in use, every level of the band at once: the sheet of flags
 /// (flags.zig). Direct3D is asked itself; without it (Vulkan) a band
 /// goes into a staging buffer, which sokol copies from with the frame's
-/// own commands, one band a frame. Main thread only, and outside passes.
+/// own commands, a few bands a frame. Main thread only, and outside passes.
 pub const Sheet = struct {
     /// Direct3D's texture and its context; null without Direct3D.
     native: ?struct { texture: *anyopaque, context: *const anyopaque },
     /// What a band is copied from, and the frame it was last written in;
     /// without Direct3D only.
-    staged: sg.Buffer = .{},
+    staged: [most_bands]sg.Buffer = @splat(.{}),
     staged_in: ?u32 = null,
+    staged_bands: u32 = 0,
     texture: Texture,
+
+    /// How many bands a frame takes without Direct3D: a staging buffer
+    /// is written once a frame.
+    const most_bands = 4;
 
     /// `band` is the most rows that are written at once.
     pub fn init(direct3d: anytype, size: [2]u32, band: u32, num_levels: u32) ?Sheet {
@@ -450,7 +472,7 @@ pub const Sheet = struct {
         } else {
             desc.usage = .{ .copy_dst = true };
             // A chain of levels is at most a third longer than its first.
-            sheet.staged = sg.makeBuffer(.{ .usage = .{ .staging_buffer = true, .write_transient = true, .copy_src = true }, .size = size[0] * band * 4 * 4 / 3 });
+            for (&sheet.staged) |*staged| staged.* = sg.makeBuffer(.{ .usage = .{ .staging_buffer = true, .write_transient = true, .copy_src = true }, .size = size[0] * band * 4 * 4 / 3 });
         }
         const image = sg.makeImage(desc);
         sheet.texture = .{ .image = image, .view = sg.makeView(.{ .texture = .{ .image = image } }), .width = size[0], .height = size[1] };
@@ -459,7 +481,7 @@ pub const Sheet = struct {
 
     pub fn deinit(sheet: Sheet) void {
         sheet.texture.deinit();
-        if (sheet.native) |native| globe_d3d11_release(native.texture) else sg.destroyBuffer(sheet.staged);
+        if (sheet.native) |native| globe_d3d11_release(native.texture) else for (sheet.staged) |staged| sg.destroyBuffer(staged);
     }
 
     /// Replaces the rows from `top` down with a band's, which is as wide
@@ -470,11 +492,13 @@ pub const Sheet = struct {
         // only as it ends.
         const frame = sg.queryStats().prev_frame.frame_index;
         if (sheet.native == null) {
-            if (sheet.staged_in == frame) return false;
+            if (sheet.staged_in != frame) sheet.staged_bands = 0;
+            if (sheet.staged_bands == most_bands) return false;
             sheet.staged_in = frame;
+            sheet.staged_bands += 1;
             const last = band.level(num_levels - 1);
             const end = @intFromPtr(last.pixels.ptr) + last.pixels.len - @intFromPtr(band.pixels.ptr);
-            sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(band.pixels[0..end]) }, .dst = .{ .buffer = sheet.staged } });
+            sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(band.pixels[0..end]) }, .dst = .{ .buffer = sheet.staged[sheet.staged_bands - 1] } });
         }
         for (0..num_levels) |index| {
             const level = band.level(@intCast(index));
@@ -482,7 +506,7 @@ pub const Sheet = struct {
             if (sheet.native) |native| {
                 globe_d3d11_write_rows(native.context, native.texture, @intCast(index), from, from + level.size[1], level.size[0], level.pixels.ptr, level.size[0] * 4);
             } else sg.copyBufferToImage(.{
-                .src = .{ .buffer = sheet.staged, .offset = @intFromPtr(level.pixels.ptr) - @intFromPtr(band.pixels.ptr), .bytes_per_row = @intCast(level.size[0] * 4), .bytes_per_slice = @intCast(level.pixels.len) },
+                .src = .{ .buffer = sheet.staged[sheet.staged_bands - 1], .offset = @intFromPtr(level.pixels.ptr) - @intFromPtr(band.pixels.ptr), .bytes_per_row = @intCast(level.size[0] * 4), .bytes_per_slice = @intCast(level.pixels.len) },
                 .dst = .{ .image = sheet.texture.image, .mip_level = @intCast(index), .y = @intCast(from) },
                 .size = .{ .width = @intCast(level.size[0]), .height = @intCast(level.size[1]), .num_slices = 1 },
             });
