@@ -30,4 +30,4 @@ places.sort()
 with open("assets/cities.tsv", "w", encoding="utf-8", newline="\n") as out:
     for zoom, kind, population, lon, lat, country, name in places:
         out.write(f"{lon:.4f}\t{lat:.4f}\t{zoom}\t{kind}\t{country}\t{-population}\t{name}\n")
-print(len(places), "places")
+print(f"wrote assets/cities.tsv: {len(places)} cities and towns, from Natural Earth's populated places")

@@ -49,6 +49,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
+from progress import Count, say
+
 SOURCE = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{x}/{y}.png"
 ZOOM = 6
 TILE_FOLDER = "assets/downloads/terrain-tiles"
@@ -104,11 +106,12 @@ def fetch_tiles(tile_folder, zoom):
     missing = [tile for tile in wanted if not os.path.exists(tile[1])]
     if not missing:
         return
-    print(f"downloading {len(missing)} of {len(wanted)} tiles into {tile_folder}...")
+    say(f"downloading {len(missing)} of {len(wanted)} terrain tiles of zoom {zoom} into {tile_folder}, from {SOURCE.split('/')[2]}")
+    count = Count("tiles", len(missing))
     with ThreadPoolExecutor(DOWNLOADS_AT_ONCE) as downloads:
         # Asking for each result passes on any download's error.
         for _ in downloads.map(lambda tile: fetch_tile(*tile), missing):
-            pass
+            count.one()
 
 
 def fill_cap(edge, outside, outside_radii, radii):

@@ -307,9 +307,10 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
     return exe;
 }
 
-/// A script of tools/, run by Python from the project's folder.
+/// A script of tools/, run by Python from the project's folder. What it
+/// prints is shown as it prints it (-u), not when it ends.
 fn python(b: *std.Build, args: []const []const u8) *std.Build.Step.Run {
-    const run = b.addSystemCommand(&.{"python"});
+    const run = b.addSystemCommand(&.{ "python", "-u" });
     run.addArgs(args);
     run.setCwd(b.path("."));
     run.has_side_effects = true;

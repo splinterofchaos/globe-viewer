@@ -53,6 +53,7 @@ import urllib.parse
 from pathlib import Path
 
 from download import fetch
+from progress import Count, say
 
 PROJECT = Path(__file__).resolve().parent.parent
 COUNTRIES = PROJECT / "static_assets" / "ne" / "ne_10m_admin_0_countries.geojson"
@@ -102,8 +103,10 @@ def countries():
 def flag_files(items):
     """{item: Commons file name} from each item's best-ranked P41 statement."""
     files = {}
+    count = Count("requests", len(list(batches(sorted(items)))))
     for batch in batches(sorted(items)):
         entities = api(WIKIDATA, action="wbgetentities", ids="|".join(batch), props="claims")["entities"]
+        count.one()
         for item, entity in entities.items():
             statements = [s for s in entity.get("claims", {}).get("P41", [])
                           if s["rank"] != "deprecated" and s["mainsnak"]["snaktype"] == "value"]
@@ -147,8 +150,10 @@ def time_of(statement, qualifier):
 def regional_flag_files(items):
     """{item: Commons file name}, by the rules at the top of this file."""
     files = {}
+    count = Count("requests", len(list(batches(sorted(items)))))
     for batch in batches(sorted(items)):
         entities = api(WIKIDATA, action="wbgetentities", ids="|".join(batch), props="claims")["entities"]
+        count.one()
         for item, entity in entities.items():
             statements = [s for s in entity.get("claims", {}).get("P41", [])
                           if s["rank"] != "deprecated" and s["mainsnak"]["snaktype"] == "value"]
@@ -181,7 +186,9 @@ def commons_records(names):
     """{file name: what Commons says of it}: the address of its rendering,
     its page, author, licence and the time of the revision rendered."""
     records = {}
+    count = Count("requests", len(list(batches(sorted(names)))))
     for batch in batches(sorted(names)):
+        count.one()
         answer = api(COMMONS, action="query", titles="|".join("File:" + name for name in batch),
                      prop="imageinfo", iiprop="url|timestamp|sha1|extmetadata", iiurlwidth=WIDTH,
                      iiextmetadatafilter="LicenseShortName|LicenseUrl|Artist|AttributionRequired")["query"]
@@ -250,29 +257,39 @@ def main():
     FLAGS.mkdir(parents=True, exist_ok=True)
 
     wanted = countries()
+    say(f"asking Wikidata which file is the flag of each of {len(wanted)} countries")
     files = flag_files({item for _, item in wanted.values() if item})
     for code, (name, file) in CHOSEN.items():
         wanted[code] = (name, "chosen " + code)
         files["chosen " + code] = file
+    say(f"asking Wikimedia Commons for the address, author and licence of {len(set(files.values()))} files")
     records = commons_records(set(files.values()))
 
+    say(f"downloading the countries' flags into {FLAGS} (those already there are kept)")
+    count = Count("countries", len(wanted))
     rows, without = [], []
     for code, (name, item) in sorted(wanted.items()):
         file = files.get(item)
         record = records.get(file) if file else None
         if record is None:
             without.append(f"{code} {name}: " + ("no Wikidata item" if not item else "no flag statement" if not file else f"{file} is not on Commons"))
+            count.one()
             continue
         target = FLAGS / f"{code}.png"
         if refresh or not target.exists():
             target.write_bytes(download(record["rendering"]))
         rows.append((code, name, file, record))
+        count.one()
 
     # The states and provinces.
     (FLAGS / "regions").mkdir(exist_ok=True)
     wanted_regions = regions()
+    say(f"asking Wikidata which file is the flag of each of {len(wanted_regions)} states and provinces")
     regional_files = regional_flag_files(set(wanted_regions))
+    say(f"asking Wikimedia Commons for the address, author and licence of {len(set(regional_files.values()))} files")
     regional_records = commons_records(set(regional_files.values()))
+    say(f"downloading the regions' flags into {FLAGS / 'regions'} (those already there are kept)")
+    count = Count("regions", len(wanted_regions))
     country_file = {code: files.get(item) for code, (_, item) in wanted.items()}
     regional_rows, dropped = [], {}
     kept = set()
@@ -282,6 +299,7 @@ def main():
         reason = ("no flag statement" if not file else "file is not on Commons" if record is None
                   else "its country's flag" if file == country_file.get(country)
                   else "no licence stated, or the GFDL alone" if not usable(record) else None)
+        count.one()
         if reason:
             dropped[reason] = dropped.get(reason, 0) + 1
             continue

@@ -62,7 +62,7 @@ def fetch(address, path):
     """Downloads the picture, unless it is already there."""
     if os.path.exists(path):
         return
-    print(f"downloading {address}")
+    print(f"downloading the satellite picture, a third of a gigabyte: {address}")
     # Written under another name first, so that a download cut short is
     # never mistaken for a finished one.
     download.fetch(address, USER_AGENT, ["--output", path + ".part"], progress=True)
