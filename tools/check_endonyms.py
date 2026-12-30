@@ -34,19 +34,17 @@ Reads static_assets/ne/ne_10m_admin_0_countries.geojson and tools/endonyms.zig; 
 it from the project's folder. Writes the report as UTF-8 to the given file,
 or to standard output.
 
-The queries go through curl, not urllib: Python on Windows builds its trust
-store from every certificate in the system store and fails the handshake
-when one of them has expired.
+Needs Python 3 and curl (download.py).
 """
 
 import collections
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import download  # noqa: E402
 from wikidata_items import base, best_values, nfc, read_countries, read_table  # noqa: E402
 
 ENDPOINT = "https://www.wikidata.org/w/api.php"
@@ -56,16 +54,9 @@ ITEMS_PER_REQUEST = 25
 def entities(ids, properties):
     """Yields the Wikidata entities `ids`, each with the parts named in `properties`."""
     for start in range(0, len(ids), ITEMS_PER_REQUEST):
-        answer = subprocess.run(
-            ["curl", "--silent", "--show-error", "--fail", "--max-time", "300", "--compressed", "--get"]
-            # Wikidata answers 429 with Retry-After when asked too fast; curl waits that long.
-            + ["--retry", "8", "--retry-max-time", "900"]
-            + ["--user-agent", "endonym-check/1.0", "--data", "action=wbgetentities&format=json&props=" + properties]
-            + ["--data-urlencode", "ids=" + "|".join(ids[start : start + ITEMS_PER_REQUEST]), ENDPOINT],
-            check=True,
-            capture_output=True,
-        )
-        yield from json.loads(answer.stdout)["entities"].values()
+        query = ["--get", "--data", "action=wbgetentities&format=json&props=" + properties]
+        query += ["--data-urlencode", "ids=" + "|".join(ids[start : start + ITEMS_PER_REQUEST])]
+        yield from json.loads(download.fetch(ENDPOINT, "endonym-check/1.0", query))["entities"].values()
 
 
 def fetch(items):

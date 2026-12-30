@@ -36,8 +36,9 @@ import hashlib
 import io
 import os
 import struct
-import subprocess
 import sys
+
+import download
 
 from PIL import Image
 
@@ -62,14 +63,9 @@ def fetch(address, path):
     if os.path.exists(path):
         return
     print(f"downloading {address}")
-    # curl, which every current Windows, macOS and Linux has, and not
-    # urllib: an older Python's OpenSSL takes one of the certificates in
-    # Wikimedia's chain for expired. Written under another name first, so
-    # that a download cut short is never mistaken for a finished one.
-    subprocess.run(
-        ["curl", "--fail", "--location", "--user-agent", USER_AGENT, "--output", path + ".part", address],
-        check=True,
-    )
+    # Written under another name first, so that a download cut short is
+    # never mistaken for a finished one.
+    download.fetch(address, USER_AGENT, ["--output", path + ".part"], progress=True)
     os.replace(path + ".part", path)
 
 

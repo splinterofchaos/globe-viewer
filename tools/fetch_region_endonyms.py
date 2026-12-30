@@ -47,22 +47,19 @@ are read with `wbgetentities`: the Wikidata Query Service drops both).
 
 Every answer of Wikidata's is kept in the cache folder, which should be
 outside the project, and is read from there the next time: delete the
-folder to ask again. Needs Python 3 and curl (no packages). The queries go
-through curl, not urllib: Python on Windows builds its trust store from
-every certificate in the system store and fails the handshake when one of
-them has expired.
+folder to ask again. Needs Python 3 and curl (no packages; see download.py).
 """
 
 import collections
 import hashlib
 import json
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import download  # noqa: E402
 from wikidata_items import PROJECT, base, best_values, nfc, read_countries, read_table  # noqa: E402
 
 REGIONS = PROJECT / "static_assets" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
@@ -121,14 +118,7 @@ def read_regions():
 def ask(query):
     """Wikidata's answer to one query of its API, as the bytes of a JSON
     document with entities."""
-    answer = subprocess.run(
-        ["curl", "--silent", "--show-error", "--fail", "--max-time", "300", "--compressed"]
-        # Wikidata answers 429 with Retry-After when asked too fast; curl waits that long.
-        + ["--retry", "8", "--retry-max-time", "900"]
-        + ["--user-agent", USER_AGENT, "--data", query, ENDPOINT],
-        check=True,
-        capture_output=True,
-    ).stdout
+    answer = download.fetch(ENDPOINT, USER_AGENT, ["--data", query])
     if "entities" not in json.loads(answer):
         raise SystemExit("Wikidata answered without entities: " + answer.decode("utf8", "replace")[:500])
     return answer

@@ -42,18 +42,17 @@ is rewritten every time, from what Commons says now. Countries with no
 flag statement, or whose file is missing, are listed at the end and get no
 flag: the app then keeps the system's cursor over them.
 
-Needs Python 3 and curl (no packages). The queries go through curl, not
-urllib: Python on Windows builds its trust store from every certificate in
-the system store and fails the handshake when one of them has expired.
+Needs Python 3 and curl (no packages; see download.py).
 """
 
 import html
 import json
 import re
-import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
+
+from download import fetch
 
 PROJECT = Path(__file__).resolve().parent.parent
 COUNTRIES = PROJECT / "static_assets" / "ne" / "ne_10m_admin_0_countries.geojson"
@@ -72,10 +71,8 @@ CHOSEN = {"EARTH": ("Earth", "International Flag of Planet Earth.svg")}
 
 
 def download(address):
-    """The bytes at an address. curl waits out a refusal (HTTP 429) itself."""
-    command = ["curl", "--silent", "--show-error", "--fail", "--location",
-               "--retry", "8", "--retry-max-time", "900", "--user-agent", USER_AGENT, address]
-    return subprocess.run(command, check=True, capture_output=True).stdout
+    """The bytes at an address."""
+    return fetch(address, USER_AGENT)
 
 
 def api(endpoint, **parameters):
@@ -83,9 +80,7 @@ def api(endpoint, **parameters):
     percent-encoded here: file names are not all ASCII, and a command line
     on Windows does not carry every character."""
     body = urllib.parse.urlencode({"format": "json", "formatversion": "2", **parameters}).encode("ascii")
-    command = ["curl", "--silent", "--show-error", "--fail", "--location", "--compressed",
-               "--retry", "8", "--retry-max-time", "900", "--user-agent", USER_AGENT, "--data-binary", "@-", endpoint]
-    return json.loads(subprocess.run(command, input=body, check=True, capture_output=True).stdout.decode("utf-8"))
+    return json.loads(fetch(endpoint, USER_AGENT, ["--data-binary", "@-"], body=body).decode("utf-8"))
 
 
 def batches(items):
