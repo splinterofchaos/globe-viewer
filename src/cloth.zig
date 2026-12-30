@@ -741,6 +741,9 @@ pub const Cloth = struct {
 /// each is in the others' wake.
 pub const Atmosphere = struct {
     grid: air_zig.Grid = undefined,
+    /// The cube that `grid` took the place of, while its air is carried
+    /// over into a cube of another size.
+    replaced: air_zig.Grid = undefined,
     /// Whether the air has been set blowing: `grid` is nothing before.
     started: bool = false,
     time: f64 = 0,
@@ -805,13 +808,20 @@ pub const Atmosphere = struct {
         const grid = &atmosphere.grid;
         const centre = math.scale(span[0] + span[1], 0.5);
         const edge = air_edge * (fly + height);
-        // Anew for a cube of quite another size, as when a second flag is
-        // hoisted under the first; the slack in a halyard is no such change.
+        // A cube of quite another size, as when a second flag is hoisted
+        // under the first, or of other cells, is a new grid; the slack in
+        // a halyard is no such change. The air goes on in it as it was:
+        // air that started again as the plain wind would let every flag
+        // drop and fill anew. A grid is too large to copy by way of the
+        // stack.
         const cells = std.math.clamp(air.cells, air_zig.least_size, air_zig.most_size);
-        const resized = atmosphere.started and @abs(grid.cell * @as(f64, @floatFromInt(grid.size)) - edge) > 0.2 * edge;
-        if (!atmosphere.started or grid.size != cells or resized) {
+        const resized = @abs(grid.cell * @as(f64, @floatFromInt(grid.size)) - edge) > 0.2 * edge;
+        if (!atmosphere.started) {
             grid.init(centre, edge, air.cells, wind);
             atmosphere.started = true;
+        } else if (grid.size != cells or resized) {
+            @memcpy(std.mem.asBytes(&atmosphere.replaced), std.mem.asBytes(grid));
+            grid.initFrom(&atmosphere.replaced, centre, edge, air.cells, wind);
         }
         grid.centre = centre;
         grid.advect(seconds, shift, confinement * air.turbulence, wind);

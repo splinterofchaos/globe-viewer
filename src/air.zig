@@ -60,6 +60,18 @@ pub const Grid = struct {
         for (0..grid.cells()) |i| grid.set(i, wind.at(wind.context, grid.place(i)));
     }
 
+    /// As `init`, but the air goes on as it was in `was`, the cube that
+    /// this one takes the place of: each cell that is inside that cube
+    /// has the velocity of the air there, and only what is outside it is
+    /// the wind's.
+    pub fn initFrom(grid: *Grid, was: *const Grid, centre: Vec3, edge: f64, size: usize, wind: Wind) void {
+        grid.init(centre, edge, size, wind);
+        for (0..grid.cells()) |i| {
+            const at = grid.place(i);
+            if (was.cellAt(at) != null) grid.set(i, was.sample(at));
+        }
+    }
+
     pub fn cells(grid: *const Grid) usize {
         return grid.size * grid.size * grid.size;
     }
@@ -317,4 +329,23 @@ test "the air goes round a sheet that stands across the wind" {
     // that goes round its edge is faster than the wind.
     try testing.expect(@abs(grid.sample(.{ 0, 0, 0 })[0]) < 15);
     try testing.expect(grid.sample(.{ 0, 22, 0 })[0] > 60);
+}
+
+test "a cube that takes the place of another has its air where they overlap" {
+    const Calm = struct {
+        fn at(_: *const anyopaque, _: Vec3) Vec3 {
+            return .{ 1, 0, 0 };
+        }
+    };
+    const calm: Wind = .{ .context = undefined, .at = Calm.at };
+    var was: Grid = undefined;
+    was.init(.{ 0, 0, 0 }, 16, 16, calm);
+    for (0..was.cells()) |i| was.set(i, .{ 0, 5, 0 });
+    var grid: Grid = undefined;
+    grid.initFrom(&was, .{ 0, 0, 4 }, 32, 16, calm);
+    // Inside the old cube the air is what it was there; outside, the wind.
+    try testing.expectApproxEqAbs(@as(f64, 5), grid.sample(.{ 0, 0, 0 })[1], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 0), grid.sample(.{ 0, 0, 0 })[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 1), grid.sample(.{ 13, 13, 17 })[0], 1e-6);
+    try testing.expectApproxEqAbs(@as(f64, 0), grid.sample(.{ 13, 13, 17 })[1], 1e-6);
 }
