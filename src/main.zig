@@ -157,6 +157,9 @@ const App = struct {
     shortcuts: Shortcuts = .{},
     /// The button that keeps the window above the others.
     pin: Pin = .{},
+    /// Whether the window is kept above the other windows. Not a setting:
+    /// a window is never pinned when it opens.
+    pinned: bool = false,
     button_hints: ui.ButtonHints = .{},
     /// Which of the keys that turn the globe are down: west, east, north,
     /// south.
@@ -496,7 +499,6 @@ fn start() !void {
     app.target_altitude = app.camera.altitude();
 
     ime.install(sapp.win32GetHwnd());
-    if (app.settings.config.always_on_top) applyAlwaysOnTop();
 }
 
 /// The font of the menus: the app's own, and failing that the first of
@@ -511,14 +513,14 @@ fn menuFont(own: []const u8) !text.Font {
 }
 
 /// Puts the window among the topmost ones, or back among the others, as
-/// the setting has it.
+/// `app.pinned` has it.
 fn applyAlwaysOnTop() void {
     const topmost: isize = -1;
     const not_topmost: isize = -2;
     const no_size = 0x1;
     const no_move = 0x2;
     const no_activate = 0x10;
-    _ = SetWindowPos(sapp.win32GetHwnd(), if (app.settings.config.always_on_top) topmost else not_topmost, 0, 0, 0, 0, no_size | no_move | no_activate);
+    _ = SetWindowPos(sapp.win32GetHwnd(), if (app.pinned) topmost else not_topmost, 0, 0, 0, 0, no_size | no_move | no_activate);
 }
 
 /// The credits of the flags, which tools/fetch_flags.py writes beside them
@@ -1220,7 +1222,7 @@ fn globeKey(event: sapp.Event) void {
                 app.camera.heading = 0;
             },
             .P => if (!with_ctrl_or_alt) {
-                flip(&app.settings.config.always_on_top);
+                app.pinned = !app.pinned;
                 applyAlwaysOnTop();
             },
             .L => if (!with_ctrl_or_alt) {
@@ -1477,8 +1479,8 @@ fn onFrame() callconv(.c) void {
     const shortcuts_were_open = app.shortcuts.open;
     app.shortcuts.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.search.bar_area.right());
     if (app.shortcuts.open and !shortcuts_were_open) app.menu.open = false;
-    if (app.pin.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.shortcuts.button_area.right(), app.settings.config.always_on_top)) {
-        flip(&app.settings.config.always_on_top);
+    if (app.pin.frame(&app.canvas, if (app.sources.open) under_dialogue else menu_input, @floatCast(dt), sapp.dpiScale(), app.shortcuts.button_area.right(), app.pinned)) {
+        app.pinned = !app.pinned;
         applyAlwaysOnTop();
     }
     app.button_hints.frame(&app.canvas, (if (app.sources.open) under_dialogue else menu_input).mouse, &.{

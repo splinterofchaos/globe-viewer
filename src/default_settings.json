@@ -174,7 +174,6 @@
   "config": {
     "zoom_speed": 1,
     "hide_ui": true,
-    "always_on_top": false,
     "spin": true,
     "spin_half_life": 0.1,
     "remember_view": true,
