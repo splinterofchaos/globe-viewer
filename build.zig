@@ -67,12 +67,13 @@ pub fn build(b: *std.Build) !void {
 
     const exe = try addApp(b, target, optimize);
     b.installArtifact(exe);
+    // A model's Blender file is its source; the app reads the export.
+    const model_sources: []const []const u8 = &.{ ".blend", ".blend1" };
     const install_assets = b.addInstallDirectory(.{
         .source_dir = b.path("assets"),
         .install_dir = .bin,
         .install_subdir = "assets",
-        // A model's Blender file is its source; the app reads the export.
-        .exclude_extensions = &.{ ".blend", ".blend1" },
+        .exclude_extensions = model_sources,
     });
     if (maps_missing) install_assets.step.dependOn(bake_step);
     if (cities_missing) install_assets.step.dependOn(cities_step);
@@ -94,7 +95,7 @@ pub fn build(b: *std.Build) !void {
     // Put together afresh each time, so that nothing else gets in.
     const package_files = b.addWriteFiles();
     _ = package_files.addCopyFile(package_exe.getEmittedBin(), package_name ++ "/globe.exe");
-    _ = package_files.addCopyDirectory(b.path("assets"), package_name ++ "/assets", .{});
+    _ = package_files.addCopyDirectory(b.path("assets"), package_name ++ "/assets", .{ .exclude_extensions = model_sources });
     // The same assets have to be there as for an ordinary build.
     for (install_assets.step.dependencies.items) |needed| package_files.step.dependOn(needed);
     // Windows' own tar (bsdtar) writes zip files; one found on the PATH
