@@ -178,11 +178,9 @@ bool behind_globe(vec3 point, vec3 camera) {
 // Seen from far off, a pixel of the screen covers ridges and valleys that
 // the level of the heights it is lit from has averaged away. They are not
 // lost to the light: slope_variance.zig keeps how much the ground's slope
-// varies inside each pixel of a level, and the pixel is lit as that many
-// small slopes, normally distributed about its own. Over rough ground the
-// highlight is wider and dimmer by it, as a matt surface's is, and the edge
-// between slopes the lamp reaches and those it does not is soft; over
-// smooth ground nothing changes.
+// varies inside each pixel of a level, and the slopes that are left are
+// steepened by as much, so that a range has its bright and its dark sides
+// from far off as it has close up; over smooth ground nothing changes.
 //
 // The same holds for relief that is not smaller than a pixel, if it is
 // chosen to be left out: "Relief generalisation" lights the ground from a
@@ -194,10 +192,9 @@ bool behind_globe(vec3 point, vec3 camera) {
 // same surface: see cursor_light().
 //
 // The diffuse term is Lambert's cosine law: Lambert, J.H. (1760).
-// Photometria. The ground's roughness widens the highlight as in LEAN
+// Photometria. The variance of the slope is kept in a mipmap as in LEAN
 // mapping: Olano, M., and Baker, D. (2010). LEAN mapping. Symposium on
-// Interactive 3D Graphics and Games; and Toksvig, M. (2005). Mipmapping
-// normal maps. Journal of Graphics Tools 10(3). The highlight is the
+// Interactive 3D Graphics and Games. The highlight is the
 // Blinn-Phong lobe: Blinn, J.F. (1977).
 // Models of light reflection for computer synthesized pictures. SIGGRAPH
 // '77. How much the varnish mirrors, by the angle the light strikes it at,
@@ -242,6 +239,10 @@ const float VARNISH_STRENGTH = 10.0;
 // slope that its largest value stands for (slope_variance.zig's span).
 const float ROUGHNESS_FIRST_LEVEL = 3.0;
 const float ROUGHNESS_SPAN = 2.0;
+// How many levels up the slopes drawn about a place are measured over,
+// and the most that a slope is steepened: see terrain_light().
+const float STEEPENING_LEVELS = 3.0;
+const float MOST_STEEPENING = 3.0;
 
 // The direction toward the lamp from `point` of the globe, in world space.
 // light.xyz is where the lamp is: a point of light at some height above
@@ -495,6 +496,19 @@ vec3 ground_normal(vec2 uv, float level, vec4 terrain, vec4 heights_size) {
 //               w = the level of that texture which the highest-ground
 //               texture was made from (heights_file.zig)
 // `level` is the mip level of the heights that suits the screen.
+// The variance of the ground's true slope inside a pixel of level `level`
+// of the heights, about that level's own slope. The roughness texture has
+// it from the heights' level `first` on. Between that level and the
+// heights' finest, where there is none, it goes as the share of the relief
+// that is smaller than a pixel: each level of the heights halves what is
+// left of it.
+float hidden_variance(vec2 uv, float level, float first) {
+    float deviation = terrain_roughness(uv, level - first) * ROUGHNESS_SPAN;
+    float map_level = level + ROUGHNESS_FIRST_LEVEL - first;
+    float share = min((1.0 - exp2(-map_level)) / (1.0 - exp2(-ROUGHNESS_FIRST_LEVEL)), 1.0);
+    return deviation * deviation * share;
+}
+
 vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, vec4 light, vec4 lamp_color, vec4 varnish, vec4 relief, vec4 room_up, vec4 terrain, vec4 heights_size) {
     if (heights_size.z < 0.5) return color;
     vec3 toward_light = light_toward(point, light);
@@ -503,50 +517,36 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
     float lat = (0.5 - uv.y) * PI;
     // The level the ground's shape is taken from. The full-size tiles are
     // a level finer than any of the texture's, and are left out first.
-    float shape_level = level + relief.x;
+    // A level finer than the screen's: a slope is the difference of
+    // heights two pixels of its level apart, so at the screen's own level
+    // the ground is lit as if seen at half the sharpness it is drawn at.
+    float shape_level = max(level - 1.0, 0.0) + relief.x;
     vec3 normal = ground_normal(uv, shape_level, terrain, heights_size);
     if (relief.x < 1.0) normal = mix(fine_normal(normal, uv, lat, terrain, heights_size), normal, relief.x);
 
-    // The variance of the slope inside this pixel: of the ground as it is
-    // drawn, raised or sunk. The texture has it from its first level on.
-    // Between that level and the heights' finest, where there is none, it
-    // goes as the share of the relief that is smaller than a pixel: each
-    // level of the heights halves what is left of it.
-    float variance = 0.0;
+    // Seen from far off, the level the ground is lit from has lost the
+    // ridges and valleys smaller than its pixels, and what is left of a
+    // range is gentler than the range: lit as it stands, it is neither as
+    // bright on its lit side nor as dark on the other as it is close up.
+    // So the slopes that are drawn are steepened by as much as the hidden
+    // ones would add: by the root of the variance of all the slopes
+    // hereabouts over that of the drawn ones. What is drawn hereabouts is
+    // what a few levels up hides and this level does not. (The variances
+    // are of the ground as it is drawn, raised or sunk.)
     if (varnish.z > 0.0) {
         float raised = (terrain_height(uv, shape_level) > SEA_LEVEL ? terrain.x : terrain.y) * varnish.z;
-        float deviation = terrain_roughness(uv, shape_level - varnish.w) * ROUGHNESS_SPAN * raised;
-        float map_level = shape_level + ROUGHNESS_FIRST_LEVEL - varnish.w;
-        float share = min((1.0 - exp2(-map_level)) / (1.0 - exp2(-ROUGHNESS_FIRST_LEVEL)), 1.0);
-        variance = deviation * deviation * share;
+        float hidden = hidden_variance(uv, shape_level, varnish.w) * raised * raised;
+        float around = hidden_variance(uv, shape_level + STEEPENING_LEVELS, varnish.w) * raised * raised;
+        if (around > 0.0) {
+            float drawn = max(around - hidden, around / (MOST_STEEPENING * MOST_STEEPENING));
+            normal = normalize(vec3(normal.xy * sqrt(around / drawn), normal.z));
+        }
     }
 
-    // The lamp's light: by how squarely the surface faces the lamp, and
-    // only as far as nothing is in the way: the cursor (the cheaper to
-    // ask), then the mountains.
-    //
-    // A pixel's slopes face the lamp by the cosine of Lambert's law each,
-    // cut off at zero for those turned from it. Their mean is that of a
-    // normal distribution cut off at zero, which is nearly
-    // (x + sqrt(x * x + 2/pi * s * s)) / 2 for a mean x and a standard
-    // deviation s.
-    //
-    // The slopes also shade one another, and each is as much dimmer as it
-    // is steeper: relief too fine to be drawn darkens the map as it does
-    // when it is drawn, so a range keeps its shade as the view draws
-    // back. The share of the slopes that the lamp reaches is Smith's
-    // shadowing function for a Gaussian surface, in the rational form of
-    // Walter, Marschner, Li and Torrance.
-    float facing = dot(normal, light_from_ground) / normal.z;
-    float spread = 0.5 * variance * dot(light_from_ground.xy, light_from_ground.xy);
-    float toward = dot(normal, light_from_ground);
-    float shadowing = 1.0;
-    if (variance > 0.0) {
-        float a = toward <= 0.0 ? 0.0 : toward / sqrt(max(1.0 - toward * toward, 1e-8) * variance);
-        shadowing = a >= 1.6 ? 1.0 : (3.535 * a + 2.181 * a * a) / (1.0 + 2.276 * a + 2.577 * a * a);
-    }
-    float steepness = inversesqrt(1.0 / (normal.z * normal.z) + variance);
-    float direct = 0.5 * (facing + sqrt(facing * facing + 2.0 / PI * spread)) * shadowing * steepness;
+    // The lamp's light: by how squarely the surface faces the lamp
+    // (Lambert's cosine law), and only as far as nothing is in the way:
+    // the cursor (the cheaper to ask), then the mountains.
+    float direct = max(dot(normal, light_from_ground), 0.0);
     if (direct > 1e-4) direct *= cursor_light(point, uv, toward_light, terrain);
     if (direct > 1e-4) direct *= sunlight(point, uv, toward_light, level, terrain, heights_size.x, heights_size.w);
 
@@ -557,11 +557,7 @@ vec3 terrain_light(vec3 color, vec3 point, vec2 uv, float level, vec3 camera, ve
         vec3 eye_from_ground = east_north_up(normalize(camera - point), point);
         vec3 halfway = normalize(light_from_ground + eye_from_ground);
         float mirrored = VARNISH_REFLECTANCE + (1.0 - VARNISH_REFLECTANCE) * pow(1.0 - max(dot(eye_from_ground, halfway), 0.0), 5.0);
-        // The lobe's own width, as a variance of the slope along each
-        // axis, is one over its exponent; the ground's is half of
-        // `variance` along each. The wider lobe is as much lower.
-        float exponent = 1.0 / (1.0 / varnish.y + 0.5 * variance);
-        float lobe = VARNISH_STRENGTH * varnish.x * exponent / varnish.y * pow(max(dot(normal, halfway), 0.0), exponent);
+        float lobe = VARNISH_STRENGTH * varnish.x * pow(max(dot(normal, halfway), 0.0), varnish.y);
         lit += lamp * (direct * mirrored * lobe);
     }
     return lit;

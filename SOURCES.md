@@ -312,12 +312,10 @@ Line Breaking Algorithm.
 Slopes are shaded by Lambert's cosine law. The glossy highlight of the
 globe's varnish is the Blinn-Phong lobe, weighted by Schlick's
 approximation of Fresnel reflectance. Seen from far off, ground that is
-rough at a scale smaller than a pixel has a wider and dimmer highlight
-and softer shading: the variance of its slope is kept in a mipmap, as in
-Olano and Baker's LEAN mapping, and lowers the lobe's exponent as in
-Toksvig's method. Such ground is also darker, as its slopes shade one
-another: by Smith's shadowing function, in the approximation of Walter,
-Marschner, Li and Torrance. Cast shadows are ray marched
+rough at a scale smaller than a pixel keeps the contrast between its lit
+and unlit slopes: the variance of its slope is kept in a mipmap, as in
+Olano and Baker's LEAN mapping, and the slopes that are still drawn are
+steepened by it. Cast shadows are ray marched
 through the height field, skipping empty space with the maximum mipmap of
 Tevs, Ihrke and Seidel, itself a mipmap pyramid after Williams (1983).
 The mouse cursor's shadow is cast by shadow mapping, after Williams
@@ -341,21 +339,12 @@ its samples by that noise.
 - Schlick, C. (1994). *An inexpensive BRDF model for physically-based
   rendering*. Computer Graphics Forum 13(3), 233-246.
   <https://doi.org/10.1111/1467-8659.1330233>
-- Smith, B.G. (1967). *Geometrical shadowing of a random rough surface*.
-  IEEE Transactions on Antennas and Propagation 15(5), 668-671.
-  <https://doi.org/10.1109/TAP.1967.1138991>
 - Tevs, A., Ihrke, I., and Seidel, H.-P. (2008). *Maximum mipmaps for
   fast, accurate, and scalable dynamic height field rendering*. Symposium
   on Interactive 3D Graphics and Games. <https://doi.org/10.1145/1342250.1342279>
-- Toksvig, M. (2005). *Mipmapping normal maps*. Journal of Graphics
-  Tools 10(3), 65-71. <https://doi.org/10.1080/2151237X.2005.10129203>
 - Vogel, H. (1979). *A better way to construct the sunflower head*.
   Mathematical Biosciences 44(3-4), 179-189.
   <https://doi.org/10.1016/0025-5564(79)90080-4>
-- Walter, B., Marschner, S.R., Li, H., and Torrance, K.E. (2007).
-  *Microfacet models for refraction through rough surfaces*. Rendering
-  Techniques 2007 (Eurographics Symposium on Rendering), 195-206.
-  <https://doi.org/10.2312/EGWR/EGSR07/195-206>
 - Williams, L. (1978). *Casting curved shadows on curved surfaces*.
   SIGGRAPH '78. <https://doi.org/10.1145/800248.807402>
 - Williams, L. (1983). *Pyramidal parametrics*. SIGGRAPH '83.

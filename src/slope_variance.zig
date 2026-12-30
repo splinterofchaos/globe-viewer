@@ -7,11 +7,10 @@
 //! slopes are the average slopes: the ridges and valleys smaller than its
 //! pixels are gone from it. Lit by its slope alone, ground seen from far
 //! off is as smooth as a billiard ball, and mirrors the lamp as one. What
-//! went is kept here as a statistic. The shaders take the missing slopes
-//! for normally distributed about the mean one, with this variance, which
-//! widens and dims the varnish's highlight over rough ground and softens
-//! the edge between its lit and unlit slopes (`terrain_light` in
-//! shaders.glsl).
+//! went is kept here as a statistic. The shaders steepen the slopes that
+//! are left by as much as the missing ones would add, which keeps a
+//! range's lit and unlit sides as far apart as they are close up
+//! (`terrain_light` in shaders.glsl).
 //!
 //! The slopes are the true ground's, as rise over run; the shaders scale
 //! them by the relief's exaggeration. A pixel holds the root of the
@@ -27,10 +26,7 @@
 //! References: Olano, M., and Baker, D. (2010). LEAN mapping. Symposium on
 //! Interactive 3D Graphics and Games.
 //! https://doi.org/10.1145/1730804.1730834 (the moments of the slope kept
-//! in a mipmap, and their use as the width of the highlight's lobe).
-//! Toksvig, M. (2005). Mipmapping normal maps. Journal of Graphics Tools
-//! 10(3), 65-71. https://doi.org/10.1080/2151237X.2005.10129203 (a
-//! Blinn-Phong exponent lowered by the variance of the normal).
+//! in a mipmap).
 
 const std = @import("std");
 const mipmap = @import("mipmap.zig");
