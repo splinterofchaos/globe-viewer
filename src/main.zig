@@ -1429,9 +1429,10 @@ fn onFrame() callconv(.c) void {
 const CursorLook = union(enum) {
     /// The system's cursor, as `cursor_shape.showing` identifies it.
     system: usize,
-    /// The flag of the country with this code (`wf.Feature.code`) and,
-    /// under it, that of the region with this Wikidata item
-    /// (`wf.Feature.item`); 0 for no region.
+    /// The flagpole, with the flag of the country with this code
+    /// (`wf.Feature.code`) and, under it, that of the region with this
+    /// Wikidata item (`wf.Feature.item`); 0 for no region. A country
+    /// whose flag is not in the assets has the pole with no flag on it.
     flag: struct { code: [4]u8, region: u32 = 0 },
     /// A boat that flies the flag of the country with the code `home` as
     /// its ensign and that of `host` as its courtesy flag; a code of
@@ -1472,7 +1473,8 @@ fn wantedCursor() CursorLook {
     const hit = picking.pick(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse return water;
     const feature = &world.features[hit.feature];
     return switch (feature.kind) {
-        .country => if (feature.code[0] != 0) .{ .flag = .{ .code = feature.code, .region = regionItem(feature.code, lon_lat) } } else system,
+        // A country with no code has no flag: its pole is bare.
+        .country => .{ .flag = .{ .code = feature.code, .region = regionItem(feature.code, lon_lat) } },
         // A lake has no floor in the height map: it is always water.
         .lake => boat,
         .sea => water,
@@ -1602,22 +1604,18 @@ fn setCursorLook(wanted: CursorLook) void {
             return;
         },
         .flag => |flag| {
-            app.cursor_host = flag.code;
+            if (flag.code[0] != 0) app.cursor_host = flag.code;
             var files: [cursor_model.roles]FlagFile = @splat(.{});
             files[@intFromEnum(cursor_model.Role.country)] = .country(std.mem.sliceTo(&flag.code, 0));
             files[@intFromEnum(cursor_model.Role.region)] = .region(flag.region);
-            // A country whose flag is not in the assets keeps the
-            // system's cursor.
-            if (flyFlags(files)) |flags| if (flags.flown[@intFromEnum(cursor_model.Role.country)] != null) {
-                app.cursor_model = .{ .flag = flags };
-                return;
-            };
+            // Where no flag is in the assets, the pole stands bare.
+            app.cursor_model = .{ .flag = flyFlags(files) orelse .{} };
+            return;
         },
         .system => {},
     }
-    // The system's cursor, which a country whose flag is not in the
-    // assets keeps too. Its silhouette goes into the alpha channel of a
-    // white texture.
+    // The system's cursor. Its silhouette goes into the alpha channel of
+    // a white texture.
     app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
     const showing = switch (wanted) {
         .system => |showing| showing,

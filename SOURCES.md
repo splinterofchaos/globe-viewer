@@ -384,7 +384,8 @@ The air about the flag is simulated as well: its velocity on a grid, moved
 by the method of Stam's "Stable Fluids", with the vorticity confinement of
 Fedkiw, Stam and Jensen keeping its eddies alive. The air goes round the
 cloth and the pole, and the cloth is pushed by the air beside it. The wind's
-gusts and its veering follow Perlin noise.
+gusts and its veering follow Perlin noise, and a flag starts and stops on the
+halyard by the quintic curve of the same paper.
 
 - Ericson, C. (2005). *Real-Time Collision Detection*. Morgan Kaufmann,
   section 5.1.5, "Closest Point on Triangle to Point".

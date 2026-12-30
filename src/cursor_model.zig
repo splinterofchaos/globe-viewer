@@ -969,6 +969,17 @@ fn stations(flags: Flags, length: f64) [roles]?Station {
     return found;
 }
 
+/// A share of a way, 0 to 1, eased at both ends by Perlin's quintic
+/// (smootherstep): it starts and stops with no velocity and no
+/// acceleration, where the cubic stops with its greatest deceleration,
+/// which jerks a cloth that is carried by it.
+///   Perlin, K. (2002). Improving Noise. ACM Transactions on Graphics
+///   21(3), 681-682. https://doi.org/10.1145/566654.566636
+fn eased(share: f64) f64 {
+    const t = std.math.clamp(share, 0, 1);
+    return t * t * t * (t * (6 * t - 15) + 10);
+}
+
 /// A flag's travel along the halyard: from one place on it to another,
 /// eased at both ends. Each corner of the hoist goes its own way, so a
 /// flag that is hoisted from the cleat, where it is bent on small, grows
@@ -992,8 +1003,7 @@ const Haul = struct {
 
     /// Where the hoist is now.
     fn now(haul: Haul) cloth_zig.Hoist {
-        const share = std.math.clamp(haul.share, 0, 1);
-        return .between(haul.from, haul.to, share * share * (3 - 2 * share));
+        return .between(haul.from, haul.to, eased(haul.share));
     }
 
     /// Where the flag is bent on and comes down to: its lower corner at
@@ -1122,7 +1132,7 @@ pub const Actor = struct {
     /// much of the boat's rocking the pole has taken on: the boat grows
     /// under the pole from nothing as the pole comes to rock with it.
     fn howAfloat(actor: *const Actor) f64 {
-        return actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
+        return eased(actor.rocking);
     }
 
     /// How far above the map the pole's foot is: the boat's heave, as
@@ -1246,11 +1256,11 @@ pub const Actor = struct {
         actor.axes = space;
         if (look == .crab) return;
         const afloat = look == .boat;
-        var flying = false;
-        for (&actor.hoisted) |*slot| flying = flying or slot.* != null;
+        // Whether the pole was there a frame ago, with flags or bare.
+        const standing = actor.halyard != null;
         // The pole takes on the boat's rocking, and gives it up on land,
         // over the time that a flag is hoisted in.
-        if (!flying) actor.rocking = if (afloat) 1 else 0;
+        if (!standing) actor.rocking = if (afloat) 1 else 0;
         // In the user's time, as the setting is, whatever the cloth's is.
         const hauled = seconds / std.math.clamp(options.hoist_time, hoist_times[0], hoist_times[1]);
         actor.rocking = std.math.clamp(actor.rocking + if (afloat) hauled else -hauled, 0, 1);
@@ -1273,8 +1283,9 @@ pub const Actor = struct {
         // and it slides to wherever its place now is. A flag is its own
         // cloth: where a role's flag gives way to another, the one is
         // hauled down as the other is hoisted. No flag's travel has to do
-        // with another's, and two may pass. With nothing on the halyard
-        // yet, the flags are in their places from the start.
+        // with another's, and two may pass. On a pole that was not there
+        // a frame ago, the flags are in their places from the start; to
+        // one that stood bare, a flag is hoisted like any other.
         const wanted = stations(given, run.length);
         for (&actor.hoisted) |*slot| {
             const hoisted = if (slot.*) |*hoisted| hoisted else continue;
@@ -1300,7 +1311,7 @@ pub const Actor = struct {
             if (actor.flagNamed(name) != null) continue;
             const slot = actor.room() orelse continue;
             var haul: Haul = .at(berth);
-            if (flying) {
+            if (standing) {
                 haul.from = haul.bentOn(run.length);
                 haul.share = 0;
             }
@@ -2234,6 +2245,35 @@ test "a flag that gives way to another is hauled down as the other is hoisted, a
     try testing.expectEqual(most_flags, actor.onHalyard(&names).len);
     try testing.expectEqual(pictureOf("last", 1).name, names[0]);
     try testing.expect(!flies(&actor, "b") and flies(&actor, "c"));
+}
+
+test "where there is no flag the pole stands bare, and a flag that was flying is hauled down" {
+    var actor: Actor = .{};
+    const options: Options = .{ .hoist_time = 0.5 };
+    const frame = 1.0 / 60.0;
+    var mesh = try Mesh.init(testing.allocator);
+    defer mesh.deinit(testing.allocator);
+    for (0..5) |_| actor.update(.{ .flag = .{} }, overhead, overhead_place, frame, options);
+    actor.build(&mesh, .{ .flag = .{} }, overhead, options);
+    const bare = mesh.vertices.items.len;
+    try testing.expect(bare > 0);
+    for (mesh.vertices.items) |vertex| try testing.expect(std.math.isFinite(vertex.position[0] + vertex.position[1] + vertex.position[2]));
+
+    // A flag comes to the bare pole by the cleat, small, and is hoisted.
+    const flown = (Flags{}).with(.country, pictureOf("land", 1.5));
+    actor.update(.{ .flag = flown }, overhead, overhead_place, frame, options);
+    const bent = hoistOf(&actor, "land").?;
+    try testing.expect(bent.height() < 0.1 * country_hoist and bent.top > hook_drop + country_hoist);
+    for (0..40) |_| actor.update(.{ .flag = flown }, overhead, overhead_place, frame, options);
+    actor.build(&mesh, .{ .flag = flown }, overhead, options);
+    try testing.expect(mesh.vertices.items.len > bare);
+    const none = flown.without(.country);
+    actor.update(.{ .flag = none }, overhead, overhead_place, frame, options);
+    try testing.expect(flies(&actor, "land"));
+    for (0..31) |_| actor.update(.{ .flag = none }, overhead, overhead_place, frame, options);
+    try testing.expect(!flies(&actor, "land"));
+    actor.build(&mesh, .{ .flag = none }, overhead, options);
+    try testing.expectEqual(bare, mesh.vertices.items.len);
 }
 
 test "the boat grows under the pole as the pole goes afloat, and is gone ashore" {
