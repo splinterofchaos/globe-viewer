@@ -1677,7 +1677,7 @@ out vec4 frag_color;
 
 // The share of the light on its far side that a sheet of cloth or paper
 // passes to the near one.
-#define SHEET_TRANSMITTANCE 0.6
+#define SHEET_TRANSMITTANCE 0.3
 // The height of the highlight's lobe on what is wholly glossy, as a
 // multiple of the lamp's light, and the binary logarithms of the lobe's
 // exponent on what is matte and on what is wholly glossy.
@@ -1696,11 +1696,20 @@ void main() {
     vec3 normal = normalize(surface_normal);
     if (dot(normal, cursor_toward_eye.xyz) < 0.0) normal = -normal;
     float facing = dot(normal, cursor_light_toward.xyz);
-    // A sheet lit from behind lets some of the light through: the cloth
+    // A sheet lets some of the light on its far side through: the cloth
     // (whatever is textured) and paper (uv of -2).
     bool sheet = textured || uv.x < -1.5;
-    float direct = facing > 0.0 ? facing : (sheet ? -SHEET_TRANSMITTANCE * facing : 0.0);
-    vec3 lit = AMBIENT_COLOR * cursor_light_toward.w + vec3(cursor_room_up.w * overhead_light(normal, cursor_room_up.xyz)) + cursor_lamp_color.rgb * mix(direct, 1.0, LAMP_BOUNCE);
+    vec3 lit = AMBIENT_COLOR * cursor_light_toward.w + vec3(cursor_room_up.w * overhead_light(normal, cursor_room_up.xyz)) + cursor_lamp_color.rgb * mix(max(facing, 0.0), 1.0, LAMP_BOUNCE);
+    // The far side of a sheet has the room's light and the lamp's as the
+    // near side has, and passes a share of it. On its way through
+    // the light is dyed by the sheet once more, so what comes through is
+    // of a stronger colour than what is thrown back.
+    vec3 passed = vec3(0.0);
+    if (sheet) {
+        vec3 beyond = AMBIENT_COLOR * cursor_light_toward.w + vec3(cursor_room_up.w * overhead_light(-normal, cursor_room_up.xyz)) + cursor_lamp_color.rgb * mix(max(-facing, 0.0), 1.0, LAMP_BOUNCE);
+        vec3 dye = paint.rgb / max(max(paint.r, paint.g), max(paint.b, 1e-3));
+        passed = SHEET_TRANSMITTANCE * beyond * dye;
+    }
     // What is neither cloth nor paper has its gloss in uv.y, from 0,
     // matte, to 1: the lamp's highlight on it (Blinn-Phong), the brighter
     // and the narrower the glossier it is. The model is seen from one
@@ -1711,7 +1720,7 @@ void main() {
         vec3 halfway = normalize(cursor_light_toward.xyz + cursor_toward_eye.xyz);
         highlight = cursor_lamp_color.rgb * (GLOSS_HEIGHT * gloss * pow(max(dot(normal, halfway), 0.0), exp2(mix(GLOSS_EXPONENTS.x, GLOSS_EXPONENTS.y, gloss))));
     }
-    frag_color = vec4(tone(paint.rgb * lit + highlight, cursor_look), paint.a);
+    frag_color = vec4(tone(paint.rgb * (lit + passed) + highlight, cursor_look), paint.a);
 }
 @end
 
