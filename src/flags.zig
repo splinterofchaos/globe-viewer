@@ -51,7 +51,7 @@ pub const Store = struct {
 
     /// Null where there is no sheet to be had (texture.Sheet).
     pub fn init(gpa: Allocator, io: std.Io, assets_dir: []const u8, direct3d: anytype) ?Store {
-        const sheet = texture.Sheet.init(direct3d, .{ slot_size[0], slot_size[1] * slots }, num_levels) orelse return null;
+        const sheet = texture.Sheet.init(direct3d, .{ slot_size[0], slot_size[1] * slots }, slot_size[1], num_levels) orelse return null;
         return .{ .gpa = gpa, .io = io, .assets_dir = assets_dir, .sheet = sheet };
     }
 

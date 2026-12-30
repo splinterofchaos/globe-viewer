@@ -421,45 +421,71 @@ pub const Upload = struct {
 
 /// A texture of RGBA pixels that is written a band of rows at a time while
 /// it is in use, every level of the band at once: the sheet of flags
-/// (flags.zig). Only Direct3D is asked this way; elsewhere `init` gives
-/// null. Main thread only.
+/// (flags.zig). Direct3D is asked itself; without it (Vulkan) a band
+/// goes into a staging buffer, which sokol copies from with the frame's
+/// own commands, one band a frame. Main thread only, and outside passes.
 pub const Sheet = struct {
-    native: *anyopaque,
-    context: *const anyopaque,
+    /// Direct3D's texture and its context; null without Direct3D.
+    native: ?struct { texture: *anyopaque, context: *const anyopaque },
+    /// What a band is copied from, and the frame it was last written in;
+    /// without Direct3D only.
+    staged: sg.Buffer = .{},
+    staged_in: ?u32 = null,
     texture: Texture,
 
-    pub fn init(direct3d: anytype, size: [2]u32, num_levels: u32) ?Sheet {
-        if (builtin.os.tag != .windows) return null;
-        const device = direct3d.device orelse return null;
-        const context = direct3d.device_context orelse return null;
-        const native = globe_d3d11_texture(device, 28, size[0], size[1], num_levels, 1) orelse return null; // DXGI_FORMAT_R8G8B8A8_UNORM
-        const image = sg.makeImage(.{
+    /// `band` is the most rows that are written at once.
+    pub fn init(direct3d: anytype, size: [2]u32, band: u32, num_levels: u32) ?Sheet {
+        var desc: sg.ImageDesc = .{
             .width = @intCast(size[0]),
             .height = @intCast(size[1]),
             .num_mipmaps = @intCast(num_levels),
             .pixel_format = .RGBA8,
-            .d3d11_texture = native,
-        });
-        return .{
-            .native = native,
-            .context = context,
-            .texture = .{ .image = image, .view = sg.makeView(.{ .texture = .{ .image = image } }), .width = size[0], .height = size[1] },
         };
+        var sheet: Sheet = .{ .native = null, .texture = undefined };
+        if (builtin.os.tag == .windows and direct3d.device != null) {
+            const context = direct3d.device_context orelse return null;
+            const native = globe_d3d11_texture(direct3d.device.?, 28, size[0], size[1], num_levels, 1) orelse return null; // DXGI_FORMAT_R8G8B8A8_UNORM
+            desc.d3d11_texture = native;
+            sheet.native = .{ .texture = native, .context = context };
+        } else {
+            desc.usage = .{ .copy_dst = true };
+            // A chain of levels is at most a third longer than its first.
+            sheet.staged = sg.makeBuffer(.{ .usage = .{ .staging_buffer = true, .write_transient = true, .copy_src = true }, .size = size[0] * band * 4 * 4 / 3 });
+        }
+        const image = sg.makeImage(desc);
+        sheet.texture = .{ .image = image, .view = sg.makeView(.{ .texture = .{ .image = image } }), .width = size[0], .height = size[1] };
+        return sheet;
     }
 
     pub fn deinit(sheet: Sheet) void {
         sheet.texture.deinit();
-        globe_d3d11_release(sheet.native);
+        if (sheet.native) |native| globe_d3d11_release(native.texture) else sg.destroyBuffer(sheet.staged);
     }
 
     /// Replaces the rows from `top` down with a band's, which is as wide
     /// as the sheet, in the first `num_levels` levels of both. False if
     /// the band could not be taken this frame.
-    pub fn write(sheet: Sheet, top: u32, band: mipmap.Chain(u8), num_levels: u32) bool {
+    pub fn write(sheet: *Sheet, top: u32, band: mipmap.Chain(u8), num_levels: u32) bool {
+        // The last frame that was finished: sokol counts the one in hand
+        // only as it ends.
+        const frame = sg.queryStats().prev_frame.frame_index;
+        if (sheet.native == null) {
+            if (sheet.staged_in == frame) return false;
+            sheet.staged_in = frame;
+            const last = band.level(num_levels - 1);
+            const end = @intFromPtr(last.pixels.ptr) + last.pixels.len - @intFromPtr(band.pixels.ptr);
+            sg.writeBufferTransient(.{ .src = .{ .data = sg.asRange(band.pixels[0..end]) }, .dst = .{ .buffer = sheet.staged } });
+        }
         for (0..num_levels) |index| {
             const level = band.level(@intCast(index));
             const from = top >> @intCast(index);
-            globe_d3d11_write_rows(sheet.context, sheet.native, @intCast(index), from, from + level.size[1], level.size[0], level.pixels.ptr, level.size[0] * 4);
+            if (sheet.native) |native| {
+                globe_d3d11_write_rows(native.context, native.texture, @intCast(index), from, from + level.size[1], level.size[0], level.pixels.ptr, level.size[0] * 4);
+            } else sg.copyBufferToImage(.{
+                .src = .{ .buffer = sheet.staged, .offset = @intFromPtr(level.pixels.ptr) - @intFromPtr(band.pixels.ptr), .bytes_per_row = @intCast(level.size[0] * 4), .bytes_per_slice = @intCast(level.pixels.len) },
+                .dst = .{ .image = sheet.texture.image, .mip_level = @intCast(index), .y = @intCast(from) },
+                .size = .{ .width = @intCast(level.size[0]), .height = @intCast(level.size[1]), .num_slices = 1 },
+            });
         }
         return true;
     }
