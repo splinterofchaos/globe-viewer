@@ -193,6 +193,9 @@ const App = struct {
     /// Whether that flight is the one the app opens with. The cities wait
     /// for it to land: keeping their names off the countries' costs most
     /// with the whole globe in view, which is the middle of this flight.
+    /// So do the cursor's model and its flags, and the globe takes no
+    /// input until then: nothing turns it, zooms it, enters a country or
+    /// sends it elsewhere, so the flight ends where it set out for.
     arriving: bool = false,
 
     /// Country names. `countries` are the outlines and medial axes the
@@ -1042,7 +1045,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             app.pressed_at = null;
             if (overMenu()) {
                 app.input.pressed = true;
-            } else {
+            } else if (!app.arriving) {
                 app.pressed_at = app.mouse;
                 app.grabbed = app.camera.pick(cursor().?, aspect());
                 app.drag_velocity = .{};
@@ -1053,10 +1056,10 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         } else if (event.mouse_button == .RIGHT) {
             // A right click on the globe leaves the country that was entered.
             app.mouse = .{ event.mouse_x, event.mouse_y };
-            if (!overMenu()) app.entered = null;
+            if (!overMenu() and !app.arriving) app.entered = null;
         } else if (event.mouse_button == .MIDDLE) {
             app.mouse = .{ event.mouse_x, event.mouse_y };
-            if (!overMenu()) {
+            if (!overMenu() and !app.arriving) {
                 app.tilting = .{ .from = app.mouse.?, .last = app.mouse.? };
                 app.spin = .{ 0, 0 };
                 callOffFlight();
@@ -1103,7 +1106,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
         },
         .MOUSE_SCROLL => if (overMenu()) {
             app.input.wheel += event.scroll_y;
-        } else {
+        } else if (!app.arriving) {
             app.target_altitude = std.math.clamp(
                 app.target_altitude * std.math.pow(f64, zoom_per_notch, event.scroll_y * app.settings.config.zoom_speed),
                 closestAltitude(),
@@ -1227,7 +1230,7 @@ fn globeKey(event: sapp.Event) void {
             .B => if (!with_ctrl_or_alt) flip(&app.settings.render.borders),
             .T => if (!with_ctrl_or_alt) flip(&app.settings.render.terrain_lighting),
             // Sets the view straight: from above, north up.
-            ._0 => if (!with_ctrl_or_alt) {
+            ._0 => if (!with_ctrl_or_alt and !app.arriving) {
                 callOffFlight();
                 app.camera.tilt = 0;
                 app.camera.heading = 0;
@@ -1631,6 +1634,13 @@ fn wantedCursor() CursorLook {
 const crab_delay = 0.1;
 
 fn syncCursor(dt: f64) ?renderer_zig.Cursor {
+    // On the opening flight the globe is not to be pointed at yet: the
+    // mouse is the system's, and no flag is chosen (`prefetchFlags`).
+    if (app.arriving) {
+        sapp.showMouse(true);
+        app.cursor_actor.forget();
+        return null;
+    }
     const wanted = wantedCursor();
     if (std.meta.eql(wanted, app.cursor_look)) {
         app.cursor_look_awaited = 0;
@@ -1877,7 +1887,7 @@ fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
         var pinned: [most + 1]cursor_model.Name = undefined;
         for (files[0..count], pinned[0..count]) |file, *name| name.* = file.name;
         pinned[count] = home.file.name;
-        const here = cursorLonLat(cursor()) orelse [2]f64{ 0, 0 };
+        const here = cursorLonLat(app.camera, cursor()) orelse [2]f64{ 0, 0 };
         var flags: cursor_model.Flags = .{};
         var any = false;
         for (files[0..count], flown_as[0..count]) |file, role| {
@@ -1919,22 +1929,28 @@ fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
 
 /// Where on the globe a place of the window is, in degrees; `at` is as
 /// `cursor` gives it.
-fn cursorLonLat(at: ?[2]f64) ?[2]f64 {
-    const point = app.camera.pick(at orelse return null, aspect()) orelse return null;
+fn cursorLonLat(camera: Camera, at: ?[2]f64) ?[2]f64 {
+    const point = camera.pick(at orelse return null, aspect()) orelse return null;
     return camera_zig.toLonLatDegrees(point);
 }
 
 /// Has the flags that the cursor may soon be flying put on the GPU ahead
 /// of that (flags.zig): those of the countries, and of the regions of
 /// the country that has been entered, under the cursor, close around it,
-/// and where it will be shortly if it goes on as it is going. Every
-/// frame, outside passes.
+/// and where it will be shortly if it goes on as it is going. On the
+/// opening flight, only the flag of where the mouse will be as it ends.
+/// Every frame, outside passes.
 fn prefetchFlags(dt: f64) void {
     const store = &(app.flag_store orelse return);
     const at = cursor();
     defer app.flag_cursor_before = at;
     if (!app.settings.cursor.model) return;
-    const here = cursorLonLat(at) orelse return;
+    // The opening flight takes no input, so where it ends is known from
+    // its start: the one flag got ready meanwhile is that of the place
+    // the mouse will be on then, not of what passes under it on the way.
+    const landing = if (app.arriving) app.flight else null;
+    const camera = if (landing) |flight| flight.to else app.camera;
+    const here = cursorLonLat(camera, at) orelse return;
     const before = app.flag_cursor_before orelse at.?;
     // A window's height is 2: the places around the cursor are some
     // twenty pixels from it, and those ahead are where it is in these
@@ -1948,11 +1964,14 @@ fn prefetchFlags(dt: f64) void {
         const frames = if (dt > 0) seconds / dt else 0;
         place.* = .{ x + (x - before[0]) * frames, y + (y - before[1]) * frames };
     }
-    var wanted: [places.len * 2]flags_zig.Wanted = undefined;
-    var count: usize = 0;
+    // The home's flag too, which a boat flies wherever there is water.
+    const home = homeFlag().file;
+    var wanted: [places.len * 2 + 1]flags_zig.Wanted = undefined;
+    wanted[0] = .{ .name = home.name, .near = here };
+    var count: usize = @intFromBool(home.path().len > 0);
     const world = app.meshes[1].world;
-    for (places) |place| {
-        const lon_lat = cursorLonLat(place) orelse continue;
+    for (places[0..if (landing != null) 1 else places.len]) |place| {
+        const lon_lat = cursorLonLat(camera, place) orelse continue;
         const hit = picking.pickCountry(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse continue;
         const code = world.features[hit.feature].code;
         for ([_]FlagFile{ .country(std.mem.sliceTo(&code, 0)), .region(regionItem(code, lon_lat)) }) |file| {
@@ -1963,7 +1982,7 @@ fn prefetchFlags(dt: f64) void {
     }
     var pinned: [cursor_model.most_flags + 1]cursor_model.Name = undefined;
     const held = app.cursor_actor.onHalyard(pinned[0..cursor_model.most_flags]).len;
-    pinned[held] = homeFlag().file.name;
+    pinned[held] = home.name;
     store.update(wanted[0..count], here, pinned[0 .. held + 1]);
 }
 
@@ -2117,6 +2136,7 @@ fn countryOf(place: places_zig.Place) ?[4]u8 {
 
 /// Sets the camera off toward a place that was searched for.
 fn flyTo(place: places_zig.Place) void {
+    if (app.arriving) return;
     const search = app.settings.search;
     app.entered = countryOf(place);
     var destination: Camera = undefined;
@@ -2202,7 +2222,7 @@ fn update(dt: f64) void {
     const turn_east = @as(f64, @floatFromInt(@intFromBool(app.turning[1]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[0])));
     const turn_north = @as(f64, @floatFromInt(@intFromBool(app.turning[2]))) - @as(f64, @floatFromInt(@intFromBool(app.turning[3])));
     const globe_has_keys = !app.search.focused and !app.sources.open and app.menu.number_entry.editing == null and !app.menu.overlay.typing() and !app.menu.query.focused;
-    if (globe_has_keys and app.grabbed == null and (turn_east != 0 or turn_north != 0)) {
+    if (globe_has_keys and !app.arriving and app.grabbed == null and (turn_east != 0 or turn_north != 0)) {
         callOffFlight();
         app.spin = .{ 0, 0 };
         app.zoom_anchor = null;
