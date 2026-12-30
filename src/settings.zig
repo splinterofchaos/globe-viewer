@@ -358,7 +358,7 @@ pub const Settings = struct {
         /// How much longer the halyard is than the straight line from the
         /// top of the pole to the cleat, as a share of the hoist's length
         /// of a country's flag.
-        halyard_slack: f64 = 0,
+        halyard_slack: f64 = 0.0025,
         /// How far up the pole the halyard's cleat is, as a share of the
         /// pole.
         cleat_height: f64 = 0.1,
