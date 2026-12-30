@@ -64,8 +64,8 @@ COMMONS = "https://commons.wikimedia.org/w/api.php"
 # One of the widths Commons renders at. The app draws a flag some 40 pixels
 # wide, more on a high-DPI display, and scales this down to that.
 WIDTH = 250
-ITEMS_PER_REQUEST = 25
-USER_AGENT = "flag-fetch/1.0"
+# The most that either API gives a client that is not logged in.
+ITEMS_PER_REQUEST = 50
 # Flags named here and not by Wikidata: {file's name in assets/flags:
 # (what it is the flag of, its file on Commons)}.
 CHOSEN = {"EARTH": ("Earth", "International Flag of Planet Earth.svg")}
@@ -73,7 +73,7 @@ CHOSEN = {"EARTH": ("Earth", "International Flag of Planet Earth.svg")}
 
 def download(address):
     """The bytes at an address."""
-    return fetch(address, USER_AGENT)
+    return fetch(address)
 
 
 def api(endpoint, **parameters):
@@ -81,7 +81,7 @@ def api(endpoint, **parameters):
     percent-encoded here: file names are not all ASCII, and a command line
     on Windows does not carry every character."""
     body = urllib.parse.urlencode({"format": "json", "formatversion": "2", **parameters}).encode("ascii")
-    return json.loads(fetch(endpoint, USER_AGENT, ["--data-binary", "@-"], body=body).decode("utf-8"))
+    return json.loads(fetch(endpoint, ["--data-binary", "@-"], body=body).decode("utf-8"))
 
 
 def batches(items):

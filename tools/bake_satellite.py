@@ -54,8 +54,6 @@ TILES_OUTPUT = "assets/satellite_tiles.bin"
 TILE = 720
 GUTTER = 8
 TILE_QUALITY = 92
-# Wikimedia asks automated clients to say what they are.
-USER_AGENT = "globe-viewer-satellite-fetch/1.0"
 
 
 def fetch(address, path):
@@ -65,7 +63,7 @@ def fetch(address, path):
     print(f"downloading the satellite picture, a third of a gigabyte: {address}")
     # Written under another name first, so that a download cut short is
     # never mistaken for a finished one.
-    download.fetch(address, USER_AGENT, ["--output", path + ".part"], progress=True)
+    download.fetch(address, ["--output", path + ".part"], progress=True)
     os.replace(path + ".part", path)
 
 

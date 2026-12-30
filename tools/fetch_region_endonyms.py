@@ -68,9 +68,6 @@ ENDPOINT = "https://www.wikidata.org/w/api.php"
 # The most that `wbgetentities` gives a client that is not logged in.
 ITEMS_PER_REQUEST = 50
 SECONDS_BETWEEN_REQUESTS = 1.0
-# Names the tool and nothing else. Wikimedia turns away a client that names
-# only its HTTP library ("curl", "python-requests") after a few queries.
-USER_AGENT = "region-endonym-fetch/1.0"
 
 # The language of a country whose name on the map does not settle it (see
 # the top of the file), as a Wikimedia language code. "en" is a country
@@ -118,7 +115,7 @@ def read_regions():
 def ask(query):
     """Wikidata's answer to one query of its API, as the bytes of a JSON
     document with entities."""
-    answer = download.fetch(ENDPOINT, USER_AGENT, ["--data", query])
+    answer = download.fetch(ENDPOINT, ["--data", query])
     if "entities" not in json.loads(answer):
         raise SystemExit("Wikidata answered without entities: " + answer.decode("utf8", "replace")[:500])
     return answer

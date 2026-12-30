@@ -56,7 +56,7 @@ def entities(ids, properties):
     for start in range(0, len(ids), ITEMS_PER_REQUEST):
         query = ["--get", "--data", "action=wbgetentities&format=json&props=" + properties]
         query += ["--data-urlencode", "ids=" + "|".join(ids[start : start + ITEMS_PER_REQUEST])]
-        yield from json.loads(download.fetch(ENDPOINT, "endonym-check/1.0", query))["entities"].values()
+        yield from json.loads(download.fetch(ENDPOINT, query))["entities"].values()
 
 
 def fetch(items):
