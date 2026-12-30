@@ -8,6 +8,7 @@
 //!   camera.zig     orbit camera and the "grab the globe" maths
 //!   picking.zig    which country/sea/lake is at a longitude/latitude
 //!   renderer.zig   all drawing (shaders are in shaders.glsl)
+//!   flags.zig      the flags the cursor may soon fly, on the GPU ahead of that
 //!   texture.zig    images and the height map as GPU textures (with
 //!                  mipmap.zig, for cast shadows highest_ground.zig, and
 //!                  for the ground's roughness slope_variance.zig)
@@ -49,6 +50,7 @@ const math = @import("math.zig");
 const obj_model = @import("obj_model.zig");
 const camera_zig = @import("camera.zig");
 const picking = @import("picking.zig");
+const flags_zig = @import("flags.zig");
 const renderer_zig = @import("renderer.zig");
 const texture = @import("texture.zig");
 const heights_file_zig = @import("heights_file.zig");
@@ -211,6 +213,11 @@ const App = struct {
     cursor_host: [4]u8 = @splat(0),
     /// The home's flag, decoded; see `homeFlag`.
     cursor_home_flag: ?HomeFlag = null,
+    /// The flags that are on the GPU ahead of their being flown; null
+    /// where there is no keeping them so. See `prefetchFlags`.
+    flag_store: ?flags_zig.Store = null,
+    /// Where the cursor was a frame ago, as `cursor` gives it.
+    flag_cursor_before: ?[2]f64 = null,
     fallback_fonts: []const []const u8 = &.{},
     name_font: ?SdfFont = null,
     name_font_name: []const u8 = "",
@@ -418,6 +425,7 @@ fn start() !void {
     } else |_| {}
 
     app.renderer = try Renderer.init(app.gpa);
+    app.flag_store = .init(app.gpa, app.io, app.assets_dir, sapp.getEnvironment().d3d11);
     app.cursor_mesh = try .init(app.gpa);
 
     inline for (.{ "world_50m.bin", "world_10m.bin" }, &app.meshes) |file_name, *mesh| {
@@ -973,6 +981,7 @@ fn onCleanup() callconv(.c) void {
     saveSettings();
     // Glyphs that came later (regions' names, another display name) are kept too.
     app.region_names.stop();
+    if (app.flag_store) |*store| store.deinit();
     if (app.names_thread == null) if (app.name_font) |*font| font.save();
     sg.shutdown();
 }
@@ -1432,6 +1441,7 @@ fn onFrame() callconv(.c) void {
     syncSatellite();
     syncSatelliteTiles();
     syncHeightTiles();
+    prefetchFlags(dt);
     syncMapImage();
     update(dt);
     if (app.flight == null) app.arriving = false;
@@ -1830,8 +1840,8 @@ const FlagFile = struct {
     /// Whether there is such a file in the assets.
     fn readable(file: *const FlagFile) bool {
         if (file.path().len == 0) return false;
-        const bytes = readAsset(file.path()) catch return false;
-        app.gpa.free(bytes);
+        const opened = openAsset(file.path()) catch return false;
+        opened.close(app.io);
         return true;
     }
 };
@@ -1861,8 +1871,28 @@ fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
         files[count] = .{ .name = name };
         count += 1;
     }
-    // The home's flag is the kept picture, which is not freed here.
     const home = homeFlag();
+    // From the sheet, where every one of them is there or can be put there.
+    if (app.flag_store) |*store| sheet: {
+        var pinned: [most + 1]cursor_model.Name = undefined;
+        for (files[0..count], pinned[0..count]) |file, *name| name.* = file.name;
+        pinned[count] = home.file.name;
+        const here = cursorLonLat(cursor()) orelse [2]f64{ 0, 0 };
+        var flags: cursor_model.Flags = .{};
+        var any = false;
+        for (files[0..count], flown_as[0..count]) |file, role| {
+            const picture = store.fetch(file.name, here, pinned[0 .. count + 1]) catch |err| switch (err) {
+                error.TooLarge, error.Busy => break :sheet,
+                else => continue, // no flag
+            };
+            flags = if (role) |as| flags.with(as, picture) else flags.keeping(picture);
+            any = true;
+        }
+        if (!any) break :sheet;
+        app.renderer.showCursorSheet(store.sheet.texture);
+        return flags;
+    }
+    // The home's flag is the kept picture, which is not freed here.
     var pixels: [most]?texture.Pixels = @splat(null);
     var kept: [most]bool = @splat(false);
     defer for (pixels, kept) |held, borrowed| if (held) |flag| if (!borrowed) flag.deinit(app.gpa);
@@ -1885,6 +1915,56 @@ fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
     }
     app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
     return null;
+}
+
+/// Where on the globe a place of the window is, in degrees; `at` is as
+/// `cursor` gives it.
+fn cursorLonLat(at: ?[2]f64) ?[2]f64 {
+    const point = app.camera.pick(at orelse return null, aspect()) orelse return null;
+    return camera_zig.toLonLatDegrees(point);
+}
+
+/// Has the flags that the cursor may soon be flying put on the GPU ahead
+/// of that (flags.zig): those of the countries, and of the regions of
+/// the country that has been entered, under the cursor, close around it,
+/// and where it will be shortly if it goes on as it is going. Every
+/// frame, outside passes.
+fn prefetchFlags(dt: f64) void {
+    const store = &(app.flag_store orelse return);
+    const at = cursor();
+    defer app.flag_cursor_before = at;
+    if (!app.settings.cursor.model) return;
+    const here = cursorLonLat(at) orelse return;
+    const before = app.flag_cursor_before orelse at.?;
+    // A window's height is 2: the places around the cursor are some
+    // twenty pixels from it, and those ahead are where it is in these
+    // fractions of a second.
+    const around = 0.05;
+    const ahead = [_]f64{ 0.1, 0.25, 0.5 };
+    const x, const y = at.?;
+    var places: [5 + ahead.len][2]f64 = undefined;
+    places[0..5].* = .{ .{ x, y }, .{ x + around, y }, .{ x - around, y }, .{ x, y + around }, .{ x, y - around } };
+    for (ahead, places[5..]) |seconds, *place| {
+        const frames = if (dt > 0) seconds / dt else 0;
+        place.* = .{ x + (x - before[0]) * frames, y + (y - before[1]) * frames };
+    }
+    var wanted: [places.len * 2]flags_zig.Wanted = undefined;
+    var count: usize = 0;
+    const world = app.meshes[1].world;
+    for (places) |place| {
+        const lon_lat = cursorLonLat(place) orelse continue;
+        const hit = picking.pickCountry(world, @floatCast(lon_lat[0]), @floatCast(lon_lat[1])) orelse continue;
+        const code = world.features[hit.feature].code;
+        for ([_]FlagFile{ .country(std.mem.sliceTo(&code, 0)), .region(regionItem(code, lon_lat)) }) |file| {
+            if (file.path().len == 0) continue;
+            wanted[count] = .{ .name = file.name, .near = lon_lat };
+            count += 1;
+        }
+    }
+    var pinned: [cursor_model.most_flags + 1]cursor_model.Name = undefined;
+    const held = app.cursor_actor.onHalyard(pinned[0..cursor_model.most_flags]).len;
+    pinned[held] = homeFlag().file.name;
+    store.update(wanted[0..count], here, pinned[0 .. held + 1]);
 }
 
 /// The "home_country" setting as the name of a flag's file: its letters,

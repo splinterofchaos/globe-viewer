@@ -418,3 +418,49 @@ pub const Upload = struct {
         }));
     }
 };
+
+/// A texture of RGBA pixels that is written a band of rows at a time while
+/// it is in use, every level of the band at once: the sheet of flags
+/// (flags.zig). Only Direct3D is asked this way; elsewhere `init` gives
+/// null. Main thread only.
+pub const Sheet = struct {
+    native: *anyopaque,
+    context: *const anyopaque,
+    texture: Texture,
+
+    pub fn init(direct3d: anytype, size: [2]u32, num_levels: u32) ?Sheet {
+        if (builtin.os.tag != .windows) return null;
+        const device = direct3d.device orelse return null;
+        const context = direct3d.device_context orelse return null;
+        const native = globe_d3d11_texture(device, 28, size[0], size[1], num_levels, 1) orelse return null; // DXGI_FORMAT_R8G8B8A8_UNORM
+        const image = sg.makeImage(.{
+            .width = @intCast(size[0]),
+            .height = @intCast(size[1]),
+            .num_mipmaps = @intCast(num_levels),
+            .pixel_format = .RGBA8,
+            .d3d11_texture = native,
+        });
+        return .{
+            .native = native,
+            .context = context,
+            .texture = .{ .image = image, .view = sg.makeView(.{ .texture = .{ .image = image } }), .width = size[0], .height = size[1] },
+        };
+    }
+
+    pub fn deinit(sheet: Sheet) void {
+        sheet.texture.deinit();
+        globe_d3d11_release(sheet.native);
+    }
+
+    /// Replaces the rows from `top` down with a band's, which is as wide
+    /// as the sheet, in the first `num_levels` levels of both. False if
+    /// the band could not be taken this frame.
+    pub fn write(sheet: Sheet, top: u32, band: mipmap.Chain(u8), num_levels: u32) bool {
+        for (0..num_levels) |index| {
+            const level = band.level(@intCast(index));
+            const from = top >> @intCast(index);
+            globe_d3d11_write_rows(sheet.context, sheet.native, @intCast(index), from, from + level.size[1], level.size[0], level.pixels.ptr, level.size[0] * 4);
+        }
+        return true;
+    }
+};

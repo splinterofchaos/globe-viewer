@@ -467,6 +467,8 @@ pub const Renderer = struct {
     /// The texture of the cursor's model: a flag, or the system cursor's
     /// silhouette in its alpha channel. See `setCursorPicture`.
     cursor_picture: ?texture.Texture = null,
+    /// Whether that texture is another's to free: see `showCursorSheet`.
+    cursor_picture_lent: bool = false,
     cursor_sampler: sg.Sampler,
     /// The cursor as the lamp sees it; see cursor_light() in shaders.glsl.
     shadow_map: struct {
@@ -662,9 +664,18 @@ pub const Renderer = struct {
     /// Replaces the texture of the cursor's model: `rgba` has straight
     /// alpha and is `size` pixels; null for a model that has no texture.
     pub fn setCursorPicture(r: *Renderer, gpa: Allocator, rgba: ?[]const u8, size: [2]u32) !void {
-        if (r.cursor_picture) |old| old.deinit();
+        if (r.cursor_picture) |old| if (!r.cursor_picture_lent) old.deinit();
         r.cursor_picture = null;
+        r.cursor_picture_lent = false;
         if (rgba) |pixels| r.cursor_picture = try texture.fromPixels(gpa, pixels, size, .rgba);
+    }
+
+    /// Has the cursor's model drawn with a texture that the caller keeps:
+    /// the sheet of flags (flags.zig).
+    pub fn showCursorSheet(r: *Renderer, sheet: texture.Texture) void {
+        r.setCursorPicture(undefined, null, .{ 0, 0 }) catch unreachable;
+        r.cursor_picture = sheet;
+        r.cursor_picture_lent = true;
     }
 
     /// Draws the first `count` vertices of the cursor's model into the
