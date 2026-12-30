@@ -7,6 +7,10 @@ zig-pkg/
 # the next build makes it again. What is kept is in static_assets.
 assets/
 
+# The clone and the Zig cache of tools/clean-repo-timing-test.sh.
+copycopy/
+copycopy-cache/
+
 # Blender's backup of a model's file, and Paint's file of the icon's layers.
 *.blend1
 *.paint
