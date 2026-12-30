@@ -65,6 +65,13 @@ pub const Vertex = extern struct {
     pub const untextured = [2]f32{ -1, -1 };
     pub const paper = [2]f32{ -2, -2 };
 
+    /// The `uv` of what is untextured and glossy: `gloss` is from 0,
+    /// matte, to 1, and the glossier the brighter and the narrower the
+    /// highlight of the lamp on it (`cursor_fs` in shaders.glsl).
+    pub fn glossy(gloss: f64) [2]f32 {
+        return .{ -1, @floatCast(std.math.clamp(gloss, 0, 1)) };
+    }
+
     fn at(vertex: Vertex) Vec3 {
         return .{ vertex.position[0], vertex.position[1], vertex.position[2] };
     }
@@ -151,6 +158,9 @@ pub const Mesh = struct {
     /// model is sunk in it (`surface_from`).
     vertices: std.ArrayList(Vertex) = .empty,
     pose: Pose = .{},
+    /// How glossy the tubes and the ellipsoids that are added are
+    /// (`Vertex.glossy`).
+    gloss: f64 = 0,
     /// Where in `vertices` the map's surface begins, if the model has one:
     /// the water about the boat's hull. It is an occluder, not part of the
     /// model: the renderer draws it to the depth buffer alone, before the
@@ -190,6 +200,7 @@ pub const Mesh = struct {
     fn clear(mesh: *Mesh) void {
         mesh.vertices.clearRetainingCapacity();
         mesh.pose = .{};
+        mesh.gloss = 0;
         mesh.surface_from = null;
     }
 
@@ -224,7 +235,7 @@ pub const Mesh = struct {
         const axis = math.normalize(to - from);
         const u = alongSurface(axis, if (@abs(axis[2]) < 0.9) .{ 0, 0, 1 } else .{ 1, 0, 0 });
         const v = math.cross(axis, u);
-        const plain: [3][2]f32 = @splat(Vertex.untextured);
+        const plain: [3][2]f32 = @splat(Vertex.glossy(mesh.gloss));
         for (0..sides) |side| {
             var out: [2]Vec3 = undefined;
             for (&out, 0..) |*direction, k| {
@@ -265,7 +276,7 @@ pub const Mesh = struct {
     fn ellipsoid(mesh: *Mesh, centre: Vec3, radii: Vec3, color: Color) void {
         const stacks = 6;
         const slices = 10;
-        const plain: [3][2]f32 = @splat(Vertex.untextured);
+        const plain: [3][2]f32 = @splat(Vertex.glossy(mesh.gloss));
         const corner = struct {
             fn at(c: Vec3, r: Vec3, stack: usize, slice: usize) [2]Vec3 {
                 const polar = std.math.pi * @as(f64, @floatFromInt(stack)) / stacks;
@@ -810,6 +821,10 @@ fn encoded(linear: [3]f32) Color {
     return color;
 }
 const finial_color: Color = .{ 237, 194, 77, 255 };
+/// How glossy the built pole's paint is and the finial's gilding
+/// (`Vertex.glossy`). A model's pole is as glossy as its materials are.
+const pole_gloss = 0.5;
+const finial_gloss = 0.85;
 
 /// Pixels a second, and a second squared.
 const wind_speed = 10.0;
@@ -1438,7 +1453,7 @@ pub const Actor = struct {
                     for (model.triangles, 0..) |triangle, nth| {
                         if (!finial) if (bolt) |part| if (nth >= part.first and nth < part.first + part.count) continue;
                         if (@max(triangle.positions[0][2], triangle.positions[1][2], triangle.positions[2][2]) * metre < hidden) continue;
-                        mesh.smoothTriangle(triangle.positions, triangle.normals, @splat(Vertex.untextured), if (triangle.color) |paint| encoded(paint) else pole_color);
+                        mesh.smoothTriangle(triangle.positions, triangle.normals, @splat(Vertex.glossy(triangle.gloss)), if (triangle.color) |paint| encoded(paint) else pole_color);
                     }
                     // The spans of halyard that carry no flag, as the
                     // model has them. The rope's width is in the cursor's
@@ -1458,14 +1473,19 @@ pub const Actor = struct {
                         if (std.math.isFinite(foot[0] + foot[1] + foot[2])) {
                             const side = math.cross(flag.halyard_side, flag.pole);
                             const place = math.scale(math.scale(side, foot[0]) + math.scale(flag.halyard_side, foot[1]) + math.scale(flag.pole, foot[2]), metre);
+                            mesh.gloss = finial_gloss;
                             mesh.ellipsoid(place + math.scale(flag.pole, pole.finial), @splat(pole.finial), finial_color);
+                            mesh.gloss = 0;
                         }
                     };
                 } else {
                     const shoulder = math.scale(flag.pole, pole.shoulder);
+                    mesh.gloss = pole_gloss;
                     if (pole.shoulder > 0) mesh.tube(.{ 0, 0, 0 }, shoulder, pole.radius, pole.radius, 32, pole_color);
                     if (pole.length > pole.shoulder) mesh.tube(shoulder, math.scale(flag.pole, pole.length), pole.radius, pole.top_radius, 32, pole_color);
+                    mesh.gloss = finial_gloss;
                     if (options.finial) mesh.ellipsoid(math.scale(flag.pole, pole.length + 0.7 * pole.finial), @splat(pole.finial), finial_color);
+                    mesh.gloss = 0;
                 }
                 // The fall that carries the flags is one line, from its
                 // origin to the cleat. Its particles are near enough to

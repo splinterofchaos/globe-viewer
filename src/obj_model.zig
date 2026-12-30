@@ -31,6 +31,9 @@ pub const Triangle = struct {
     /// blue from 0 to 1, linear. Null for a face with no material, or with
     /// one that the MTL file does not have.
     color: ?[3]f32 = null,
+    /// How glossy its material is, 0 to 1 (`Material.gloss`); 0 for a face
+    /// with no material.
+    gloss: f32 = 0,
     /// A ball that it is all within: the mean of its corners, and how far
     /// the farthest of them is from that.
     centre: Vec3 = .{ 0, 0, 0 },
@@ -70,11 +73,36 @@ pub const Triangle = struct {
     }
 };
 
-/// A material of an MTL file: its name and its base colour.
+/// A material of an MTL file: its name, its base colour, and its
+/// highlight.
 pub const Material = struct {
     name: []const u8,
     color: [3]f32,
+    /// Its `Ns`, the specular exponent, and the greatest channel of its
+    /// `Ks`, the specular colour; 0 for either that the file does not
+    /// give.
+    exponent: f32 = 0,
+    specular: f32 = 0,
+
+    /// How glossy it is, from 0, matte, to 1. Blender writes a material
+    /// of roughness r with an `Ns` of 1000 (1 - r)^2, so this is 1 - r;
+    /// a material with no specular colour has no highlight.
+    pub fn gloss(material: Material) f32 {
+        if (!(material.specular > 0)) return 0;
+        return @sqrt(std.math.clamp(material.exponent / 1000, 0, 1));
+    }
 };
+
+/// The numbers of a line's fields, as many as `values` has; false if
+/// there are fewer or one is not a finite number.
+fn parseNumbers(fields: anytype, values: []f32) bool {
+    for (values) |*value| {
+        const field = fields.next() orelse return false;
+        value.* = std.fmt.parseFloat(f32, field) catch return false;
+        if (!std.math.isFinite(value.*)) return false;
+    }
+    return true;
+}
 
 /// The materials of an MTL file. The names are slices of `text`.
 pub fn parseMaterials(gpa: Allocator, text: []const u8) Allocator.Error![]Material {
@@ -95,6 +123,12 @@ pub fn parseMaterials(gpa: Allocator, text: []const u8) Allocator.Error![]Materi
                 if (!std.math.isFinite(value)) break;
                 channel.* = std.math.clamp(value, 0, 1);
             } else materials.items[materials.items.len - 1].color = color;
+        } else if (std.mem.eql(u8, kind, "Ns") and materials.items.len > 0) {
+            var exponent: [1]f32 = undefined;
+            if (parseNumbers(&fields, &exponent)) materials.items[materials.items.len - 1].exponent = exponent[0];
+        } else if (std.mem.eql(u8, kind, "Ks") and materials.items.len > 0) {
+            var specular: [3]f32 = undefined;
+            if (parseNumbers(&fields, &specular)) materials.items[materials.items.len - 1].specular = @max(specular[0], specular[1], specular[2]);
         }
     }
     return materials.toOwnedSlice(gpa);
@@ -192,6 +226,7 @@ pub fn parse(gpa: Allocator, text: []const u8) Error!Model {
 /// As `parse`, with the materials of the MTL file that goes with `text`.
 pub fn parseWith(gpa: Allocator, text: []const u8, materials: []const Material) Error!Model {
     var color: ?[3]f32 = null;
+    var gloss: f32 = 0;
     var positions: std.ArrayList(Vec3) = .empty;
     defer positions.deinit(gpa);
     var normals: std.ArrayList(Vec3) = .empty;
@@ -224,9 +259,11 @@ pub fn parseWith(gpa: Allocator, text: []const u8, materials: []const Material) 
             try normals.append(gpa, try parseVec3(&fields));
         } else if (std.mem.eql(u8, kind, "usemtl")) {
             const name = std.mem.trim(u8, fields.rest(), " \t");
-            color = for (materials) |material| {
-                if (std.mem.eql(u8, material.name, name)) break material.color;
+            const found: ?Material = for (materials) |material| {
+                if (std.mem.eql(u8, material.name, name)) break material;
             } else null;
+            color = if (found) |material| material.color else null;
+            gloss = if (found) |material| material.gloss() else 0;
         } else if (std.mem.eql(u8, kind, "o")) {
             try endObject(gpa, objects.items, &edges, positions.items, own);
             own = positions.items.len;
@@ -262,7 +299,7 @@ pub fn parseWith(gpa: Allocator, text: []const u8, materials: []const Material) 
                 }
                 if (previous) |before| {
                     const corners = [3]Corner{ first.?, before, corner };
-                    var triangle: Triangle = .{ .positions = undefined, .normals = undefined, .color = color };
+                    var triangle: Triangle = .{ .positions = undefined, .normals = undefined, .color = color, .gloss = gloss };
                     for (corners, 0..) |each, nth| triangle.positions[nth] = positions.items[each.position];
                     const flat = math.normalize(math.cross(triangle.positions[1] - triangle.positions[0], triangle.positions[2] - triangle.positions[0]));
                     for (corners, 0..) |each, nth| {
@@ -466,6 +503,7 @@ test "a face has the base colour of its material, and none without one" {
         \\newmtl Steel
         \\Ns 250
         \\Kd 0.5 0.6 0.7
+        \\Ks 0.5 0.5 0.5
         \\newmtl Unset
     );
     defer testing.allocator.free(materials);
@@ -483,6 +521,9 @@ test "a face has the base colour of its material, and none without one" {
     defer model.deinit(testing.allocator);
     try testing.expectEqual(@as(?[3]f32, null), model.triangles[0].color);
     try testing.expectEqual(@as(?[3]f32, .{ 0.5, 0.6, 0.7 }), model.triangles[1].color);
+    // An `Ns` of 250 is a roughness of a half, with a specular colour.
+    try testing.expectEqual(@as(f32, 0), model.triangles[0].gloss);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), model.triangles[1].gloss, 1e-6);
     try testing.expectEqual(@as(?[3]f32, null), model.triangles[2].color);
 }
 

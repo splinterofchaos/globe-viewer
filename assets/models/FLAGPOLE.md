@@ -10,10 +10,12 @@ writes the unmet requirement to its log.
 - **Format:** Wavefront OBJ: vertices, vertex normals, faces, loose edges,
   object names and material names are read. Texture coordinates are
   ignored.
-- **Materials:** each face is drawn in the base colour of its material,
-  read from `flagpole.mtl` beside the model, which Blender writes with
-  it. Only the base colour is read. A face with no material is drawn in
-  the built-in pole's colour.
+- **Materials:** each face is drawn in the base colour (`Kd`) of its
+  material, read from `flagpole.mtl` beside the model, which Blender
+  writes with it. A material with a specular colour (`Ks`) has a
+  highlight, as glossy as its specular exponent (`Ns`) makes it; in
+  Blender that is the material's roughness, and the lower the glossier.
+  A face with no material is drawn in the built-in pole's colour, matte.
 - **Units:** metres.
 - **Axes:** Z is up and Y is forward. In Blender's OBJ export dialog that
   is *Forward Axis: Y* and *Up Axis: Z*, with *Scale* 1.
