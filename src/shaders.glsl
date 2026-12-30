@@ -85,9 +85,16 @@ vec3 shade_surface(vec3 color, vec3 normal, vec3 camera_position, vec4 look) {
 vec2 equirect_uv(vec3 point, out vec2 uv_dx, out vec2 uv_dy) {
     vec2 uv = sphere_uv(point);
     vec2 uv_far = vec2(atan(-point.x, -point.z) / (2.0 * PI), uv.y);
-    bool use_far = fwidth(uv_far.x) < fwidth(uv.x);
-    uv_dx = use_far ? dFdx(uv_far) : dFdx(uv);
-    uv_dy = use_far ? dFdy(uv_far) : dFdy(uv);
+    // All four are taken before either pair is chosen: a derivative taken
+    // in one arm of a choice is undefined where the pixel beside it takes
+    // the other arm, and only some compilers take both regardless.
+    vec2 near_dx = dFdx(uv);
+    vec2 near_dy = dFdy(uv);
+    vec2 far_dx = dFdx(uv_far);
+    vec2 far_dy = dFdy(uv_far);
+    bool use_far = abs(far_dx.x) + abs(far_dy.x) < abs(near_dx.x) + abs(near_dy.x);
+    uv_dx = use_far ? far_dx : near_dx;
+    uv_dy = use_far ? far_dy : near_dy;
     return uv;
 }
 
