@@ -1,0 +1,18 @@
+What the licence covers
+
+The file LICENSE is the CC0 1.0 Universal public domain dedication. It
+applies to everything in this repository that is the project's own: the
+source code, the build script, the tools, the shaders, the documents, and
+the flagpole model and the icon in static_assets.
+
+It does not apply to what the project carries from others, each of which
+keeps its own licence:
+
+  third_party/             the libraries built into the app
+  static_assets/fonts/     the Noto fonts, under the SIL Open Font License
+  static_assets/ne/        Natural Earth's map data, in the public domain
+  static_assets/wikidata/  names from Wikidata, under CC0
+
+Nor to anything the build downloads into assets/. SOURCES.md gives the
+author, source and licence of each of these, and the folder licences holds
+the licence texts that must accompany the binary.
