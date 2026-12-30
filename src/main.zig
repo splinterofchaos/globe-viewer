@@ -983,6 +983,9 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
                 if (moved <= click_slack * sapp.dpiScale()) clickGlobe();
             }
             app.pressed_at = null;
+            // A drag that ended outside the window: `MOUSE_LEAVE` came
+            // while the button was down, and was passed over.
+            if (event.mouse_x < 0 or event.mouse_y < 0 or event.mouse_x >= sapp.widthf() or event.mouse_y >= sapp.heightf()) app.mouse = null;
         },
         .MOUSE_MOVE => {
             app.mouse = .{ event.mouse_x, event.mouse_y };
@@ -1042,24 +1045,7 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             .END => app.sources.press(.end),
             .F11 => sapp.toggleFullscreen(),
             else => {},
-        } else switch (event.key_code) {
-            .ESCAPE => if (app.menu.open or app.shortcuts.open) {
-                app.menu.open = false;
-                app.shortcuts.open = false;
-            } else if (app.entered != null) {
-                app.entered = null;
-            } else sapp.requestQuit(),
-            .F11 => sapp.toggleFullscreen(),
-            .SLASH => app.search.focus(true),
-            .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
-            .B => flip(&app.settings.render.borders),
-            .A, .LEFT => app.turning[0] = true,
-            .D, .RIGHT => app.turning[1] = true,
-            .W, .UP => app.turning[2] = true,
-            .S, .DOWN => app.turning[3] = true,
-            .T => flip(&app.settings.render.terrain_lighting),
-            else => {},
-        },
+        } else globeKey(event),
         // Whatever has the keyboard by now: a key that turns the globe is
         // up, and with the window out of focus its release is not heard of.
         .KEY_UP => switch (event.key_code) {
@@ -1069,9 +1055,57 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             .S, .DOWN => app.turning[3] = false,
             else => {},
         },
-        .UNFOCUSED => app.turning = @splat(false),
+        // Nor is the release of the mouse's button: sokol does not keep
+        // the mouse captured, so what was held is let go of here.
+        .UNFOCUSED => {
+            app.turning = @splat(false);
+            app.grabbed = null;
+            app.pressed_at = null;
+            app.input.down = false;
+            app.menu.held = null;
+            app.sources.held = null;
+        },
         .FILES_DROPPED => useMapImage(sapp.getDroppedFilePath(0)),
         else => {},
+    }
+}
+
+/// A key pressed while the globe has the keyboard. A key held down turns
+/// the globe for as long as it is; every other key acts once for a press,
+/// not again as it repeats, and a letter only without Ctrl or Alt.
+fn globeKey(event: sapp.Event) void {
+    const with_ctrl_or_alt = event.modifiers & (sapp.modifier_ctrl | sapp.modifier_alt) != 0;
+    switch (event.key_code) {
+        .LEFT => app.turning[0] = true,
+        .RIGHT => app.turning[1] = true,
+        .UP => app.turning[2] = true,
+        .DOWN => app.turning[3] = true,
+        .A => if (!with_ctrl_or_alt) {
+            app.turning[0] = true;
+        },
+        .D => if (!with_ctrl_or_alt) {
+            app.turning[1] = true;
+        },
+        .W => if (!with_ctrl_or_alt) {
+            app.turning[2] = true;
+        },
+        .S => if (!with_ctrl_or_alt) {
+            app.turning[3] = true;
+        },
+        else => if (!event.key_repeat) switch (event.key_code) {
+            .ESCAPE => if (app.menu.open or app.shortcuts.open) {
+                app.menu.open = false;
+                app.shortcuts.open = false;
+            } else if (app.entered != null) {
+                app.entered = null;
+            } else sapp.requestQuit(),
+            .F11 => sapp.toggleFullscreen(),
+            .SLASH => app.search.focus(true),
+            .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
+            .B => if (!with_ctrl_or_alt) flip(&app.settings.render.borders),
+            .T => if (!with_ctrl_or_alt) flip(&app.settings.render.terrain_lighting),
+            else => {},
+        },
     }
 }
 
@@ -2082,6 +2116,7 @@ fn replaceSettings(with: Settings) void {
     app.settings = with;
     app.settings.last_view = view;
     app.settings.last_entered = entered;
+    applyAlwaysOnTop();
 }
 
 /// Tells the user of a problem that the program goes on after.
