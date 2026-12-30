@@ -27,7 +27,7 @@ pub const most_glyphs = 2 * longest;
 /// Decodes `name` from UTF-8 into `buffer`, in capitals if asked.
 pub fn spell(buffer: *[longest]Codepoint, name: []const u8, capitals: bool) []const Codepoint {
     var count: usize = 0;
-    var codepoints = std.unicode.Utf8View.initUnchecked(name).iterator();
+    var codepoints = unicode.codePointsOf(name);
     while (codepoints.nextCodepoint()) |codepoint| {
         if (count == buffer.len) break;
         buffer[count] = if (capitals) capital(codepoint) else codepoint;

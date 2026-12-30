@@ -284,7 +284,7 @@ fn comesBefore(places: []const Place, a: Match, b: Match) bool {
 pub fn fold(buffer: []u8, name: []const u8) []const u8 {
     var length: usize = 0;
     var gap = false; // something that separates words has been passed
-    var code_points = std.unicode.Utf8View.initUnchecked(name).iterator();
+    var code_points = unicode.codePointsOf(name);
     while (code_points.nextCodepoint()) |code_point| {
         var parts: [unicode.longest_decomposition]u21 = undefined;
         for (unicode.caseFoldNfkd(&parts, code_point)) |part| {

@@ -181,13 +181,55 @@ pub const World = struct {
             .indices = try cursor.take(u32, header.num_indices),
             .names = try cursor.take(u8, header.names_len),
         };
+        try world.validate();
         return world;
+    }
+
+    /// Whether everything in the file that refers to something else in it
+    /// refers to what is there, so that the rest of the program can take
+    /// a file that was parsed at its word.
+    fn validate(world: World) error{InvalidWorldFile}!void {
+        for (world.groups) |*group| {
+            try world.validateText(group.name);
+            if (kindNumber(&group.kind) >= @typeInfo(GroupKind).@"enum".fields.len) return error.InvalidWorldFile;
+        }
+        for (world.features) |*feature| {
+            for ([_]Str{ feature.name, feature.endonym, feature.endonym_capitals, feature.type_name }) |text| try world.validateText(text);
+            if (kindNumber(&feature.kind) >= @typeInfo(FeatureKind).@"enum".fields.len) return error.InvalidWorldFile;
+            if (!within(feature.first_ring, feature.num_rings, world.rings.len)) return error.InvalidWorldFile;
+        }
+        for (world.parts) |part| {
+            if (part.feature >= world.features.len or !within(part.first_index, part.num_indices, world.indices.len)) return error.InvalidWorldFile;
+        }
+        for (world.rings) |ring| {
+            if (ring.num_points == 0 or !within(ring.first_point, ring.num_points, world.points.len)) return error.InvalidWorldFile;
+        }
+        for (world.vertices) |vertex| {
+            if (vertex.feature >= world.features.len) return error.InvalidWorldFile;
+        }
+        for (world.indices) |index| {
+            if (index >= world.vertices.len) return error.InvalidWorldFile;
+        }
+    }
+
+    fn validateText(world: World, text: Str) error{InvalidWorldFile}!void {
+        if (!within(text.off, text.len, world.names.len) or !std.unicode.utf8ValidateSlice(world.str(text))) return error.InvalidWorldFile;
     }
 
     pub fn str(world: World, s: Str) []const u8 {
         return world.names[s.off..][0..s.len];
     }
 };
+
+/// Whether `count` things from `first` on are among `len` of them.
+fn within(first: u32, count: u32, len: usize) bool {
+    return @as(u64, first) + count <= len;
+}
+
+/// A kind as the number that the file has, which need not be a kind.
+fn kindNumber(kind: anytype) u32 {
+    return @as(*const u32, @ptrCast(kind)).*;
+}
 
 const Cursor = struct {
     bytes: []align(4) const u8,

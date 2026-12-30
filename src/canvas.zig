@@ -7,6 +7,7 @@
 const std = @import("std");
 const style = @import("style.zig");
 const Font = @import("text.zig").Font;
+const unicode = @import("unicode.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Color = style.Color;
@@ -152,7 +153,7 @@ pub const Canvas = struct {
         const font = canvas.font;
         var pen_x = x;
         const baseline = @round(y + font.ascent);
-        var codepoints = std.unicode.Utf8View.initUnchecked(string).iterator();
+        var codepoints = unicode.codePointsOf(string);
         while (codepoints.nextCodepoint()) |codepoint| {
             const g = font.glyph(codepoint);
             const width: f32 = @floatFromInt(g.x1 - g.x0);

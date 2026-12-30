@@ -942,7 +942,7 @@ pub fn baselineOf(country: Country, names: Names) ?Baseline {
     // Smooth: each point becomes the average of its neighbours, the near
     // ones counting for more than the far ones (a bell curve of weights).
     var smooth: [samples]Vec2 = undefined;
-    const spread = @max(names.smoothing * (samples - 1), 0.5);
+    const spread = std.math.clamp(names.smoothing * (samples - 1), 0.5, samples);
     const reach: isize = @intFromFloat(@ceil(spread * 3));
     for (&smooth, 0..) |*point, i| {
         var sum: Vec2 = .{ 0, 0 };

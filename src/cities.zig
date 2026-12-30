@@ -56,10 +56,12 @@ pub const Layer = struct {
         var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
             var fields = std.mem.splitScalar(u8, line, '\t');
-            const lon = try std.fmt.parseFloat(f64, fields.next() orelse continue);
-            const lat = try std.fmt.parseFloat(f64, fields.next() orelse continue);
-            const min_zoom = try std.fmt.parseFloat(f32, fields.next() orelse continue);
-            const kind = try std.fmt.parseInt(u8, fields.next() orelse continue, 10);
+            // A line that is not a city's is passed over; the rest are read.
+            const lon = std.fmt.parseFloat(f64, fields.next() orelse continue) catch continue;
+            const lat = std.fmt.parseFloat(f64, fields.next() orelse continue) catch continue;
+            const min_zoom = std.fmt.parseFloat(f32, fields.next() orelse continue) catch continue;
+            if (!std.math.isFinite(lon) or !std.math.isFinite(lat) or !std.math.isFinite(min_zoom)) continue;
+            const kind = std.fmt.parseInt(u8, fields.next() orelse continue, 10) catch continue;
             const country = fields.next() orelse continue;
             const population = std.fmt.parseInt(i64, fields.next() orelse continue, 10) catch 0;
             const name = fields.next() orelse continue;

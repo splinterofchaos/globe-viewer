@@ -11,6 +11,7 @@
 const std = @import("std");
 const sg = @import("sokol").gfx;
 const faces_zig = @import("faces.zig");
+const unicode = @import("unicode.zig");
 const Faces = faces_zig.Faces;
 const Allocator = std.mem.Allocator;
 
@@ -123,7 +124,7 @@ pub const Font = struct {
 
     /// Whether every character of the text can be shown.
     pub fn canWrite(font: *Font, string: []const u8) bool {
-        var codepoints = std.unicode.Utf8View.initUnchecked(string).iterator();
+        var codepoints = unicode.codePointsOf(string);
         while (codepoints.nextCodepoint()) |codepoint| {
             if (codepoint >= 256 and font.faces.withCodepoint(codepoint) == null) return false;
         }
@@ -175,7 +176,7 @@ pub const Font = struct {
     /// Width of a line of UTF-8 text in pixels.
     pub fn measure(font: *Font, string: []const u8) f32 {
         var width: f32 = 0;
-        var codepoints = std.unicode.Utf8View.initUnchecked(string).iterator();
+        var codepoints = unicode.codePointsOf(string);
         while (codepoints.nextCodepoint()) |codepoint| width += font.glyph(codepoint).xadvance;
         return width;
     }

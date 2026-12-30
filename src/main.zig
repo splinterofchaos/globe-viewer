@@ -345,7 +345,10 @@ fn parseOptions(args: []const [:0]const u8) !Options {
 fn parseNumbers(comptime count: usize, string: []const u8) ![count]f64 {
     var numbers: [count]f64 = undefined;
     var parts = std.mem.splitScalar(u8, string, ',');
-    for (&numbers) |*number| number.* = try std.fmt.parseFloat(f64, parts.next() orelse return error.TooFewNumbers);
+    for (&numbers) |*number| {
+        number.* = try std.fmt.parseFloat(f64, parts.next() orelse return error.TooFewNumbers);
+        if (!std.math.isFinite(number.*)) return error.NotANumber;
+    }
     return numbers;
 }
 
@@ -368,7 +371,13 @@ fn start() !void {
     app.exe_dir = try std.process.executableDirPathAlloc(app.io, app.arena);
     app.settings_path = try std.fs.path.join(app.arena, &.{ app.exe_dir, settings_zig.file_name });
     app.assets_dir = try findAssets();
-    app.settings = settings_zig.load(app.io, app.arena, app.settings_path);
+    app.settings = settings_zig.read(app.io, app.arena, app.settings_path) catch |err| unread: {
+        // The program writes the file itself, so one that is there and is
+        // not a settings file is a loss to tell the user of, and no more:
+        // the next save puts a sound one in its place.
+        if (err != error.FileNotFound) report("The settings could not be read from {s} ({s}), so they are the defaults.", .{ app.settings_path, @errorName(err) });
+        break :unread settings_zig.defaults(app.arena);
+    };
     if (readAsset("models/flagpole.obj")) |obj| {
         defer app.gpa.free(obj);
         // A model that is not as the flagpole's has to be is not used:
@@ -402,8 +411,7 @@ fn start() !void {
     app.country_fonts = try std.mem.concat(app.arena, fonts_zig.Font, &.{ app.fonts, fonts_zig.findForScripts(app.io, app.arena, fonts_folder) catch &.{} });
     app.fallback_fonts = fonts_zig.findFallbacks(app.io, app.arena, fonts_folder) catch &.{};
 
-    const menu_font = try std.fs.path.join(app.arena, &.{ fonts_folder, fonts_zig.default_name ++ ".ttf" });
-    app.font = try text.Font.init(app.gpa, app.io, menu_font, app.fallback_fonts, @round(style.font_size * sapp.dpiScale()));
+    app.font = try menuFont(try std.fs.path.join(app.arena, &.{ fonts_folder, fonts_zig.default_name ++ ".ttf" }));
     app.canvas = .{ .gpa = app.gpa, .font = &app.font };
     app.sources = try .init(app.gpa, app.arena, flagCredits());
 
@@ -451,6 +459,7 @@ fn start() !void {
     const restored = app.entered != null;
     syncLastEntered();
     if (restored) app.unsaved_for = unsaved_for;
+    app.camera.lon = @mod(app.camera.lon + std.math.pi, std.math.tau) - std.math.pi;
     app.camera.lat = std.math.clamp(app.camera.lat, -Camera.max_lat, Camera.max_lat);
     app.camera.distance = std.math.clamp(app.camera.distance, 1 + closestAltitude(), Camera.max_distance);
     // The globe comes in to that view from far off, which also gives the
@@ -470,6 +479,17 @@ fn start() !void {
 
     ime.install(sapp.win32GetHwnd());
     if (app.settings.config.always_on_top) applyAlwaysOnTop();
+}
+
+/// The font of the menus: the app's own, and failing that the first of
+/// the fonts found that can be read.
+fn menuFont(own: []const u8) !text.Font {
+    const height = @round(style.font_size * sapp.dpiScale());
+    if (text.Font.init(app.gpa, app.io, own, app.fallback_fonts, height)) |font| return font else |err| {
+        std.log.warn("could not use {s}: {s}", .{ own, @errorName(err) });
+    }
+    for (app.fonts) |other| return text.Font.init(app.gpa, app.io, other.path, app.fallback_fonts, height) catch continue;
+    fatal("No font could be read: neither {s} nor any other.", .{own});
 }
 
 /// Puts the window among the topmost ones, or back among the others, as
@@ -2051,7 +2071,7 @@ fn drawNameTag() void {
         if (app.settings.tooltip.second_line) subtitle = title;
         title = region_name;
     } else if (app.settings.tooltip.second_line) {
-        if (hit.group != wf.no_group) {
+        if (hit.group < world.groups.len) {
             subtitle = world.str(world.groups[hit.group].name);
         } else if (feature.kind == .lake) {
             subtitle = "Lake";

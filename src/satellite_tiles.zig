@@ -60,7 +60,9 @@ pub const Head = extern struct {
 
     fn isValid(head: Head) bool {
         return std.mem.eql(u8, &head.magic, &file_magic) and head.columns > 0 and head.rows > 0 and
-            head.columns * head.rows <= max_tiles and head.gutter * 2 < head.tile_width and
+            @as(u64, head.columns) * head.rows <= max_tiles and
+            head.tile_width <= mipmap.longest_side and head.tile_height > 0 and head.tile_height <= mipmap.longest_side and
+            @as(u64, head.gutter) * 2 < head.tile_width and
             // Whole BC1 blocks at every level.
             head.tile_width % (4 << (num_levels - 1)) == 0 and head.tile_height % (4 << (num_levels - 1)) == 0;
     }

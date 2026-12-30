@@ -15,6 +15,14 @@
 
 const std = @import("std");
 
+/// The code points of `text`. Text that is not UTF-8 reads as one
+/// replacement character: decoding it unchecked is illegal behaviour, and
+/// what comes from a file (a name, a path) is not ours to vouch for.
+pub fn codePointsOf(text: []const u8) std.unicode.Utf8Iterator {
+    const sound = if (std.unicode.utf8ValidateSlice(text)) text else "\u{FFFD}";
+    return std.unicode.Utf8View.initUnchecked(sound).iterator();
+}
+
 pub const Codepoint = u21;
 
 /// The simple (one to one) uppercase mapping of UnicodeData.txt; a code

@@ -1,15 +1,18 @@
 //! Everything the settings menu can change, and keeping it in a file.
 //!
 //! The file is JSON with the same shape as the `Settings` struct. A setting
-//! missing from the file takes the default written here, and anything in
-//! the file that this version doesn't know is ignored, so settings can be
-//! added and removed without breaking older files.
+//! missing from the file takes its packaged value (default_settings.json,
+//! which is built in), one missing from that too takes the value written
+//! here, and anything in the file that this version doesn't know is
+//! ignored, so settings can be added and removed without breaking older
+//! files.
 //!
 //! To add a setting: give it a field and a default here, a control in
 //! menu.zig, and use the value wherever it applies.
 //!
-//! The defaults are what a build with no settings file starts from: a
-//! release on someone else's computer, and a build in another checkout.
+//! The packaged values are what a build with no settings file starts
+//! from: a release on someone else's computer, and a build in another
+//! checkout.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -528,14 +531,15 @@ const packaged = @embedFile("default_settings.json");
 
 /// The settings that the packaged file does not give, whatever it says,
 /// since it is a file saved from one user's program: whose home it is,
-/// the country that was entered, the air shown about the flag, and the
-/// buttons hidden. Each
-/// is the name of a member of `Settings` and of a member of that, if any.
+/// the country that was entered, the air shown about the flag, the
+/// buttons hidden, and the frame rate shown. Each is the name of a member
+/// of `Settings` and of a member of that, if any.
 const never_packaged = [_][2][]const u8{
     .{ "last_entered", "" },
     .{ "cursor", "home_country" },
     .{ "cursor", "show_air" },
     .{ "config", "hide_ui" },
+    .{ "config", "show_fps" },
 };
 
 /// The settings of a program that has none saved: those of `Settings`,
@@ -544,18 +548,9 @@ pub fn defaults(arena: Allocator) Settings {
     return parse(arena, "{}") catch .{};
 }
 
-/// Reads settings from a file. A missing or unreadable file gives the
-/// defaults. Text in the result (such as `map_image`) is allocated from
-/// `arena` and lives as long as it does.
-pub fn load(io: std.Io, arena: Allocator, path: []const u8) Settings {
-    return read(io, arena, path) catch |err| {
-        if (err != error.FileNotFound) std.log.warn("ignoring {s}: {s}", .{ path, @errorName(err) });
-        return defaults(arena);
-    };
-}
-
-/// The same, but a file that cannot be read or is not a settings file is
-/// an error.
+/// Reads settings from a file; one that cannot be read or is not a
+/// settings file is an error. Text in the result (such as `map_image`) is
+/// allocated from `arena` and lives as long as it does.
 pub fn read(io: std.Io, arena: Allocator, path: []const u8) !Settings {
     return parse(arena, try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)));
 }
@@ -567,20 +562,78 @@ fn parse(arena: Allocator, json: []const u8) !Settings {
 }
 
 fn parseOver(arena: Allocator, under: []const u8, json: []const u8) !Settings {
-    const options: std.json.ParseOptions = .{ .allocate = .alloc_always, .ignore_unknown_fields = true };
-    const given = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, options);
+    const given = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, json_options);
+    if (given != .object) return error.NotSettings;
+    var unread: [groups.len]bool = undefined;
     // A packaged file that is not one is as an empty one.
-    const base = std.json.parseFromSliceLeaky(std.json.Value, arena, under, options) catch return std.json.parseFromValueLeaky(Settings, arena, given, options);
-    var kept = base;
-    if (kept == .object) for (never_packaged) |name| {
+    const kept = packagedValue(arena, under) orelse return membersOf(arena, given, &unread);
+    const settings = membersOf(arena, try overlaid(arena, kept, given), &unread);
+    if (std.mem.indexOfScalar(bool, &unread, true) == null) return settings;
+    // A member that could not be read (a value of the wrong type, an
+    // option that is no more) costs only itself: it is as packaged.
+    var mended = settings;
+    var packaged_unread: [groups.len]bool = undefined;
+    const plain = membersOf(arena, packagedValue(arena, under).?, &packaged_unread);
+    inline for (groups, 0..) |member, i| {
+        if (unread[i]) @field(mended, member.name) = @field(plain, member.name);
+    }
+    return mended;
+}
+
+const json_options: std.json.ParseOptions = .{ .allocate = .alloc_always, .ignore_unknown_fields = true };
+const groups = std.meta.fields(Settings);
+
+/// The packaged file without what is never packaged; null if it is not a
+/// settings file.
+fn packagedValue(arena: Allocator, under: []const u8) ?std.json.Value {
+    var kept = std.json.parseFromSliceLeaky(std.json.Value, arena, under, json_options) catch return null;
+    if (kept != .object) return null;
+    for (never_packaged) |name| {
         if (name[1].len == 0) {
             _ = kept.object.orderedRemove(name[0]);
         } else if (kept.object.getPtr(name[0])) |group| {
             if (group.* == .object) _ = group.object.orderedRemove(name[1]);
         }
-    };
-    const merged = try overlaid(arena, kept, given);
-    return std.json.parseFromValueLeaky(Settings, arena, merged, options) catch std.json.parseFromValueLeaky(Settings, arena, given, options);
+    }
+    return kept;
+}
+
+/// The settings that `value`, an object, gives, each member of `Settings`
+/// read on its own. `unread` is which of them were there and could not be
+/// read; those have the values of `Settings`.
+fn membersOf(arena: Allocator, value: std.json.Value, unread: *[groups.len]bool) Settings {
+    var settings: Settings = .{};
+    inline for (groups, 0..) |member, i| {
+        unread[i] = false;
+        if (value.object.get(member.name)) |given| {
+            if (std.json.parseFromValueLeaky(member.type, arena, given, json_options)) |read_member| {
+                @field(settings, member.name) = read_member;
+            } else |err| {
+                unread[i] = true;
+                std.log.warn("ignoring the settings of \"{s}\": {s}", .{ member.name, @errorName(err) });
+            }
+        }
+    }
+    sound(Settings, &settings, .{});
+    return settings;
+}
+
+/// The most a number of the settings may be, either side of zero: far
+/// more than any setting has a use for, and little enough to be rounded
+/// to a whole number wherever one is made of it.
+const most = 1e9;
+
+/// Gives every number of `value` that is not one (a file can say "nan"),
+/// or is beyond `most`, the one of `plain`.
+fn sound(comptime T: type, value: *T, plain: T) void {
+    switch (@typeInfo(T)) {
+        .float => if (!(@abs(value.*) <= most)) {
+            value.* = plain;
+        },
+        .@"struct" => |info| inline for (info.fields) |field| sound(field.type, &@field(value, field.name), @field(plain, field.name)),
+        .array => |info| for (value, plain) |*item, plain_item| sound(info.child, item, plain_item),
+        else => {},
+    }
 }
 
 /// `over` on top of `base`: where both are objects, the members of both,
@@ -618,6 +671,18 @@ test "a settings file is read over the packaged one, member by member" {
     const alone = try parseOver(arena, "{broken", "{\"cursor\": {\"wind\": 5}}");
     try std.testing.expectEqual(plain.cursor.size, alone.cursor.size);
     try std.testing.expectEqual(@as(f64, 5), alone.cursor.wind);
+    try std.testing.expect(!got.config.show_fps);
+    // A member that cannot be read is as packaged, and the others are read.
+    const partly = try parseOver(arena, under, "{\"cursor\": {\"wind\": \"strong\"}, \"config\": {\"zoom_speed\": 3}}");
+    try std.testing.expectEqual(@as(f64, 2), partly.cursor.wind);
+    try std.testing.expectEqual(@as(f64, 3), partly.config.zoom_speed);
+    // A number that is not one, or is beyond all use, is the default.
+    const unsound = try parseOver(arena, "{}", "{\"names\": {\"smoothing\": 1e30}, \"last_view\": {\"lon_degrees\": \"nan\", \"altitude\": 1e999}}");
+    try std.testing.expectEqual(plain.names.smoothing, unsound.names.smoothing);
+    try std.testing.expectEqual(plain.last_view.lon_degrees, unsound.last_view.lon_degrees);
+    try std.testing.expectEqual(plain.last_view.altitude, unsound.last_view.altitude);
+    // What is not an object is not a settings file.
+    try std.testing.expectError(error.NotSettings, parseOver(arena, under, "[1, 2]"));
     // The file that is built in is a settings file.
     _ = try std.json.parseFromSliceLeaky(Settings, arena, packaged, .{ .ignore_unknown_fields = true });
 }
@@ -625,7 +690,13 @@ test "a settings file is read over the packaged one, member by member" {
 pub fn save(io: std.Io, gpa: Allocator, path: []const u8, settings: Settings) !void {
     const json = try std.json.Stringify.valueAlloc(gpa, settings, .{ .whitespace = .indent_2 });
     defer gpa.free(json);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
+    // Written beside the file and put in its place whole, so that a write
+    // cut short leaves the settings that were there.
+    const beside = try std.fmt.allocPrint(gpa, "{s}.tmp", .{path});
+    defer gpa.free(beside);
+    const folder = std.Io.Dir.cwd();
+    try folder.writeFile(io, .{ .sub_path = beside, .data = json });
+    try folder.rename(beside, folder, path, io);
 }
 
 test "settings survive a round trip through JSON, and gaps take defaults" {

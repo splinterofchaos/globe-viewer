@@ -9,6 +9,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+/// The longest that a side of a picture or a tile in a file may be, in
+/// pixels, and the most levels that a chain from one of that size has. A
+/// file that claims more is not one of ours, and sizes within these are
+/// worked out without overflow.
+pub const longest_side = 1 << 16;
+pub const most_levels = 17;
+
 pub const How = enum { average, highest };
 
 pub fn Chain(comptime T: type) type {

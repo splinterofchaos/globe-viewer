@@ -41,8 +41,9 @@ pub const Head = extern struct {
     const file_magic = "GlobeHt1".*;
 
     pub fn isValid(head: Head) bool {
-        return std.mem.eql(u8, &head.magic, &file_magic) and head.coarse_level < head.num_levels and
-            head.width > 0 and head.height > 0 and head.highest_num_levels > 0;
+        return std.mem.eql(u8, &head.magic, &file_magic) and head.coarse_level < head.num_levels and head.num_levels <= mipmap.most_levels and
+            head.width > 0 and head.height > 0 and head.width <= mipmap.longest_side and head.height <= mipmap.longest_side and
+            head.highest_num_levels > 0 and head.highest_num_levels <= mipmap.most_levels;
     }
 
     /// The size of a level of the heights.

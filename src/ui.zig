@@ -1338,7 +1338,9 @@ fn parseNumber(typed: []const u8) ?f64 {
 }
 
 /// A distance to two figures, with its thousands set apart: "64,000 km".
-fn formatKilometres(buffer: []u8, kilometres: f64, grouping: Grouping, suffix: []const u8) []const u8 {
+fn formatKilometres(buffer: []u8, distance: f64, grouping: Grouping, suffix: []const u8) []const u8 {
+    // What is not a distance (below nothing, or not a number) reads as none.
+    const kilometres = if (distance >= 0) @min(distance, 1e15) else 0;
     var unit: f64 = 1;
     while (kilometres / unit >= 100) unit *= 10;
     const rounded: u64 = @intFromFloat(@round(kilometres / unit) * unit);

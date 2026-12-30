@@ -179,6 +179,8 @@ fn parseVec3(fields: *std.mem.TokenIterator(u8, .any)) Error!Vec3 {
     for (&coordinates) |*coordinate| {
         const field = fields.next() orelse return error.MalformedObj;
         coordinate.* = std.fmt.parseFloat(f64, field) catch return error.MalformedObj;
+        // "inf" and "nan" parse, and are no place for a vertex.
+        if (!std.math.isFinite(coordinate.*)) return error.MalformedObj;
     }
     return coordinates;
 }

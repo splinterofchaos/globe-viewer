@@ -46,5 +46,8 @@ extern "C" int32_t delaunay_triangulate(
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Delaunay triangulation failed: %s\n", e.what());
         return -1;
+    } catch (...) {
+        // Nothing may be thrown across the boundary to the caller, which is not C++.
+        return -1;
     }
 }
