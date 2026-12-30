@@ -76,7 +76,7 @@ pub const most_rows = 61;
 const most = most_columns * most_rows;
 pub const Halyard = rope_zig.Halyard;
 /// How many cloths one halyard carries at most.
-pub const most_cloths = 3;
+pub const most_cloths = 8;
 /// The grid the constants below were chosen for.
 const designed_columns = 13;
 const designed_rows = 9;

@@ -199,10 +199,11 @@ const App = struct {
     menu_lists: menu_zig.Lists = .{},
     /// The file of the flag that the cursor's halyard last had in each
     /// role, which is still its picture while its cloth is hauled down.
-    cursor_flag_files: [cursor_model.roles]FlagFile = @splat(.{}),
     /// The code of the country whose flag the cursor last was; zeros
     /// before there has been one.
     cursor_host: [4]u8 = @splat(0),
+    /// The home's flag, decoded; see `homeFlag`.
+    cursor_home_flag: ?HomeFlag = null,
     fallback_fonts: []const []const u8 = &.{},
     name_font: ?SdfFont = null,
     name_font_name: []const u8 = "",
@@ -1588,8 +1589,7 @@ fn setCursorLook(wanted: CursorLook) void {
             // has no flag, as Antarctica has none, flies Earth's.
             const home = std.mem.sliceTo(&flown.home, 0);
             const host = std.mem.sliceTo(&flown.host, 0);
-            var own: FlagFile = .country(home);
-            if (!own.readable()) own = .country("EARTH");
+            const own = homeFlag().file;
             const courtesy: FlagFile = .country(host);
             var files: [cursor_model.roles]FlagFile = @splat(.{});
             if (courtesy.readable() and !std.mem.eql(u8, home, host)) {
@@ -1608,7 +1608,7 @@ fn setCursorLook(wanted: CursorLook) void {
             files[@intFromEnum(cursor_model.Role.region)] = .region(flag.region);
             // A country whose flag is not in the assets keeps the
             // system's cursor.
-            if (flyFlags(files)) |flags| if (flags.flown[@intFromEnum(cursor_model.Role.country)]) {
+            if (flyFlags(files)) |flags| if (flags.flown[@intFromEnum(cursor_model.Role.country)] != null) {
                 app.cursor_model = .{ .flag = flags };
                 return;
             };
@@ -1641,9 +1641,35 @@ fn decodeFlag(name: []const u8) !texture.Pixels {
     return flag;
 }
 
+/// The flag of the "home_country" setting, or Earth's for a home that has
+/// none, and its picture.
+const HomeFlag = struct {
+    code: [8]u8,
+    file: FlagFile,
+    pixels: ?texture.Pixels,
+};
+
+/// The home's flag. The boat flies it on every water, so its picture is
+/// decoded once and kept for as long as the setting is the same.
+fn homeFlag() *const HomeFlag {
+    const code = homeCode(app.settings.cursor.home_country);
+    if (app.cursor_home_flag) |*kept| {
+        if (std.mem.eql(u8, &kept.code, &code)) return kept;
+        if (kept.pixels) |pixels| pixels.deinit(app.gpa);
+    }
+    var file: FlagFile = .country(std.mem.sliceTo(&code, 0));
+    var pixels: ?texture.Pixels = decodeFlag(file.path()) catch null;
+    if (pixels == null) {
+        file = .country("EARTH");
+        pixels = decodeFlag(file.path()) catch null;
+    }
+    app.cursor_home_flag = .{ .code = code, .file = file, .pixels = pixels };
+    return &app.cursor_home_flag.?;
+}
+
 /// The file of a flag's picture in the assets; no name for no flag.
 const FlagFile = struct {
-    name: [40]u8 = @splat(0),
+    name: cursor_model.Name = @splat(0),
 
     /// The flag of the country with a code, or of Earth.
     fn country(code: []const u8) FlagFile {
@@ -1677,33 +1703,52 @@ const FlagFile = struct {
 };
 
 /// Hands the renderer the flags of the cursor's halyard as one texture:
-/// in each role the flag of `wanted`, which is to fly, and in a role that
-/// `wanted` has no flag for, the flag whose cloth is still on the halyard,
-/// which is hauled down under its own picture. A file that cannot be read
-/// is no flag. Null if there is then no flag at all.
+/// the flag of each role of `wanted`, which is to fly, and the flags that
+/// are on the halyard and not among those, which are hauled down under
+/// their own pictures. A file that cannot be read is no flag. Null if
+/// there is then no flag at all.
 fn flyFlags(wanted: [cursor_model.roles]FlagFile) ?cursor_model.Flags {
-    var pixels: [cursor_model.roles]?texture.Pixels = @splat(null);
-    defer for (pixels) |held| if (held) |flag| flag.deinit(app.gpa);
-    var flags: cursor_model.Flags = .{};
+    const most = cursor_model.most_flags;
+    var files: [most]FlagFile = @splat(.{});
+    var flown_as: [most]?cursor_model.Role = @splat(null);
+    var count: usize = 0;
+    for (wanted, 0..) |file, role| {
+        if (file.path().len == 0) continue;
+        files[count] = file;
+        flown_as[count] = @enumFromInt(role);
+        count += 1;
+    }
+    // The last to have come first: what there is no room for is what
+    // has been on the halyard longest.
+    var names: [most]cursor_model.Name = undefined;
+    next: for (app.cursor_actor.onHalyard(&names)) |name| {
+        if (count == most) break;
+        for (files[0..count]) |file| if (std.mem.eql(u8, &file.name, &name)) continue :next;
+        files[count] = .{ .name = name };
+        count += 1;
+    }
+    // The home's flag is the kept picture, which is not freed here.
+    const home = homeFlag();
+    var pixels: [most]?texture.Pixels = @splat(null);
+    var kept: [most]bool = @splat(false);
+    defer for (pixels, kept) |held, borrowed| if (held) |flag| if (!borrowed) flag.deinit(app.gpa);
     var any = false;
-    for (&pixels, &flags.flown, &app.cursor_flag_files, wanted, 0..) |*flag, *flown, *last, file, role| {
-        if (file.path().len != 0) flag.* = decodeFlag(file.path()) catch null;
-        flown.* = flag.* != null;
-        if (flown.*) {
-            last.* = file;
-        } else if (app.cursor_actor.flies(@enumFromInt(role)) and last.path().len != 0) {
-            flag.* = decodeFlag(last.path()) catch null;
-        }
-        if (flag.* == null) last.* = .{};
+    for (files[0..count], pixels[0..count], kept[0..count]) |file, *flag, *borrowed| {
+        borrowed.* = std.mem.eql(u8, &file.name, &home.file.name);
+        flag.* = if (borrowed.*) home.pixels else decodeFlag(file.path()) catch null;
         any = any or flag.* != null;
     }
     if (any) {
         if (flagSheet(pixels)) |pictures| {
-            flags.pictures = pictures;
+            var flags: cursor_model.Flags = .{};
+            for (pictures, files, flown_as) |pictured, file, role| {
+                var picture = pictured orelse continue;
+                picture.name = file.name;
+                flags = if (role) |as| flags.with(as, picture) else flags.keeping(picture);
+            }
             return flags;
         } else |_| {}
     }
-    app.cursor_flag_files = @splat(.{});
     app.renderer.setCursorPicture(app.gpa, null, .{ 0, 0 }) catch {};
     return null;
 }
@@ -1721,13 +1766,13 @@ fn homeCode(setting: []const u8) [8]u8 {
 /// Hands the renderer the flags' pictures as one texture, one under
 /// another, as the texture of the cursor's model. Returned is where each
 /// is in it.
-fn flagSheet(flags: [cursor_model.roles]?texture.Pixels) ![cursor_model.roles]?cursor_model.Picture {
+fn flagSheet(flags: [cursor_model.most_flags]?texture.Pixels) ![cursor_model.most_flags]?cursor_model.Picture {
     // Each flag's own edge is drawn on into the gap between it and the
     // next and beside the narrower ones, so that the smaller copies of
     // the texture (its mipmaps) do not mix one flag into another.
     const gap = 16;
     var size: [2]u32 = .{ 0, 0 };
-    var tops: [cursor_model.roles]u32 = undefined;
+    var tops: [cursor_model.most_flags]u32 = undefined;
     for (flags, &tops) |held, *top| {
         const flag = held orelse continue;
         if (size[1] != 0) size[1] += gap;
@@ -1736,7 +1781,7 @@ fn flagSheet(flags: [cursor_model.roles]?texture.Pixels) ![cursor_model.roles]?c
     }
     const sheet = try app.gpa.alloc(u8, @as(usize, size[0]) * size[1] * 4);
     defer app.gpa.free(sheet);
-    var pictures: [cursor_model.roles]?cursor_model.Picture = @splat(null);
+    var pictures: [cursor_model.most_flags]?cursor_model.Picture = @splat(null);
     const width: f32 = @floatFromInt(size[0]);
     const height: f32 = @floatFromInt(size[1]);
     for (flags, tops, &pictures) |held, top, *picture| {

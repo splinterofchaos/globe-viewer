@@ -295,7 +295,16 @@ pub const Mesh = struct {
 pub const Picture = struct {
     aspect: f64,
     uv: [4]f32 = .{ 0, 0, 1, 1 },
+    /// Which flag it is a picture of: two pictures of one name are of one
+    /// flag.
+    name: Name = @splat(0),
 };
+/// The name of a flag, padded with zeros.
+pub const Name = [40]u8;
+/// The most flags that one halyard carries, those on their way up and
+/// down among them: a bound on how many cloths are simulated, however
+/// fast the pointer crosses borders.
+pub const most_flags = cloth_zig.most_cloths;
 
 /// What a flag is flown as. The roles are in the order of their places on
 /// the halyard, from the top.
@@ -309,22 +318,58 @@ pub const Role = enum {
     /// The flag of the region that the pointer is on.
     region,
 };
-pub const roles = @typeInfo(Role).@"enum".fields.len;
+pub const roles: comptime_int = @typeInfo(Role).@"enum".fields.len;
 
-/// The flags of one halyard, by role.
+/// The flags of one halyard.
 pub const Flags = struct {
-    /// Each role's picture; null for a role that has no flag.
-    pictures: [roles]?Picture = @splat(null),
-    /// Which of them are to fly. One that is not, and whose cloth is still
-    /// on the halyard, is hauled down under the picture that it has here.
-    flown: [roles]bool = @splat(false),
+    /// The picture of every flag that is to fly, and of every one that is
+    /// still on the halyard, which is hauled down under its picture here.
+    pictures: [most_flags]?Picture = @splat(null),
+    /// Which of `pictures` each role flies; null for a role that flies
+    /// no flag.
+    flown: [roles]?usize = @splat(null),
 
     /// These flags, and `picture` flying as `role`.
     pub fn with(flags: Flags, role: Role, picture: Picture) Flags {
         var more = flags;
-        more.pictures[@intFromEnum(role)] = picture;
-        more.flown[@intFromEnum(role)] = true;
+        more.flown[@intFromEnum(role)] = more.add(picture);
         return more;
+    }
+
+    /// These flags, and the picture of a flag that is not to fly.
+    pub fn keeping(flags: Flags, picture: Picture) Flags {
+        var more = flags;
+        _ = more.add(picture);
+        return more;
+    }
+
+    /// These flags, with none flying as `role`. The picture stays.
+    pub fn without(flags: Flags, role: Role) Flags {
+        var fewer = flags;
+        fewer.flown[@intFromEnum(role)] = null;
+        return fewer;
+    }
+
+    /// Where the picture is among `pictures`, put there if no picture of
+    /// its name is; null if there is no room for it.
+    fn add(flags: *Flags, picture: Picture) ?usize {
+        for (&flags.pictures, 0..) |*held, nth| {
+            if (held.*) |had| if (!std.mem.eql(u8, &had.name, &picture.name)) continue;
+            held.* = picture;
+            return nth;
+        }
+        return null;
+    }
+
+    /// The picture that a role flies.
+    fn of(flags: *const Flags, role: usize) ?Picture {
+        return flags.pictures[flags.flown[role] orelse return null];
+    }
+
+    /// The picture of the flag of a name.
+    fn named(flags: *const Flags, name: Name) ?Picture {
+        for (flags.pictures) |held| if (held) |picture| if (std.mem.eql(u8, &picture.name, &name)) return picture;
+        return null;
     }
 };
 
@@ -910,9 +955,8 @@ fn stations(flags: Flags, length: f64) [roles]?Station {
     var found: [roles]?Station = @splat(null);
     var top: f64 = hook_drop;
     var tall: f64 = country_hoist;
-    for (&found, flags.pictures, flags.flown) |*station, pictured, flown| {
-        const picture = pictured orelse continue;
-        if (!flown) continue;
+    for (&found, 0..) |*station, role| {
+        const picture = flags.of(role) orelse continue;
         const size = flagSize(if (picture.aspect > 0) picture.aspect else 1.5, tall);
         const bottom = @min(top + size.hoist, length);
         station.* = .{
@@ -1020,13 +1064,22 @@ fn boatFrame(actor: *const Actor, space: Space) BoatFrame {
 /// boat's peak.
 const hidden_afloat = 10.0;
 
+/// A flag on the halyard: flying, or on its way up or down.
+const Hoisted = struct {
+    name: Name,
+    /// Its cloth, in logical pixels, and how far it has been hauled.
+    cloth: cloth_zig.Cloth,
+    haul: Haul,
+    /// How many flags had come to the halyard before it.
+    arrival: u64,
+};
+
 /// What a model keeps from one frame to the next.
 pub const Actor = struct {
-    /// The cloth of each role's flag, in logical pixels, while that flag is
-    /// on the halyard (they keep their pose while a crab is the look),
-    /// and how far each has been hauled.
-    cloths: [roles]?cloth_zig.Cloth = @splat(null),
-    hauls: [roles]Haul = @splat(.{}),
+    /// The flags on the halyard (they keep their pose while a crab is the
+    /// look), and how many have ever come to it.
+    hoisted: [most_flags]?Hoisted = @splat(null),
+    arrivals: u64 = 0,
     /// The halyard's fall that carries them, and the air that they all
     /// fly in.
     halyard: ?cloth_zig.Halyard = null,
@@ -1061,21 +1114,62 @@ pub const Actor = struct {
     /// on the boat's rocking.
     fn poleAxis(actor: *const Actor, space: Space) ?Vec3 {
         if (actor.rocking <= 0) return null;
-        const eased = actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
-        return math.normalize(space.up + math.scale(boatFrame(actor, space).z - space.up, eased));
+        return math.normalize(space.up + math.scale(boatFrame(actor, space).z - space.up, actor.howAfloat()));
+    }
+
+    /// How far afloat the pole is, eased at both ends: 0 ashore and 1 in
+    /// the boat. It is the boat's size, as a share of its own, and how
+    /// much of the boat's rocking the pole has taken on: the boat grows
+    /// under the pole from nothing as the pole comes to rock with it.
+    fn howAfloat(actor: *const Actor) f64 {
+        return actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
     }
 
     /// How far above the map the pole's foot is: the boat's heave, as
     /// far as the pole has taken on the boat's rocking.
     fn poleLift(actor: *const Actor) f64 {
-        const eased = actor.rocking * actor.rocking * (3 - 2 * actor.rocking);
-        return eased * heave * @sin(1.3 * actor.time);
+        return actor.howAfloat() * heave * @sin(1.3 * actor.time);
     }
 
-    /// Whether the flag of a role is on the halyard: flying, or on its way
-    /// up or down.
-    pub fn flies(actor: *const Actor, role: Role) bool {
-        return actor.cloths[@intFromEnum(role)] != null;
+    /// The names of the flags on the halyard, the last to come first.
+    pub fn onHalyard(actor: *const Actor, names: *[most_flags]Name) []const Name {
+        var arrivals: [most_flags]u64 = undefined;
+        var count: usize = 0;
+        for (&actor.hoisted) |*slot| {
+            const flag = if (slot.*) |*flag| flag else continue;
+            var at = count;
+            while (at > 0 and arrivals[at - 1] < flag.arrival) : (at -= 1) {
+                arrivals[at] = arrivals[at - 1];
+                names[at] = names[at - 1];
+            }
+            arrivals[at] = flag.arrival;
+            names[at] = flag.name;
+            count += 1;
+        }
+        return names[0..count];
+    }
+
+    /// The flag of a name, if it is on the halyard.
+    fn flagNamed(actor: *Actor, name: Name) ?*Hoisted {
+        for (&actor.hoisted) |*slot| if (slot.*) |*flag| if (std.mem.eql(u8, &flag.name, &name)) return flag;
+        return null;
+    }
+
+    /// A place for one more flag on the halyard. From a full one, the
+    /// first to have come of the flags that are being hauled down is
+    /// taken off, wherever it is on its way. Null if every flag on a full
+    /// halyard is to fly.
+    fn room(actor: *Actor) ?*?Hoisted {
+        var first: ?*?Hoisted = null;
+        for (&actor.hoisted) |*slot| {
+            const flag = if (slot.*) |*flag| flag else return slot;
+            if (!flag.haul.struck) continue;
+            if (first) |found| if (found.*.?.arrival < flag.arrival) continue;
+            first = slot;
+        }
+        const taken = first orelse return null;
+        taken.* = null;
+        return taken;
     }
 
     /// The pointer has left the globe: wherever it comes back, it has not
@@ -1084,7 +1178,7 @@ pub const Actor = struct {
         actor.place = null;
         actor.trail = null;
         actor.velocity = .{ 0, 0, 0 };
-        for (&actor.cloths) |*cloth| cloth.* = null;
+        for (&actor.hoisted) |*slot| slot.* = null;
         actor.halyard = null;
         actor.air.started = false;
         actor.fall = null;
@@ -1144,22 +1238,23 @@ pub const Actor = struct {
         // with it whole, and does not swing them.
         if (actor.axes) |was| {
             const rows = [3]Vec3{ was.fromWorld(space.x), was.fromWorld(space.y), was.fromWorld(space.z) };
-            for (&actor.cloths) |*flown| if (flown.*) |*cloth| cloth.turn(rows);
+            for (&actor.hoisted) |*slot| if (slot.*) |*flag| flag.cloth.turn(rows);
             if (actor.halyard) |*halyard| halyard.turn(rows);
             actor.air.turn(rows);
             if (actor.fall) |*fall| fall.turn(rows);
         }
         actor.axes = space;
-        const given = carried orelse return;
+        if (look == .crab) return;
         const afloat = look == .boat;
         var flying = false;
-        for (actor.cloths) |cloth| flying = flying or cloth != null;
+        for (&actor.hoisted) |*slot| flying = flying or slot.* != null;
         // The pole takes on the boat's rocking, and gives it up on land,
         // over the time that a flag is hoisted in.
         if (!flying) actor.rocking = if (afloat) 1 else 0;
         // In the user's time, as the setting is, whatever the cloth's is.
         const hauled = seconds / std.math.clamp(options.hoist_time, hoist_times[0], hoist_times[1]);
         actor.rocking = std.math.clamp(actor.rocking + if (afloat) hauled else -hauled, 0, 1);
+        const given = carried orelse return;
         // The cloths are kept about the pole's foot, which the pointer
         // carries over the map and the boat's heave lifts.
         const lifted = actor.poleLift();
@@ -1173,38 +1268,61 @@ pub const Actor = struct {
         const halyard = &actor.halyard.?;
 
         // The one rule for every flag: it has a place on the halyard
-        // while it is to fly, which is its station; it comes to the
-        // halyard at the cleat, bent on small, and leaves it there; and
-        // it slides to wherever its place now is. No flag's travel has to
-        // do with another's, and two may pass. With nothing on the
-        // halyard yet, the flags are in their places from the start.
+        // while it is to fly, which is its role's station; it comes to
+        // the halyard at the cleat, bent on small, and leaves it there;
+        // and it slides to wherever its place now is. A flag is its own
+        // cloth: where a role's flag gives way to another, the one is
+        // hauled down as the other is hoisted. No flag's travel has to do
+        // with another's, and two may pass. With nothing on the halyard
+        // yet, the flags are in their places from the start.
         const wanted = stations(given, run.length);
-        var flown: [roles]cloth_zig.Flown = undefined;
-        var count: usize = 0;
-        for (&actor.cloths, &actor.hauls, wanted) |*cloth, *haul, station| {
+        for (&actor.hoisted) |*slot| {
+            const hoisted = if (slot.*) |*hoisted| hoisted else continue;
+            const haul = &hoisted.haul;
+            const station: ?Station = for (wanted, 0..) |station, role| {
+                if (given.of(role)) |picture| if (std.mem.eql(u8, &picture.name, &hoisted.name)) break station;
+            } else null;
             if (station) |berth| {
-                if (cloth.* == null) {
-                    haul.* = .at(berth);
-                    if (flying) haul.* = .{ .from = haul.bentOn(run.length), .to = berth.hoist, .share = 0, .full = haul.full, .fly_per_hoist = haul.fly_per_hoist };
-                } else {
-                    haul.aim(berth.hoist);
-                    haul.full = berth.hoist.height();
-                    haul.fly_per_hoist = berth.fly_per_hoist;
-                }
+                haul.aim(berth.hoist);
+                haul.full = berth.hoist.height();
+                haul.fly_per_hoist = berth.fly_per_hoist;
                 haul.struck = false;
-            } else if (cloth.* != null and !haul.struck) {
+            } else if (!haul.struck) {
                 haul.aim(haul.bentOn(run.length));
                 haul.struck = true;
             }
-            if (cloth.* != null) haul.share = @min(haul.share + hauled, 1);
-            if (haul.struck and haul.share >= 1) cloth.* = null;
-            if (station == null and cloth.* == null) continue;
-            const hoist = haul.now();
-            const fly = hoist.height() * haul.fly_per_hoist;
-            if (cloth.* == null or cloth.*.?.columns != options.cloth_columns) {
-                cloth.* = .init(hoist, halyard.at(run.length, hoist.top), halyard.at(run.length, hoist.bottom), flag.fly_direction, fly, options.cloth_columns);
+            haul.share = @min(haul.share + hauled, 1);
+            if (haul.struck and haul.share >= 1) slot.* = null;
+        }
+        for (wanted, 0..) |station, role| {
+            const berth = station orelse continue;
+            const name = given.of(role).?.name;
+            if (actor.flagNamed(name) != null) continue;
+            const slot = actor.room() orelse continue;
+            var haul: Haul = .at(berth);
+            if (flying) {
+                haul.from = haul.bentOn(run.length);
+                haul.share = 0;
             }
-            flown[count] = .{ .cloth = &cloth.*.?, .hoist = hoist, .fly = fly };
+            const hoist = haul.now();
+            slot.* = .{
+                .name = name,
+                .cloth = .init(hoist, halyard.at(run.length, hoist.top), halyard.at(run.length, hoist.bottom), flag.fly_direction, hoist.height() * haul.fly_per_hoist, options.cloth_columns),
+                .haul = haul,
+                .arrival = actor.arrivals,
+            };
+            actor.arrivals += 1;
+        }
+        var flown: [most_flags]cloth_zig.Flown = undefined;
+        var count: usize = 0;
+        for (&actor.hoisted) |*slot| {
+            const hoisted = if (slot.*) |*hoisted| hoisted else continue;
+            const hoist = hoisted.haul.now();
+            const fly = hoist.height() * hoisted.haul.fly_per_hoist;
+            if (hoisted.cloth.columns != options.cloth_columns) {
+                hoisted.cloth = .init(hoist, halyard.at(run.length, hoist.top), halyard.at(run.length, hoist.bottom), flag.fly_direction, fly, options.cloth_columns);
+            }
+            flown[count] = .{ .cloth = &hoisted.cloth, .hoist = hoist, .fly = fly };
             count += 1;
         }
 
@@ -1256,16 +1374,26 @@ pub const Actor = struct {
     pub fn build(actor: *const Actor, mesh: *Mesh, look: Look, space: Space, options: Options) void {
         mesh.clear();
         switch (look) {
-            .flag => |given| actor.buildFlags(mesh, given, space, options, false),
-            .boat => |flown| {
-                const frame = boatFrame(actor, space);
-                mesh.pose = .{ .origin = math.scale(frame.origin, options.scale), .x = frame.x, .y = frame.y, .z = frame.z, .scale = options.scale };
-                const hull_count = addPaperBoat(mesh);
+            .flag, .boat => {
+                const flown: ?Flags = switch (look) {
+                    .flag => |given| given,
+                    .boat => |given| given,
+                    .crab => unreachable,
+                };
+                // The boat is under the pole while the pole is at all
+                // afloat, at the size that goes with that.
+                const size = actor.howAfloat();
+                var hull_count: usize = 0;
+                if (size > 0) {
+                    const frame = boatFrame(actor, space);
+                    mesh.pose = .{ .origin = math.scale(frame.origin, options.scale * size), .x = frame.x, .y = frame.y, .z = frame.z, .scale = options.scale * size };
+                    hull_count = addPaperBoat(mesh);
+                }
                 // The flagpole stands in it where it stands on the map,
                 // and rocks with it.
-                if (flown) |given| actor.buildFlags(mesh, given, space, options, true);
+                if (flown) |given| actor.buildFlags(mesh, given, space, options, hidden_afloat * size);
                 mesh.pose = .{};
-                addMapSurface(mesh, mesh.vertices.items[0..hull_count], space.up, water_reach * options.scale);
+                if (hull_count > 0) addMapSurface(mesh, mesh.vertices.items[0..hull_count], space.up, water_reach * options.scale);
             },
             .crab => {
                 const up = space.up;
@@ -1276,10 +1404,10 @@ pub const Actor = struct {
         }
     }
 
-    /// Adds the flagpole and its flags to the mesh. `afloat` is whether
-    /// it stands in the boat: its foot, which is inside the boat's peak,
-    /// is then left out.
-    fn buildFlags(actor: *const Actor, mesh: *Mesh, given: Flags, space: Space, options: Options, afloat: bool) void {
+    /// Adds the flagpole and its flags to the mesh. What of the pole's
+    /// model is lower than `hidden` is left out: its foot, which is inside
+    /// the peak of the boat that it stands in.
+    fn buildFlags(actor: *const Actor, mesh: *Mesh, given: Flags, space: Space, options: Options, hidden: f64) void {
         {
             {
                 const flag = flagPose(space, options, actor.poleAxis(space));
@@ -1298,7 +1426,7 @@ pub const Actor = struct {
                     const bolt = model.object("finial_bolt");
                     for (model.triangles, 0..) |triangle, nth| {
                         if (!finial) if (bolt) |part| if (nth >= part.first and nth < part.first + part.count) continue;
-                        if (afloat and @max(triangle.positions[0][2], triangle.positions[1][2], triangle.positions[2][2]) * metre < hidden_afloat) continue;
+                        if (@max(triangle.positions[0][2], triangle.positions[1][2], triangle.positions[2][2]) * metre < hidden) continue;
                         mesh.smoothTriangle(triangle.positions, triangle.normals, @splat(Vertex.untextured), if (triangle.color) |paint| encoded(paint) else pole_color);
                     }
                     // The spans of halyard that carry no flag, as the
@@ -1332,9 +1460,9 @@ pub const Actor = struct {
                 // origin to the cleat. Its particles are near enough to
                 // each other to be joined by straight pieces.
                 if (actor.halyard) |*halyard| mesh.rope(&halyard.positions, pole.halyard, 1, halyard_color);
-                for (&actor.cloths, given.pictures) |*flown, pictured| {
-                    const cloth = if (flown.*) |*cloth| cloth else continue;
-                    addCloth(mesh, cloth, (pictured orelse continue).uv);
+                for (&actor.hoisted) |*slot| {
+                    const hoisted = if (slot.*) |*hoisted| hoisted else continue;
+                    addCloth(mesh, &hoisted.cloth, (given.named(hoisted.name) orelse continue).uv);
                 }
                 if (options.show_air) addAir(mesh, &actor.air);
                 mesh.pose = .{ .scale = options.scale };
@@ -1674,7 +1802,7 @@ test "the flag's pole stands upright on the hot spot" {
         textured += 1;
         furthest_right = @max(furthest_right, vertex.position[0]);
     }
-    const cloth = &actor.cloths[@intFromEnum(Role.country)].?;
+    const cloth = &actor.hoisted[0].?.cloth;
     try testing.expectEqual((cloth.columns - 1) * (cloth.rows - 1) * 6, textured);
     try testing.expect(furthest_right > 2 * 0.6 * 1.5 * country_hoist);
 }
@@ -2005,72 +2133,152 @@ test "the halyard's first vertex says which fall carries the flags, whatever ord
     try testing.expectError(error.Origin, Falls.of(halyard.path, null));
 }
 
-/// The top and the bottom of a role's hoist, as distances along the
-/// halyard; null if its flag is not on the halyard.
-fn hoistOf(actor: *const Actor, role: Role) ?cloth_zig.Hoist {
-    return if (actor.flies(role)) actor.hauls[@intFromEnum(role)].now() else null;
+/// A picture of the flag of a name, for a test.
+fn pictureOf(name: []const u8, aspect: f64) Picture {
+    var picture: Picture = .{ .aspect = aspect };
+    @memcpy(picture.name[0..name.len], name);
+    return picture;
+}
+
+/// The top and the bottom of a flag's hoist, as distances along the
+/// halyard; null if the flag is not on the halyard.
+fn hoistOf(actor: *Actor, name: []const u8) ?cloth_zig.Hoist {
+    return (actor.flagNamed(pictureOf(name, 1).name) orelse return null).haul.now();
+}
+
+fn flies(actor: *Actor, name: []const u8) bool {
+    return hoistOf(actor, name) != null;
 }
 
 test "a region's flag is hoisted from the cleat and hauled down to it, in the user's time" {
     var actor: Actor = .{};
     const options: Options = .{ .hoist_time = 0.5, .simulation_speed = 0.25 };
-    const country = (Flags{}).with(.country, .{ .aspect = 1.5 });
-    const both = country.with(.region, .{ .aspect = 1.5 });
+    const country = (Flags{}).with(.country, pictureOf("land", 1.5));
+    const both = country.with(.region, pictureOf("shire", 1.5));
     const rope = flagPose(overhead, options, null).run.length;
     const frame = 1.0 / 60.0;
     for (0..30) |_| actor.update(.{ .flag = country }, overhead, overhead_place, frame, options);
     // The country's flag is in its place from the start.
-    const top = hoistOf(&actor, .country).?;
+    const top = hoistOf(&actor, "land").?;
     try testing.expectApproxEqAbs(hook_drop, top.top, 1e-9);
     try testing.expectApproxEqAbs(country_hoist, top.height(), 1e-9);
-    try testing.expect(!actor.flies(.region));
+    try testing.expect(!flies(&actor, "shire"));
 
     // The region's comes to the halyard by the cleat, small.
     actor.update(.{ .flag = both }, overhead, overhead_place, frame, options);
-    const bent = hoistOf(&actor, .region).?;
+    const bent = hoistOf(&actor, "shire").?;
     try testing.expect(bent.bottom > rope - 0.5 and bent.height() < 0.1 * region_hoist);
     // After the hoist time it flies under the country's, which has not moved.
     for (0..30) |_| actor.update(.{ .flag = both }, overhead, overhead_place, frame, options);
-    const under = hoistOf(&actor, .region).?;
+    const under = hoistOf(&actor, "shire").?;
     try testing.expectApproxEqAbs(hook_drop + country_hoist + flag_gap, under.top, 1e-9);
     try testing.expectApproxEqAbs(region_hoist, under.height(), 1e-9);
-    try testing.expectEqual(top, hoistOf(&actor, .country).?);
+    try testing.expectEqual(top, hoistOf(&actor, "land").?);
     // Its cloth is where the halyard is there.
-    const cloth = &actor.cloths[@intFromEnum(Role.region)].?;
+    const cloth = &actor.flagNamed(pictureOf("shire", 1).name).?.cloth;
     try testing.expect(math.length(cloth.positions[0] - actor.halyard.?.at(rope, under.top)) < 1e-9);
 
     // Left, it is hauled down, and is gone after the same time; called
     // back on the way, it goes back up from where it is.
-    var down = both;
-    down.flown[@intFromEnum(Role.region)] = false;
+    const down = both.without(.region);
     for (0..10) |_| actor.update(.{ .flag = down }, overhead, overhead_place, frame, options);
-    const lowered = hoistOf(&actor, .region).?;
+    const lowered = hoistOf(&actor, "shire").?;
     try testing.expect(lowered.top > under.top and lowered.bottom < rope);
     actor.update(.{ .flag = both }, overhead, overhead_place, frame, options);
-    try testing.expect(hoistOf(&actor, .region).?.top < lowered.top);
+    try testing.expect(hoistOf(&actor, "shire").?.top < lowered.top);
     for (0..31) |_| actor.update(.{ .flag = down }, overhead, overhead_place, frame, options);
-    try testing.expect(!actor.flies(.region));
-    try testing.expect(actor.flies(.country));
+    try testing.expect(!flies(&actor, "shire"));
+    try testing.expect(flies(&actor, "land"));
+}
+
+test "a flag that gives way to another is hauled down as the other is hoisted, and a full halyard loses the first to have come" {
+    var actor: Actor = .{};
+    const options: Options = .{ .hoist_time = 2 };
+    const rope = flagPose(overhead, options, null).run.length;
+    const frame = 1.0 / 60.0;
+    const first = (Flags{}).with(.country, pictureOf("a", 1.5));
+    for (0..10) |_| actor.update(.{ .flag = first }, overhead, overhead_place, frame, options);
+    const flown = hoistOf(&actor, "a").?;
+
+    // Another country's flag: the one comes down from its place, small
+    // at the cleat, and the other goes up to that place, each its own
+    // cloth.
+    const second = first.without(.country).with(.country, pictureOf("b", 1.0));
+    for (0..30) |_| actor.update(.{ .flag = second }, overhead, overhead_place, frame, options);
+    const leaving = hoistOf(&actor, "a").?;
+    const coming = hoistOf(&actor, "b").?;
+    try testing.expect(leaving.top > flown.top and leaving.height() < flown.height());
+    try testing.expect(coming.top > flown.top and coming.bottom < rope and coming.height() < flown.height());
+    for (0..91) |_| actor.update(.{ .flag = second }, overhead, overhead_place, frame, options);
+    try testing.expect(!flies(&actor, "a"));
+    try testing.expectApproxEqAbs(hook_drop, hoistOf(&actor, "b").?.top, 1e-9);
+
+    // Countries faster than flags come down: each for half as long as
+    // the one before, so that every flag is still on its way down when
+    // the halyard is full. One more takes the place of "b", the first to
+    // have come of those being hauled down, and never that of the flag
+    // that is to fly.
+    const slow: Options = .{ .hoist_time = 10 };
+    var names: [most_flags]Name = undefined;
+    var hold: usize = 300;
+    var letter: u8 = 'c';
+    while (actor.onHalyard(&names).len < most_flags) : (letter += 1) {
+        const flags = (Flags{}).with(.country, pictureOf(&.{letter}, 1.5));
+        for (0..hold) |_| actor.update(.{ .flag = flags }, overhead, overhead_place, frame, slow);
+        hold /= 2;
+        try testing.expect(hold > 0);
+    }
+    try testing.expect(flies(&actor, "b"));
+    const last = (Flags{}).with(.country, pictureOf("last", 1.5));
+    actor.update(.{ .flag = last }, overhead, overhead_place, frame, slow);
+    try testing.expectEqual(most_flags, actor.onHalyard(&names).len);
+    try testing.expectEqual(pictureOf("last", 1).name, names[0]);
+    try testing.expect(!flies(&actor, "b") and flies(&actor, "c"));
+}
+
+test "the boat grows under the pole as the pole goes afloat, and is gone ashore" {
+    var actor: Actor = .{};
+    const options: Options = .{ .hoist_time = 0.5 };
+    const flags = (Flags{}).with(.country, pictureOf("land", 1.5));
+    const frame = 1.0 / 60.0;
+    var mesh = try Mesh.init(testing.allocator);
+    defer mesh.deinit(testing.allocator);
+    for (0..5) |_| actor.update(.{ .flag = flags }, overhead, overhead_place, frame, options);
+    actor.build(&mesh, .{ .flag = flags }, overhead, options);
+    const ashore = mesh.vertices.items.len;
+
+    // Half of the way afloat, the hull is there at half of its size.
+    for (0..15) |_| actor.update(.{ .boat = flags }, overhead, overhead_place, frame, options);
+    try testing.expectApproxEqAbs(0.5, actor.howAfloat(), 1e-9);
+    actor.build(&mesh, .{ .boat = flags }, overhead, options);
+    try testing.expect(mesh.vertices.items.len > ashore);
+    // Back on land it shrinks from the size that it has, and is gone.
+    for (0..5) |_| actor.update(.{ .flag = flags }, overhead, overhead_place, frame, options);
+    try testing.expect(actor.howAfloat() > 0 and actor.howAfloat() < 0.5);
+    actor.build(&mesh, .{ .flag = flags }, overhead, options);
+    try testing.expect(mesh.vertices.items.len > ashore);
+    for (0..15) |_| actor.update(.{ .flag = flags }, overhead, overhead_place, frame, options);
+    actor.build(&mesh, .{ .flag = flags }, overhead, options);
+    try testing.expectEqual(ashore, mesh.vertices.items.len);
 }
 
 test "afloat the ensign goes to the top and the country's flag slides under it, and back ashore" {
     var actor: Actor = .{};
     const options: Options = .{ .hoist_time = 0.5 };
-    const country = (Flags{}).with(.country, .{ .aspect = 1.5 });
-    const afloat = country.with(.ensign, .{ .aspect = 1.6 });
-    var ashore = afloat;
-    ashore.flown[@intFromEnum(Role.ensign)] = false;
+    const country = (Flags{}).with(.country, pictureOf("land", 1.5));
+    const afloat = country.with(.ensign, pictureOf("home", 1.6));
+    const ashore = afloat.without(.ensign);
     const frame = 1.0 / 60.0;
     for (0..30) |_| actor.update(.{ .flag = country }, overhead, overhead_place, frame, options);
-    const cloth = &actor.cloths[@intFromEnum(Role.country)].?;
+    const cloth = &actor.flagNamed(pictureOf("land", 1).name).?.cloth;
     const kept = cloth.positions[cloth.count() - 1];
 
     actor.update(.{ .boat = afloat }, overhead, overhead_place, frame, options);
     // The same cloth goes on as it is, a frame older.
     try testing.expect(math.length(cloth.positions[cloth.count() - 1] - kept) < 3);
     for (0..31) |_| actor.update(.{ .boat = afloat }, overhead, overhead_place, frame, options);
-    const ensign = hoistOf(&actor, .ensign).?;
-    const courtesy = hoistOf(&actor, .country).?;
+    const ensign = hoistOf(&actor, "home").?;
+    const courtesy = hoistOf(&actor, "land").?;
     try testing.expectApproxEqAbs(hook_drop, ensign.top, 1e-9);
     try testing.expectApproxEqAbs(country_hoist, ensign.height(), 1e-9);
     try testing.expectApproxEqAbs(ensign.bottom + flag_gap, courtesy.top, 1e-9);
@@ -2078,31 +2286,31 @@ test "afloat the ensign goes to the top and the country's flag slides under it, 
 
     // Ashore, and into a region at once: three flags are on the halyard
     // while the ensign comes down.
-    const landed = ashore.with(.region, .{ .aspect = 1.5 });
+    const landed = ashore.with(.region, pictureOf("shire", 1.5));
     for (0..10) |_| actor.update(.{ .flag = landed }, overhead, overhead_place, frame, options);
-    try testing.expect(actor.flies(.ensign) and actor.flies(.country) and actor.flies(.region));
+    try testing.expect(flies(&actor, "home") and flies(&actor, "land") and flies(&actor, "shire"));
     var mesh = try Mesh.init(testing.allocator);
     defer mesh.deinit(testing.allocator);
     actor.build(&mesh, .{ .flag = landed }, overhead, options);
     for (mesh.vertices.items) |vertex| try testing.expect(std.math.isFinite(vertex.position[0] + vertex.position[1] + vertex.position[2]));
     for (0..31) |_| actor.update(.{ .flag = landed }, overhead, overhead_place, frame, options);
-    try testing.expect(!actor.flies(.ensign));
-    try testing.expectApproxEqAbs(hook_drop, hoistOf(&actor, .country).?.top, 1e-9);
-    try testing.expectApproxEqAbs(country_hoist, hoistOf(&actor, .country).?.height(), 1e-9);
-    try testing.expectApproxEqAbs(hook_drop + country_hoist + flag_gap, hoistOf(&actor, .region).?.top, 1e-9);
+    try testing.expect(!flies(&actor, "home"));
+    try testing.expectApproxEqAbs(hook_drop, hoistOf(&actor, "land").?.top, 1e-9);
+    try testing.expectApproxEqAbs(country_hoist, hoistOf(&actor, "land").?.height(), 1e-9);
+    try testing.expectApproxEqAbs(hook_drop + country_hoist + flag_gap, hoistOf(&actor, "shire").?.top, 1e-9);
 }
 
 test "a halyard too short for its flags holds them at its end, and nothing comes to no number" {
     var actor: Actor = .{};
     // The shortest pole with the highest cleat, and three flags asked for.
     const options: Options = .{ .pole_height = 12, .cleat_height = highest_cleat };
-    const three = (Flags{}).with(.ensign, .{ .aspect = 0.8 }).with(.country, .{ .aspect = 0 }).with(.region, .{ .aspect = 2.6 });
+    const three = (Flags{}).with(.ensign, pictureOf("home", 0.8)).with(.country, pictureOf("land", 0)).with(.region, pictureOf("shire", 2.6));
     const rope = flagPose(overhead, options, null).run.length;
     for (0..90) |_| actor.update(.{ .boat = three }, overhead, overhead_place, 1.0 / 60.0, options);
-    for (std.enums.values(Role)) |role| {
-        const hoist = hoistOf(&actor, role).?;
+    for ([_][]const u8{ "home", "land", "shire" }) |name| {
+        const hoist = hoistOf(&actor, name).?;
         try testing.expect(hoist.top >= 0 and hoist.bottom <= rope + 1e-9 and hoist.height() > 0);
-        const cloth = &actor.cloths[@intFromEnum(role)].?;
+        const cloth = &actor.flagNamed(pictureOf(name, 1).name).?.cloth;
         for (cloth.positions[0..cloth.count()]) |position| try testing.expect(std.math.isFinite(position[0] + position[1] + position[2]));
     }
 }

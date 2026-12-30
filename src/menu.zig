@@ -605,7 +605,7 @@ fn cursorSection(column: *ui.Column, cursor: *Settings.Cursor, terrain_lighting:
         column.number("Cloth stretch", &cursor.cloth_stretch, .{ .max = 1, .unit = .percent });
         column.number("Halyard slack", &cursor.halyard_slack, .{ .max = 0.5, .unit = .percent });
         if (!pole_modelled) column.number("Halyard cleat height", &cursor.cleat_height, .{ .max = @import("cursor_model.zig").highest_cleat, .unit = .percent });
-        column.number("Region flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
+        column.number("Flag hoist time", &cursor.region_hoist_time, .{ .min = model.hoist_times[0], .max = model.hoist_times[1], .unit = .seconds });
         column.number("Gravity", &cursor.gravity, .{ .max = 5, .unit = .times });
         column.number("Simulation speed", &cursor.simulation_speed, .{ .min = 0.05, .max = 2, .unit = .times });
 
