@@ -7,8 +7,9 @@ zig-pkg/
 # the next build makes it again. What is kept is in static_assets.
 assets/
 
-# Blender's backup of a model's file.
+# Blender's backup of a model's file, and Paint's file of the icon's layers.
 *.blend1
+*.paint
 
 # The app's saved options, written beside the program.
 settings.json

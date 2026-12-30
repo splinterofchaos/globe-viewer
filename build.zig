@@ -33,6 +33,8 @@ const package_name = "globe-windows-x64";
 const heights_png = "assets/downloads/heights.png";
 /// The same of tools/bake_satellite.py and tools/pack_satellite.zig.
 const satellite_png = "assets/downloads/satellite.png";
+/// The app's icon, 256 pixels square.
+const icon_png = "static_assets/icon.png";
 /// The folders of static_assets that the app reads, among its assets.
 const kept_assets = [_][]const u8{ "fonts", "models" };
 /// The files of assets that the app reads: all of it but the downloads.
@@ -264,6 +266,21 @@ fn addApp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin
         },
     });
     addStb(b, app_module);
+    // The icon: the window's is decoded from the picture as the app starts
+    // (src/app_icon.zig); the one Windows shows for the program's file is
+    // linked into it, as an icon file that holds the same PNG.
+    app_module.addAnonymousImport("icon_png", .{ .root_source_file = b.path(icon_png) });
+    if (target.result.os.tag == .windows) {
+        const png = @embedFile(icon_png);
+        var size: [4]u8 = undefined;
+        std.mem.writeInt(u32, &size, png.len, .little);
+        // One picture; a width and height of 0 stand for 256; 32 bits to a
+        // pixel; the picture's bytes follow these 22.
+        const head = [_]u8{ 0, 0, 1, 0, 1, 0 } ++ [_]u8{ 0, 0, 0, 0, 1, 0, 32, 0 } ++ size ++ [_]u8{ 22, 0, 0, 0 };
+        const resources = b.addWriteFiles();
+        _ = resources.add("icon.ico", head ++ png);
+        app_module.addWin32ResourceFile(.{ .file = resources.add("icon.rc", "1 ICON \"icon.ico\"\n") });
+    }
     if (target.result.os.tag == .windows) app_module.addCSourceFile(.{ .file = b.path("src/d3d11_texture.c"), .flags = &.{"-O2"} });
     addHarfBuzz(b, app_module);
     addUtf8proc(b, app_module);

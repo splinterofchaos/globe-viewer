@@ -329,7 +329,7 @@ pub fn main(init: std.process.Init) !void {
         .clipboard_size = clipboard_size,
         .max_dropped_files = 1,
         .max_dropped_file_path_length = 4096,
-        .icon = .{ .sokol_default = true },
+        .icon = @import("app_icon.zig").desc(init.arena.allocator()),
         .logger = .{ .func = sokol.log.func },
     });
 }
