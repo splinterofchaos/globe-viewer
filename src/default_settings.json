@@ -1,1 +1,195 @@
-{}
+{
+  "render": {
+    "brightness": 0.99,
+    "color_strength": 0.78,
+    "political": 1,
+    "borders": true,
+    "border_width": 1.39,
+    "terrain_lighting": true,
+    "lamp_direction": [
+      0.36194058358557896,
+      -0.09994726735085314,
+      0.9268276850109883
+    ],
+    "lamp_height": 3.0141624609310513,
+    "lamp_color": [
+      0.699999988079071,
+      0.6724753975868225,
+      0.5329545140266418
+    ],
+    "specular_strength": 1.31,
+    "specular_exponent": 36,
+    "ambient_light": 0.29,
+    "overhead_light": 0.42,
+    "lamp_light": 0.68,
+    "relief_generalisation": 1,
+    "land_height": 22,
+    "sea_floor": false,
+    "sea_depth": 22,
+    "glow": 1,
+    "map_image": ""
+  },
+  "names": {
+    "show": true,
+    "font": "Bookman Old Style",
+    "country_fonts": [
+      {
+        "country": "JPN",
+        "font": "NotoSansJP-Medium"
+      },
+      {
+        "country": "CHN",
+        "font": "NotoSansSC-Medium"
+      },
+      {
+        "country": "TWN",
+        "font": "NotoSansTC-Medium"
+      },
+      {
+        "country": "HKG",
+        "font": "NotoSansTC-Medium"
+      },
+      {
+        "country": "MAC",
+        "font": "NotoSansTC-Medium"
+      }
+    ],
+    "capitals": true,
+    "display_name": "endonym",
+    "strength": 1,
+    "halo": 0.31,
+    "smallest": 12,
+    "drape": true,
+    "smoothing": 0.08,
+    "end_trim": 2.25,
+    "max_turn": 142,
+    "max_turn_per_cluster": 11,
+    "max_tilt": 64,
+    "bend_limit": 0.51,
+    "overlap": 0.13,
+    "margin": 0.15,
+    "tallest": 0.45,
+    "span_weight": 0.72,
+    "max_tracking": 0.54,
+    "max_lines": 3,
+    "line_break_penalty": 0.16,
+    "line_gap": 0.35,
+    "max_block_tilt": 56,
+    "show_fit": false
+  },
+  "regions": {
+    "names": true,
+    "country_name_opacity": 0.3,
+    "other_land_brightness": 0.55,
+    "other_land_color_strength": 0.3,
+    "in_name_tag": true
+  },
+  "cities": {
+    "show": true,
+    "over_country_names": true,
+    "over_other_cities": true,
+    "sooner": 0,
+    "least_population": "any",
+    "only_in_entered_country": true,
+    "capital_mark": "star",
+    "marker_size": 1,
+    "size_by_population": true,
+    "halo": 0.08
+  },
+  "graticule": {
+    "show": false,
+    "over_land": true,
+    "spacing": "deg_15",
+    "strength": 0.37,
+    "color": null,
+    "equator_size": 6.35,
+    "equator_color": [
+      0.8833333253860474,
+      0,
+      0
+    ],
+    "tropics": false,
+    "polar_circles": false
+  },
+  "cursor": {
+    "model": true,
+    "size": 6,
+    "wind": 1.75,
+    "wind_direction": 72,
+    "halyard_side": 74,
+    "show_air": false,
+    "wind_variation": 0.5,
+    "wind_veer": 2,
+    "turbulence": 1.5,
+    "air_density": 10,
+    "air_cells": 22,
+    "pole_obstructs_air": false,
+    "cloth_columns": 24,
+    "cloth_weight": 0.1,
+    "cloth_stiffness": 0,
+    "cloth_stretch": 0.1,
+    "halyard_slack": 0.0025,
+    "cleat_height": 0.1,
+    "pole_height": 18.5,
+    "pole_diameter": 3,
+    "pole_top_diameter": 0.58,
+    "pole_taper": 0.54,
+    "finial": true,
+    "finial_scale": 1.3,
+    "halyard_diameter": 0.5,
+    "gravity": 5,
+    "simulation_speed": 0.8,
+    "region_hoist_time": 0.3,
+    "home_country": "USA",
+    "turn_speed": 2,
+    "turn_travel": 2,
+    "shadow": true,
+    "shadow_height": 4,
+    "slant": 10
+  },
+  "tooltip": {
+    "enabled": false,
+    "second_line": true
+  },
+  "search": {
+    "flight_time": 1.5,
+    "climb": 0.5,
+    "zoom": "fit",
+    "fill": 0.7,
+    "coverage": 0.8,
+    "min_altitude": 0.05,
+    "max_altitude": 3.5,
+    "countries": true,
+    "seas": true,
+    "oceans": true,
+    "lakes": true,
+    "continents": true,
+    "regions": true,
+    "cities": true,
+    "city_altitude": 0.15,
+    "endonyms": true,
+    "most_matches": 8
+  },
+  "startup": {
+    "flight_time": 1,
+    "turns": 1,
+    "exposure": 0.03
+  },
+  "config": {
+    "zoom_speed": 1,
+    "hide_ui": true,
+    "always_on_top": false,
+    "spin": true,
+    "spin_half_life": 0.1,
+    "remember_view": true,
+    "closest_altitude": 0.0675,
+    "show_fps": true,
+    "cap_frame_rate": true
+  },
+  "last_view": {
+    "lon_degrees": -40.012451330092894,
+    "lat_degrees": 22.692262344445016,
+    "altitude": 3.335889487051648
+  },
+  "last_entered": ""
+}
