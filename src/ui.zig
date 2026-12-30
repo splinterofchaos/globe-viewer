@@ -458,7 +458,7 @@ pub const Overlay = struct {
     hint_seconds: f32 = 0,
 
     /// Seconds the cursor has to rest on something before its hint shows.
-    const hint_delay = 0.35;
+    pub const hint_delay = 0.35;
     const option_height = 32;
     const longest_filter = 32;
     /// Seconds without a key after which typing in a list with no field
@@ -640,19 +640,49 @@ pub const Overlay = struct {
         overlay.hint_seconds += dt;
         const mouse = input.mouse orelse return;
         if (overlay.hint_seconds < hint_delay) return;
-        const padding = 8 * s;
-        const width = canvas.font.measure(overlay.hint) + padding * 2;
-        const height = canvas.font.line_height + padding;
-        const box: Rect = .{
-            .x = @round(@min(mouse[0] + 14 * s, window[0] - width - 4 * s)),
-            .y = @round(@min(mouse[1] + 20 * s, window[1] - height - 4 * s)),
-            .w = width,
-            .h = height,
-        };
-        canvas.roundedRect(box, 5 * s, style.label_background);
-        canvas.textInRow(.{ .x = box.x + padding, .y = box.y, .w = box.w, .h = box.h }, overlay.hint, style.label_text);
+        drawHint(canvas, overlay.hint, mouse, s, window);
     }
 };
+
+/// The hints of the buttons along the top of the window: each names its
+/// button, after the key that does the same.
+pub const ButtonHints = struct {
+    pub const Button = struct { area: Rect, hint: []const u8 };
+
+    /// The button the cursor is on, counted from 1, and for how long.
+    over: usize = 0,
+    seconds: f32 = 0,
+
+    /// To be called after everything the hint is to lie over.
+    pub fn frame(hints: *ButtonHints, canvas: *Canvas, mouse: ?Point, buttons: []const Button, dt: f32, s: f32, window: Point) void {
+        const at = mouse orelse {
+            hints.over = 0;
+            return;
+        };
+        const over = for (buttons, 1..) |button, number| {
+            if (button.area.contains(at)) break number;
+        } else 0;
+        hints.seconds = if (over == hints.over) hints.seconds + dt else 0;
+        hints.over = over;
+        if (over != 0 and hints.seconds >= Overlay.hint_delay) drawHint(canvas, buttons[over - 1].hint, at, s, window);
+    }
+};
+
+/// Draws the hint `text` beside the cursor at `mouse`, kept inside the
+/// window.
+pub fn drawHint(canvas: *Canvas, text: []const u8, mouse: Point, s: f32, window: Point) void {
+    const padding = 8 * s;
+    const width = canvas.font.measure(text) + padding * 2;
+    const height = canvas.font.line_height + padding;
+    const box: Rect = .{
+        .x = @round(@min(mouse[0] + 14 * s, window[0] - width - 4 * s)),
+        .y = @round(@min(mouse[1] + 20 * s, window[1] - height - 4 * s)),
+        .w = width,
+        .h = height,
+    };
+    canvas.roundedRect(box, 5 * s, style.label_background);
+    canvas.textInRow(.{ .x = box.x + padding, .y = box.y, .w = box.w, .h = box.h }, text, style.label_text);
+}
 
 /// Lays controls out one under the other.
 pub const Column = struct {

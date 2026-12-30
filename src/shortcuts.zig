@@ -20,6 +20,8 @@ const list = [_]Shortcut{
     .{ .keys = "F11", .does = "Full screen" },
     .{ .keys = "/, Ctrl+F", .does = "Search" },
     .{ .keys = "+, Ctrl+V", .does = "Paste from clipboard into search" },
+    .{ .keys = "O", .does = "Options" },
+    .{ .keys = "?", .does = "Keyboard shortcuts" },
     .{ .keys = "T", .does = "Terrain lighting" },
     .{ .keys = "B", .does = "Borders and coastlines" },
     .{ .keys = "P", .does = "Pin the window on top" },

@@ -157,6 +157,7 @@ const App = struct {
     shortcuts: Shortcuts = .{},
     /// The button that keeps the window above the others.
     pin: Pin = .{},
+    button_hints: ui.ButtonHints = .{},
     /// Which of the keys that turn the globe are down: west, east, north,
     /// south.
     turning: [4]bool = @splat(false),
@@ -1200,7 +1201,15 @@ fn globeKey(event: sapp.Event) void {
                 app.entered = null;
             } else sapp.requestQuit(),
             .F11 => sapp.toggleFullscreen(),
-            .SLASH => app.search.focus(true),
+            // "?" is the list of shortcuts, "/" under it the search.
+            .SLASH => if (event.modifiers & sapp.modifier_shift != 0) {
+                app.shortcuts.open = !app.shortcuts.open;
+                if (app.shortcuts.open) app.menu.open = false;
+            } else app.search.focus(true),
+            .O => if (!with_ctrl_or_alt) {
+                app.menu.open = !app.menu.open;
+                if (app.menu.open) app.shortcuts.open = false;
+            },
             .F => if (event.modifiers & sapp.modifier_ctrl != 0) app.search.focus(true),
             .B => if (!with_ctrl_or_alt) flip(&app.settings.render.borders),
             .T => if (!with_ctrl_or_alt) flip(&app.settings.render.terrain_lighting),
@@ -1472,6 +1481,12 @@ fn onFrame() callconv(.c) void {
         flip(&app.settings.config.always_on_top);
         applyAlwaysOnTop();
     }
+    app.button_hints.frame(&app.canvas, (if (app.sources.open) under_dialogue else menu_input).mouse, &.{
+        .{ .area = app.menu.gear_area, .hint = "(O) Options" },
+        .{ .area = if (app.search.isOpen()) .{} else app.search.bar_area, .hint = "(/, Ctrl+F) Search" },
+        .{ .area = app.shortcuts.button_area, .hint = "(?) Keyboard shortcuts" },
+        .{ .area = app.pin.button_area, .hint = "(P) Pin" },
+    }, @floatCast(dt), sapp.dpiScale(), .{ sapp.widthf(), sapp.heightf() });
     const composing_area = app.search.composing_area;
     ime.setTextArea(composing_area.x, composing_area.y, composing_area.w, composing_area.h);
 
