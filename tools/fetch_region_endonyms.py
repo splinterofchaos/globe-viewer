@@ -60,13 +60,12 @@ import re
 import subprocess
 import sys
 import time
-import unicodedata
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parent.parent
-COUNTRIES = PROJECT / "data" / "ne" / "ne_10m_admin_0_countries.geojson"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wikidata_items import PROJECT, base, best_values, nfc, read_countries, read_table  # noqa: E402
+
 REGIONS = PROJECT / "data" / "ne" / "ne_10m_admin_1_states_provinces.geojson"
-TABLE = PROJECT / "tools" / "endonyms.zig"
 OUTPUT = PROJECT / "data" / "wikidata" / "region_endonyms.tsv"
 ENDPOINT = "https://www.wikidata.org/w/api.php"
 # The most that `wbgetentities` gives a client that is not logged in.
@@ -106,32 +105,6 @@ LANGUAGE = {
     "PSX": "ar",
     "URY": "es",
 }
-
-
-def nfc(text):
-    return unicodedata.normalize("NFC", text)
-
-
-def base(language):
-    return language.split("-")[0]
-
-
-def read_table():
-    """The table's entries as {ADM0_A3: endonym}, with Zig's \\u{...} escapes decoded."""
-    entries = re.findall(r'\.country = "(\w{3})", \.name = "((?:[^"\\]|\\.)*)"', TABLE.read_text(encoding="utf8"))
-    decode = lambda name: re.sub(r"\\u\{([0-9A-Fa-f]+)\}", lambda m: chr(int(m.group(1), 16)), name)
-    return {country: nfc(decode(name)) for country, name in entries}
-
-
-def read_countries():
-    """Natural Earth's countries as {ADM0_A3: (Wikidata item, English name)}."""
-    countries = {}
-    for feature in json.loads(COUNTRIES.read_text(encoding="utf8"))["features"]:
-        properties = feature["properties"]
-        item = properties.get("WIKIDATAID") or ""
-        if re.fullmatch(r"Q\d+", item):
-            countries.setdefault(properties["ADM0_A3"], (item, nfc(properties.get("NAME_EN") or properties["NAME"])))
-    return countries
 
 
 def read_regions():
@@ -176,16 +149,6 @@ def entities(ids, properties, cache):
         asked_as = {entity["redirects"]["from"]: entity for entity in found.values() if "redirects" in entity}
         for id in batch:
             yield id, asked_as.get(id) or found.get(id) or {"missing": ""}
-
-
-def best_values(entity, property_id):
-    """The values of the property's best-ranked statements: preferred ones, else normal ones."""
-    statements = [s for s in entity.get("claims", {}).get(property_id, []) if "datavalue" in s["mainsnak"]]
-    for rank in ("preferred", "normal"):
-        values = [s["mainsnak"]["datavalue"]["value"] for s in statements if s["rank"] == rank]
-        if values:
-            return values
-    return []
 
 
 def labels_of(entity):

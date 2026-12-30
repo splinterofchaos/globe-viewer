@@ -30,3 +30,4 @@ assets/models/flagpole.mtl
 
 # The app's saved options, written beside the program.
 settings.json
+__pycache__/

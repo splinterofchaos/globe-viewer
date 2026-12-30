@@ -44,35 +44,13 @@ import json
 import re
 import subprocess
 import sys
-import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wikidata_items import base, best_values, nfc, read_countries, read_table  # noqa: E402
 
 ENDPOINT = "https://www.wikidata.org/w/api.php"
-COUNTRIES = "data/ne/ne_10m_admin_0_countries.geojson"
-TABLE = "tools/endonyms.zig"
 ITEMS_PER_REQUEST = 25
-
-
-def nfc(text):
-    return unicodedata.normalize("NFC", text)
-
-
-def read_table():
-    """The table's entries as {ADM0_A3: endonym}, with Zig's \\u{...} escapes decoded."""
-    source = open(TABLE, encoding="utf8").read()
-    entries = re.findall(r'\.country = "(\w{3})", \.name = "((?:[^"\\]|\\.)*)"', source)
-    decode = lambda name: re.sub(r"\\u\{([0-9A-Fa-f]+)\}", lambda m: chr(int(m.group(1), 16)), name)
-    return {country: nfc(decode(name)) for country, name in entries}
-
-
-def read_countries():
-    """Natural Earth's countries as {ADM0_A3: (Wikidata id, English name)}."""
-    countries = {}
-    for feature in json.load(open(COUNTRIES, encoding="utf8"))["features"]:
-        properties = feature["properties"]
-        wikidata_id = properties.get("WIKIDATAID") or ""
-        if re.fullmatch(r"Q\d+", wikidata_id):
-            countries.setdefault(properties["ADM0_A3"], (wikidata_id, properties.get("NAME_EN") or properties["NAME"]))
-    return countries
 
 
 def entities(ids, properties):
@@ -88,16 +66,6 @@ def entities(ids, properties):
             capture_output=True,
         )
         yield from json.loads(answer.stdout)["entities"].values()
-
-
-def best_values(entity, property_id):
-    """The values of the property's best-ranked statements: preferred ones, else normal ones."""
-    statements = [s for s in entity.get("claims", {}).get(property_id, []) if "datavalue" in s["mainsnak"]]
-    for rank in ("preferred", "normal"):
-        values = [s["mainsnak"]["datavalue"]["value"] for s in statements if s["rank"] == rank]
-        if values:
-            return values
-    return []
 
 
 def fetch(items):
@@ -124,10 +92,6 @@ def fetch(items):
     for item, ids in languages_of.items():
         found["official_language"][item] = [(code, language[id][1]) for id in ids for code in language[id][0]]
     return found
-
-
-def base(language):
-    return language.split("-")[0]
 
 
 def official_codes(item, data):
