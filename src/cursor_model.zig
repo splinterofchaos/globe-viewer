@@ -461,6 +461,9 @@ pub const Options = struct {
     /// pointer has to go from where a model last took its course before
     /// it takes another.
     tow: f64 = 6,
+    /// Whether nothing is simulated: the pole stands bare, its halyard
+    /// straight, and no air moves. For while the globe is coming in.
+    still: bool = false,
 };
 
 /// The model's units to a foot and to an inch. The flags are those of a
@@ -1289,6 +1292,11 @@ pub const Actor = struct {
         const shaft: Pole = .of(options);
         const flag = flagPose(space, options, actor.poleAxis(space));
         const run = flag.run;
+        if (options.still) {
+            actor.halyard = .init(run.ends);
+            actor.fall = if (shaft.returningEnds(flag)) |ends| .init(ends) else null;
+            return;
+        }
         if (actor.halyard == null) actor.halyard = .init(run.ends);
         const halyard = &actor.halyard.?;
 

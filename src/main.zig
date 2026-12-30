@@ -193,9 +193,10 @@ const App = struct {
     /// Whether that flight is the one the app opens with. The cities wait
     /// for it to land: keeping their names off the countries' costs most
     /// with the whole globe in view, which is the middle of this flight.
-    /// So do the cursor's model and its flags, and the globe takes no
-    /// input until then: nothing turns it, zooms it, enters a country or
-    /// sends it elsewhere, so the flight ends where it set out for.
+    /// So do the cursor's flags, its pole standing bare and nothing of
+    /// it simulated, and the globe takes no input until then: nothing
+    /// turns it, zooms it, enters a country or sends it elsewhere, so the
+    /// flight ends where it set out for.
     arriving: bool = false,
 
     /// Country names. `countries` are the outlines and medial axes the
@@ -1607,6 +1608,10 @@ fn wantedCursor() CursorLook {
     const at = cursor() orelse return system;
     const point = app.camera.pick(at, aspect()) orelse return system;
 
+    // On the opening flight the pole stands bare, over land and water
+    // alike: what passes under the mouse on the way is not pointed at,
+    // and the flag goes up as the flight lands (`prefetchFlags`).
+    if (app.arriving) return .{ .flag = .{ .code = @splat(0) } };
     const lon_lat = camera_zig.toLonLatDegrees(point);
     const world = app.meshes[1].world;
     // A boat is of the user's home country, and its courtesy flag is
@@ -1634,13 +1639,6 @@ fn wantedCursor() CursorLook {
 const crab_delay = 0.1;
 
 fn syncCursor(dt: f64) ?renderer_zig.Cursor {
-    // On the opening flight the globe is not to be pointed at yet: the
-    // mouse is the system's, and no flag is chosen (`prefetchFlags`).
-    if (app.arriving) {
-        sapp.showMouse(true);
-        app.cursor_actor.forget();
-        return null;
-    }
     const wanted = wantedCursor();
     if (std.meta.eql(wanted, app.cursor_look)) {
         app.cursor_look_awaited = 0;
@@ -1707,6 +1705,7 @@ fn syncCursor(dt: f64) ?renderer_zig.Cursor {
             .pole_model = if (app.pole_model) |*model| model else null,
             .turn = std.math.clamp(settings.turn_speed, 0, 20),
             .tow = std.math.clamp(settings.turn_travel, 0, 100),
+            .still = app.arriving,
         };
         app.cursor_actor.update(look, space, place, dt, options);
         if (app.options.cloth_log) logCloths(dt, settings.wind);
