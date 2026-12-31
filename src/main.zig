@@ -244,7 +244,8 @@ const App = struct {
     mouse: ?[2]f64 = null,
     /// Where the cursor has been locked with the L key, in framebuffer
     /// pixels: the app's own cursor stays there, wherever the mouse goes,
-    /// until the next press of a mouse button on the window or of L.
+    /// until the next press of a mouse button on the globe or of L. The
+    /// menus go by the mouse meanwhile (`pointerPixels`).
     cursor_locked: ?[2]f64 = null,
     /// While dragging, the globe point that was grabbed.
     grabbed: ?math.Vec3 = null,
@@ -1024,12 +1025,15 @@ fn saveSettings() void {
 fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
     const event = event_ptr.*;
     if (event.type == .KEY_DOWN and !isPlusKey(event)) app.plus_key_pasted = false;
-    // A press of a mouse button takes a locked cursor up again, and does
-    // nothing else.
+    // A press of a mouse button on the globe takes a locked cursor up
+    // again, and does nothing else. One on a menu is the menu's, and the
+    // cursor stays locked.
     if (event.type == .MOUSE_DOWN and app.cursor_locked != null) {
-        app.cursor_locked = null;
         app.mouse = .{ event.mouse_x, event.mouse_y };
-        return;
+        if (!overMenu()) {
+            app.cursor_locked = null;
+            return;
+        }
     }
     switch (event.type) {
         .MOUSE_DOWN => if (event.mouse_button == .LEFT) {
@@ -1040,9 +1044,9 @@ fn onEvent(event_ptr: [*c]const sapp.Event) callconv(.c) void {
             // A click anywhere but on the search box takes the keyboard from
             // it, and one anywhere but on the open number field commits what
             // was typed there.
-            if (!app.search.covers(mousePixels().?)) app.search.focused = false;
-            if (!app.menu.query.covers(mousePixels().?)) app.menu.query.focused = false;
-            if (!app.menu.number_entry.covers(mousePixels().?)) app.menu.number_entry.commit();
+            if (!app.search.covers(pointerPixels().?)) app.search.focused = false;
+            if (!app.menu.query.covers(pointerPixels().?)) app.menu.query.focused = false;
+            if (!app.menu.number_entry.covers(pointerPixels().?)) app.menu.number_entry.commit();
             app.pressed_at = null;
             if (overMenu()) {
                 app.input.pressed = true;
@@ -1399,9 +1403,10 @@ fn aspect() f64 {
     return sapp.widthf() / sapp.heightf();
 }
 
-/// The cursor in framebuffer pixels from the top-left corner, or null when
-/// it is outside the window.
-fn mousePixels() ?[2]f32 {
+/// The mouse in framebuffer pixels from the top-left corner, or null when
+/// it is outside the window. The menus go by this, whether the app's
+/// cursor is locked or not.
+fn pointerPixels() ?[2]f32 {
     if (app.options.fixed_cursor) |fixed| {
         var at = [2]f64{ fixed[0] * sapp.widthf(), fixed[1] * sapp.heightf() };
         if (app.options.cursor_circle) |circle| {
@@ -1411,8 +1416,15 @@ fn mousePixels() ?[2]f32 {
         }
         return .{ @floatCast(at[0]), @floatCast(at[1]) };
     }
-    const mouse = app.cursor_locked orelse app.mouse orelse return null;
+    const mouse = app.mouse orelse return null;
     return .{ @floatCast(mouse[0]), @floatCast(mouse[1]) };
+}
+
+/// The app's cursor in framebuffer pixels from the top-left corner: where
+/// it is locked, or else the mouse. The globe goes by this.
+fn mousePixels() ?[2]f32 {
+    if (app.options.fixed_cursor == null) if (app.cursor_locked) |locked| return .{ @floatCast(locked[0]), @floatCast(locked[1]) };
+    return pointerPixels();
 }
 
 /// The cursor in normalised device coordinates (-1..1, y up), or null when
@@ -1428,8 +1440,20 @@ fn cursor() ?[2]f64 {
 fn overMenu() bool {
     if (app.sources.open or app.sources.held != null) return true;
     if (app.menu.held != null) return true;
-    const mouse = mousePixels() orelse return false;
-    return app.menu.covers(mouse) or app.search.covers(mouse) or app.shortcuts.covers(mouse) or app.pin.covers(mouse);
+    return controlsCover(pointerPixels() orelse return false);
+}
+
+/// Whether the app's cursor is under a menu, and so not drawn on the
+/// globe. A locked cursor is not where the mouse is: what the mouse holds
+/// or is over does not hide it.
+fn cursorOverMenu() bool {
+    if (app.cursor_locked == null) return overMenu();
+    if (app.sources.open) return true;
+    return controlsCover(mousePixels() orelse return false);
+}
+
+fn controlsCover(at: [2]f32) bool {
+    return app.menu.covers(at) or app.search.covers(at) or app.shortcuts.covers(at) or app.pin.covers(at);
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,7 +1479,7 @@ fn onFrame() callconv(.c) void {
     drawCities(@floatCast(dt));
     drawNameTag();
     if (app.settings.config.show_fps) drawFrameRate(dt);
-    app.input.mouse = mousePixels();
+    app.input.mouse = pointerPixels();
     // The list of places found lies over the menu, which is not to react
     // to a mouse that is on the list.
     var menu_input = app.input;
@@ -1604,7 +1628,7 @@ fn wantedCursor() CursorLook {
     // guide then: with no real mouse over it, it is still the hourglass
     // that Windows gives a program as it starts.)
     const system: CursorLook = .{ .system = if (app.options.fixed_cursor != null) cursor_shape.systemArrow() else cursor_shape.showing() };
-    if (!app.settings.cursor.model or overMenu()) return system;
+    if (!app.settings.cursor.model or cursorOverMenu()) return system;
     const at = cursor() orelse return system;
     const point = app.camera.pick(at, aspect()) orelse return system;
 
@@ -2040,7 +2064,7 @@ fn flagSheet(flags: [cursor_model.most_flags]?texture.Pixels) ![cursor_model.mos
 /// The cursor in framebuffer pixels while it points at the globe: not at
 /// the menu, the search box or the sky.
 fn pointerOnGlobe() ?[2]f32 {
-    if (overMenu()) return null;
+    if (cursorOverMenu()) return null;
     const at = cursor() orelse return null;
     if (app.camera.pick(at, aspect()) == null) return null;
     return mousePixels();
@@ -2248,7 +2272,7 @@ fn update(dt: f64) void {
     // wanted for the name tag and for `regionNamesCountry`.
     app.hovered = null;
     app.hovered_region = null;
-    if (app.grabbed == null and !overMenu()) {
+    if (app.grabbed == null and !cursorOverMenu()) {
         if (cursor()) |at| if (camera.pick(at, aspect())) |point| {
             const lon_lat = camera_zig.toLonLatDegrees(point);
             const world = app.meshes[1].world;
