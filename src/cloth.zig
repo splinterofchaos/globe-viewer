@@ -93,6 +93,15 @@ const stretchiest = 0.1;
 /// By what share of its length the stretchiest fabric can be drawn out.
 const most_stretch = 0.3;
 const shear_stiffness = 0.08;
+/// The share of its rest length up to which a cell's diagonal lengthens
+/// freely: that of a square cell sheared by 30 degrees, sqrt(1 + sin 30).
+/// A woven cloth shears with little resistance, its threads turning on
+/// each other where they cross (trellising), until they are packed
+/// against each other and lock. A diagonal that kept its length would be
+/// a tie from the top of the hoist to the lower corner of the fly: a flag
+/// that sags would be drawn up by it and squashed, narrower at the fly
+/// than at the hoist, and not hang as a parallelogram.
+const shear_lock = 1.2247;
 /// The share of its rest length down to which a constraint shortens
 /// freely. Cloth resists being stretched and does not resist being
 /// pushed together: it buckles, in wrinkles finer than this grid, and so
@@ -524,8 +533,8 @@ pub const Cloth = struct {
                     if (right) cloth.constrain(i, i + 1, along, structural_stiffness);
                     if (below) cloth.constrain(i, i + columns, down, structural_stiffness);
                     if (right and below) {
-                        cloth.constrain(i, i + columns + 1, diagonal, shear_stiffness);
-                        cloth.constrain(i + 1, i + columns, diagonal, shear_stiffness);
+                        cloth.shear(i, i + columns + 1, diagonal);
+                        cloth.shear(i + 1, i + columns, diagonal);
                     }
                     if (column + 2 < columns) cloth.bend(i, i + 1, i + 2, gentle_bend);
                     if (row + 2 < rows) cloth.bend(i, i + columns, i + 2 * columns, if (column == 0) heading_bend else gentle_bend);
@@ -757,6 +766,15 @@ pub const Cloth = struct {
         const kept = if (distance < rest) rest * buckled else rest;
         if (distance < rest and distance >= kept) return;
         cloth.setApart(a, b, kept, stiffness);
+    }
+
+    /// Keeps a cell's diagonal, `rest` long in a square cell, between
+    /// `buckled` and `shear_lock` of that length: the cell shears freely
+    /// until its threads lock.
+    fn shear(cloth: *Cloth, a: usize, b: usize, rest: f64) void {
+        const distance = math.length(cloth.positions[b] - cloth.positions[a]);
+        const kept = std.math.clamp(distance, rest * buckled, rest * shear_lock);
+        if (kept != distance) cloth.setApart(a, b, kept, shear_stiffness);
     }
 
     /// Moves two particles along the line between them until they are
