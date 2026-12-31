@@ -257,7 +257,9 @@ pub const SearchBox = struct {
     /// Draws the box and its list and lets them react to the mouse.
     /// Returns the place (as an index into `all`) on the frame one is
     /// chosen, with Enter or a click. `most` is how many matches to list.
-    pub fn frame(box: *SearchBox, canvas: *Canvas, input: ui.Input, dt: f32, scale: f32, all: []const places.Place, wanted: places.Wanted, most: usize) ?u32 {
+    /// `keep_name` leaves that place's name in the box; otherwise the box
+    /// is emptied and shuts.
+    pub fn frame(box: *SearchBox, canvas: *Canvas, input: ui.Input, dt: f32, scale: f32, all: []const places.Place, wanted: places.Wanted, most: usize, keep_name: bool) ?u32 {
         const s = scale;
         const font = canvas.font;
         defer {
@@ -455,8 +457,15 @@ pub const SearchBox = struct {
 
         const went_to = clicked orelse if (box.entered) box.chosen else return null;
         const place = matches[went_to].place;
-        box.show(all[place].name);
+        if (keep_name) box.show(all[place].name) else box.shut();
         return place;
+    }
+
+    /// Empties the box and gives the keyboard up, which shuts it to its
+    /// button.
+    fn shut(box: *SearchBox) void {
+        box.press(.clear, .{});
+        box.focused = false;
     }
 
     /// Leaves a place's name in the box, selected, to say where the globe
@@ -502,6 +511,15 @@ test "typing or pasting replaces the name of the place last gone to" {
     box.insert('/'); // the key that focused the box
     box.insert('M');
     try std.testing.expectEqualStrings("M", box.text());
+}
+
+test "a box shut after a place is gone to is empty and without the keyboard" {
+    var box: SearchBox = .{};
+    box.paste("Chad");
+    try std.testing.expect(box.isOpen());
+    box.shut();
+    try std.testing.expectEqualStrings("", box.text());
+    try std.testing.expect(!box.isOpen());
 }
 
 test "the caret can be put inside the last place's name to edit it" {

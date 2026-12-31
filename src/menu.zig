@@ -706,6 +706,7 @@ fn tooltipSection(column: *ui.Column, tooltip: *Settings.Tooltip) void {
 }
 
 fn searchSection(column: *ui.Column, search: *Settings.Search) void {
+    column.toggle("Keep search selected after enter", &search.keep_name);
     if (column.branch("Fly to target animation")) {
         column.number("Flight time", &search.flight_time, .{ .max = 6, .unit = .seconds });
         column.number("Mid-flight climb", &search.climb, .{ .max = 1.5 });

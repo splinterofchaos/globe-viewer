@@ -1489,7 +1489,7 @@ fn onFrame() callconv(.c) void {
         .regions = search.regions,
         .cities = search.cities and app.settings.cities.show,
         .endonyms = search.endonyms,
-    }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)));
+    }, @intFromFloat(std.math.clamp(search.most_matches, 1, 100)), search.keep_name);
     if (found) |place| flyTo(app.places[place]);
     if (app.menu.open and !menu_was_open) app.shortcuts.open = false;
     const shortcuts_were_open = app.shortcuts.open;

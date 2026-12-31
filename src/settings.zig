@@ -465,6 +465,9 @@ pub const Settings = struct {
         endonyms: bool = true,
         /// The most matches listed under the search box.
         most_matches: f64 = 8,
+        /// Whether the name of the place gone to is left in the box,
+        /// selected. Otherwise the box is emptied and shuts.
+        keep_name: bool = false,
 
         pub const Zoom = enum {
             /// Go to the altitude the place fits the window at.

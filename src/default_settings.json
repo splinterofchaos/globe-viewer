@@ -164,7 +164,8 @@
     "cities": true,
     "city_altitude": 0.15,
     "endonyms": true,
-    "most_matches": 8
+    "most_matches": 8,
+    "keep_name": false
   },
   "startup": {
     "flight_time": 1,
