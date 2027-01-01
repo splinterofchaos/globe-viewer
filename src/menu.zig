@@ -203,7 +203,7 @@ pub const Menu = struct {
         const over_gear = menu.held == null and input.mouse != null and gear.contains(input.mouse.?);
         if (over_gear and input.pressed) menu.open = !menu.open;
         ui.ease(&menu.openness, if (menu.open) 1 else 0, animation_speed, dt);
-        canvas.roundedRect(gear, 8 * s, if (over_gear) style.menu_button_hover else style.menu_background);
+        canvas.beginPanel(gear, .{ .highlit = over_gear });
         drawGear(
             canvas,
             .{ gear.x + gear.w / 2, gear.y + gear.h / 2 },
@@ -211,6 +211,7 @@ pub const Menu = struct {
             menu.openness * std.math.pi / 2,
             if (over_gear or menu.open) style.menu_text_bright else style.menu_text,
         );
+        canvas.endPanel();
 
         for (&menu.section_openness, 0..) |*openness, i| {
             const is_expanded = menu.expanded != null and @intFromEnum(menu.expanded.?) == i;
@@ -241,9 +242,8 @@ pub const Menu = struct {
 
         menu.overlay.begin();
         defer menu.overlay.frame(canvas, given, s, window, dt);
-        canvas.setClip(panel);
-        defer canvas.setClip(null);
-        canvas.roundedRect(panel, 10 * s, style.menu_background);
+        canvas.beginPanel(panel, .{});
+        defer canvas.endPanel();
 
         {
             const rows: Rect = .{ .x = panel.x, .y = top, .w = panel.w, .h = above_height };
@@ -269,7 +269,7 @@ pub const Menu = struct {
             const over_header = menu.held == null and input.mouse != null and header.contains(input.mouse.?) and panel.contains(input.mouse.?) and !menu.overlay.covers(input.mouse.?);
             if (over_header and input.pressed) menu.expanded = if (menu.expanded == section) null else section;
             if (over_header) {
-                canvas.roundedRect(.{ .x = header.x + 5 * s, .y = header.y + 4 * s, .w = header.w - 10 * s, .h = header.h - 8 * s }, 6 * s, style.menu_header_hover);
+                canvas.rect(header, canvas.tone(.hover));
             }
             canvas.textInRow(
                 .{ .x = header.x + padding * s, .y = header.y, .w = header.w, .h = header.h },
@@ -314,7 +314,7 @@ pub const Menu = struct {
         const visible = area.intersect(menu.panel_area);
         canvas.setClip(visible);
         defer canvas.setClip(menu.panel_area);
-        canvas.rect(area, style.menu_body);
+        canvas.box(area, style.menu_body, .{});
 
         const top = area.y + padding / 2 * s - scroll.offset;
         var within = menu.columnAt(canvas, input, dt, s, top, area.w - (padding * 2 + ui.scrollbar_width) * s, visible);
@@ -755,6 +755,17 @@ fn configSection(column: *ui.Column, settings: *Settings, menu: *Menu) void {
     column.number("Closest altitude", &settings.config.closest_altitude, .{ .min = Camera.min_distance - 1, .max = 1, .unit = .altitude });
     column.toggle("Show frames per second", &settings.config.show_fps);
     column.toggle("Cap frame rate at the display's refresh rate", &settings.config.cap_frame_rate);
+    if (column.branch("Panels")) {
+        const panels = &settings.panels;
+        column.colorField("Surface colour", &panels.surface_color, style.panel_surface);
+        column.colorField("Rim colour", &panels.rim_color, style.panel_rim);
+        column.colorField("Highlight colour", &panels.highlight_color, style.panelHighlight(panels.surface_color orelse style.panel_surface));
+        column.number("Opacity", &panels.opacity, .{ .max = 1, .unit = .percent });
+        column.number("Rim width", &panels.rim_width, .{ .max = 10, .unit = .pixels });
+        column.number("Corner cut", &panels.corner_cut, .{ .max = 100, .unit = .pixels });
+        column.number("Glow width", &panels.glow_width, .{ .max = 200, .unit = .pixels });
+        column.endBranch();
+    }
     if (column.branch("Files")) {
         if (column.button("Save settings to a file")) menu.settings_file_requested = .save;
         if (column.button("Load settings from a file")) menu.settings_file_requested = .load;

@@ -1589,6 +1589,13 @@ void main() {
 // Triangles positioned in pixels, textured from a font atlas that stores
 // glyph coverage in its red channel. Plain shapes use a solid white part of
 // the atlas.
+//
+// A box is a rectangle with its corners cut at 45 degrees, a rim, and a glow
+// that brightens its surface toward the rim: the look of every panel and of
+// the controls in it. Its vertices say where in the box they are, and its
+// fragments are shaded here from that. The canvas draws one layer at a time;
+// while a layer belongs to a panel, everything in it but the panel's own
+// box is cut off at the inside of the panel's rim.
 
 @vs text_vs
 layout(binding=0) uniform text_vs_params {
@@ -1597,27 +1604,105 @@ layout(binding=0) uniform text_vs_params {
 in vec2 position; // pixels from the top-left corner
 in vec2 texcoord0;
 in vec4 color0;
+in vec4 box0; // xy = offset from the box's centre, zw = its half-size, in pixels; zw = 0: no box
+in vec4 rim0; // rgb = the box's own rim colour, in the share that a gives
 out vec2 uv;
 out vec4 color;
+out vec2 pixel;
+out vec4 box;
+out vec4 rim;
 
 void main() {
     vec2 clip = position / viewport.xy * 2.0 - 1.0;
     gl_Position = vec4(clip.x, -clip.y, 0.5, 1.0);
     uv = texcoord0;
     color = color0;
+    pixel = position;
+    box = box0;
+    rim = rim0;
 }
 @end
 
 @fs text_fs
 layout(binding=0) uniform texture2D font_atlas;
 layout(binding=0) uniform sampler font_sampler;
-in vec2 uv;
+layout(binding=1) uniform text_fs_params {
+    vec4 panel;      // xy = centre, zw = half-size of the layer's panel, in pixels; zw = 0: none
+    vec4 panel_edge; // x = rim width, y = corner cut, z = glow width, in pixels
+    vec4 panel_rim;  // rgb = the rim's colour
+};
+in vec2 uv; // of a box: y = 1 for a layer's own panel
 in vec4 color;
+in vec2 pixel;
+in vec4 box;
+in vec4 rim;
 out vec4 frag_color;
+
+vec3 hsl2rgb(vec3 c) {
+    vec3 k = mod(c.x * 6.0 + vec3(0.0, 4.0, 2.0), 6.0);
+    vec3 rgb = clamp(abs(k - 3.0) - 1.0, 0.0, 1.0); // pure hue
+    return c.z + c.y * (rgb - 0.5) * (1.0 - abs(2.0 * c.z - 1.0));
+}
+
+vec3 rgb2hsl(vec3 c) {
+    float hi = max(c.r, max(c.g, c.b));
+    float lo = min(c.r, min(c.g, c.b));
+    float d = hi - lo;
+    float l = 0.5 * (hi + lo);
+    float s = d == 0.0 ? 0.0 : d / (1.0 - abs(2.0 * l - 1.0));
+    float h = 0.0;
+    if (d > 0.0) {
+        if (hi == c.r)      h = mod((c.g - c.b) / d, 6.0);
+        else if (hi == c.g) h = (c.b - c.r) / d + 2.0;
+        else                h = (c.r - c.g) / d + 4.0;
+        h /= 6.0;
+    }
+    return vec3(h, s, l);
+}
+
+// The signed distance, in pixels, to a box whose corners are cut `corner`
+// pixels along each side: negative inside.
+float sdCorneredBox(vec2 p, vec2 half_size, float corner) {
+    vec2 d = abs(p) - half_size;
+    float box = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+    p = abs(p);
+    return max(box, (p.x + p.y - (half_size.x + half_size.y - corner)) * 0.70710678);
+}
+
+// A colour a bit richer and brighter, to accentuate the rims.
+vec3 deepen(vec3 rgb, float hue_shift, float intensity) {
+    vec3 hsl = rgb2hsl(rgb);
+    hsl.x = fract(hsl.x + hue_shift * 0.1);
+    hsl.y *= 0.9;
+    hsl.z *= intensity;
+    return hsl2rgb(hsl);
+}
+
+// The distance to the inside of the rim of a box of the given half-size,
+// at `p` from its centre: negative on the surface. Neither the rim nor a
+// corner's cut takes more than a quarter of the shorter side.
+float boxDistance(vec2 p, vec2 half_size, out float rim_width) {
+    float shorter = min(half_size.x, half_size.y);
+    rim_width = min(panel_edge.x, 0.5 * shorter);
+    return sdCorneredBox(p, half_size - rim_width, min(panel_edge.y, 0.5 * shorter));
+}
 
 void main() {
     float coverage = texture(sampler2D(font_atlas, font_sampler), uv).r;
-    frag_color = vec4(color.rgb, color.a * coverage);
+    vec3 rgb = color.rgb;
+    float rim_width;
+    bool boxed = box.z > 0.0;
+    if (boxed) {
+        float dist = boxDistance(box.xy, box.zw, rim_width);
+        float glow = pow(smoothstep(-max(panel_edge.z, 1e-3), 0.0, dist), 3.0);
+        vec3 lit = mix(rgb, deepen(rgb, -0.5, 2.0), glow);
+        rgb = mix(lit, mix(panel_rim.rgb, rim.rgb, rim.a), clamp(dist + 0.5, 0.0, 1.0));
+        coverage = clamp(0.5 - (dist - rim_width), 0.0, 1.0);
+    }
+    if (panel.z > 0.0 && !(boxed && uv.y > 0.5)) {
+        coverage *= clamp(0.5 - boxDistance(pixel - panel.xy, panel.zw, rim_width), 0.0, 1.0);
+    }
+    frag_color = vec4(rgb, color.a * coverage);
 }
 @end
 

@@ -1476,6 +1476,8 @@ fn onFrame() callconv(.c) void {
     const motion = openingMotion();
 
     app.canvas.clear();
+    app.canvas.panel_surface = math.toFloat4(app.settings.panels.surface_color orelse style.panel_surface, @floatCast(app.settings.panels.opacity));
+    app.canvas.highlight = math.toFloat4(app.settings.panels.highlight_color orelse style.panelHighlight(app.settings.panels.surface_color orelse style.panel_surface), 1);
     drawCities(@floatCast(dt));
     drawNameTag();
     if (app.settings.config.show_fps) drawFrameRate(dt);
@@ -2314,7 +2316,8 @@ fn drawFrameRate(dt: f64) void {
         .w = width,
         .h = app.font.line_height + padding * 1.2,
     };
-    canvas.roundedRect(box, 5 * scale, style.label_background);
+    canvas.beginPanel(box, .{});
+    defer canvas.endPanel();
     canvas.text(box.x + padding, box.y + padding * 0.5, line, style.label_text);
 }
 
@@ -2405,7 +2408,8 @@ fn drawNameTag() void {
     box.x = @round(box.x);
     box.y = @round(box.y);
 
-    canvas.roundedRect(box, 5 * scale, style.label_background);
+    canvas.beginPanel(box, .{});
+    defer canvas.endPanel();
     canvas.text(box.x + padding, box.y + padding * 0.7, title, style.label_text);
     if (subtitle.len > 0) canvas.text(box.x + padding, box.y + padding * 0.7 + font.line_height, subtitle, style.label_subtext);
 }

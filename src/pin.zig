@@ -44,7 +44,8 @@ pub const Pin = struct {
         const button: Rect = .{ .x = left + gap * s, .y = menu.topEdge(pin.reveal, s), .w = size, .h = size };
         pin.button_area = button;
         const over = input.mouse != null and button.contains(input.mouse.?);
-        canvas.roundedRect(button, 8 * s, if (over) style.menu_button_hover else style.menu_background);
+        canvas.beginPanel(button, .{ .highlit = over });
+        defer canvas.endPanel();
         drawPin(
             canvas,
             .{ button.x + size / 2, button.y + size / 2 },

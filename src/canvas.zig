@@ -48,6 +48,11 @@ pub const Vertex = extern struct {
     position: Point,
     uv: [2]f32,
     color: [4]u8,
+    /// Of a box (`Canvas.box`): the vertex's offset from the box's centre,
+    /// and the box's half-size. All 0 for anything else.
+    box: [4]f32 = @splat(0),
+    /// A box's own rim colour, in the share that its opacity gives.
+    rim: [4]u8 = @splat(0),
 };
 
 pub const Canvas = struct {
@@ -55,23 +60,105 @@ pub const Canvas = struct {
     font: *Font,
     vertices: std.ArrayList(Vertex) = .empty,
     layers: std.ArrayList(Layer) = .empty,
+    /// The panel being drawn into, between `beginPanel` and `endPanel`.
+    panel: ?Rect = null,
+    /// The colour and opacity of a panel's surface: the "Panels" settings'.
+    /// The controls' colours are tones of it (`tone`).
+    panel_surface: Color = .{ 0, 0, 0, 1 },
+    /// The background of whatever the mouse is over or is chosen: the
+    /// "Panels" settings' highlight colour, opaque.
+    highlight: Color = .{ 0, 0, 0, 1 },
 
-    /// A run of vertices that is cut off at the edges of one rectangle.
+    /// A run of vertices that is cut off at the edges of one rectangle, and
+    /// at the rim of the panel it is drawn in, if any.
     pub const Layer = struct {
         first_vertex: u32,
         clip: ?Rect,
+        panel: ?Rect,
     };
 
     pub fn clear(canvas: *Canvas) void {
         canvas.vertices.clearRetainingCapacity();
         canvas.layers.clearRetainingCapacity();
+        canvas.panel = null;
         canvas.setClip(null);
     }
 
     /// Everything drawn from now on is cut off at the edges of `clip`
     /// (null: the whole window).
     pub fn setClip(canvas: *Canvas, clip: ?Rect) void {
-        canvas.layers.append(canvas.gpa, .{ .first_vertex = @intCast(canvas.vertices.items.len), .clip = clip }) catch {};
+        canvas.layers.append(canvas.gpa, .{ .first_vertex = @intCast(canvas.vertices.items.len), .clip = clip, .panel = canvas.panel }) catch {};
+    }
+
+    /// The background of every box that holds other things: a `box` of the
+    /// colour and opacity of the "Panels" settings. Until `endPanel`,
+    /// everything drawn is cut off at the inside of its rim as well as at
+    /// the clip rectangle, which starts out as the panel.
+    pub fn beginPanel(canvas: *Canvas, at: Rect, look: BoxLook) void {
+        // On whole pixels, as the scissor rectangle is: one that is cut
+        // short of a panel that ends between two pixels takes the rim off
+        // that side, which shows while a panel grows.
+        const r: Rect = .{ .x = @round(at.x), .y = @round(at.y), .w = @round(at.right()) - @round(at.x), .h = @round(at.bottom()) - @round(at.y) };
+        canvas.panel = r;
+        canvas.setClip(r);
+        var color = canvas.panel_surface;
+        if (look.highlit) color[0..3].* = canvas.highlight[0..3].*;
+        canvas.boxQuad(r, color, look, 1);
+    }
+
+    /// A rectangle with its corners cut, a rim, and a glow that brightens
+    /// its surface toward the rim, all as the "Panels" settings have them
+    /// (the text shader draws it: shaders.glsl). Panels, and the controls,
+    /// selections and regions in them.
+    pub fn box(canvas: *Canvas, r: Rect, color: Color, look: BoxLook) void {
+        canvas.boxQuad(r, color, look, 0);
+    }
+
+    pub const BoxLook = struct {
+        /// Of a panel: its surface is of the highlight colour.
+        highlit: bool = false,
+        /// The rim's colour, where it is not the settings'.
+        rim: ?Color = null,
+    };
+
+    /// A colour for a control on a panel: the panel's surface, lightened,
+    /// or the highlight colour.
+    pub const Tone = enum { list, button, hover };
+
+    pub fn tone(canvas: *const Canvas, which: Tone) Color {
+        const lift: f32 = switch (which) {
+            .list => 0.04,
+            .button => 0.12,
+            .hover => return canvas.highlight,
+        };
+        var color = canvas.panel_surface;
+        for (color[0..3]) |*channel| channel.* += (1 - channel.*) * lift;
+        color[3] = 1;
+        return color;
+    }
+
+    /// `own_panel` is 1 for the box of the panel that clips the layer.
+    fn boxQuad(canvas: *Canvas, r: Rect, color: Color, look: BoxLook, own_panel: f32) void {
+        const half: Point = .{ r.w / 2, r.h / 2 };
+        if (half[0] <= 0 or half[1] <= 0) return;
+        const uv: [2]f32 = .{ 0, own_panel };
+        const rgba = style.toBytes(color);
+        const rim = style.toBytes(look.rim orelse @splat(0));
+        var corners: [4]Vertex = undefined;
+        for (&corners, [4]Point{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }) |*corner, sign| corner.* = .{
+            .position = .{ r.x + half[0] + sign[0] * half[0], r.y + half[1] + sign[1] * half[1] },
+            .uv = uv,
+            .color = rgba,
+            .box = .{ sign[0] * half[0], sign[1] * half[1], half[0], half[1] },
+            .rim = rim,
+        };
+        canvas.vertices.appendSlice(canvas.gpa, &.{ corners[0], corners[1], corners[2], corners[0], corners[2], corners[3] }) catch {};
+    }
+
+    /// Ends the panel, and clipping with it.
+    pub fn endPanel(canvas: *Canvas) void {
+        canvas.panel = null;
+        canvas.setClip(null);
     }
 
     pub fn rect(canvas: *Canvas, r: Rect, color: Color) void {
@@ -123,6 +210,23 @@ pub const Canvas = struct {
             corner.* = .{ center[0] + @cos(angle) * radius, center[1] + @sin(angle) * radius };
         }
         canvas.polygon(&corners, color);
+    }
+
+    /// A disc with a round hole in its middle.
+    pub fn ring(canvas: *Canvas, center: Point, outer: f32, inner: f32, color: Color) void {
+        const steps = 24;
+        var before: Point = .{ 1, 0 };
+        for (1..steps + 1) |i| {
+            const angle = std.math.tau * @as(f32, @floatFromInt(i)) / steps;
+            const now: Point = .{ @cos(angle), @sin(angle) };
+            canvas.polygon(&.{
+                .{ center[0] + before[0] * inner, center[1] + before[1] * inner },
+                .{ center[0] + before[0] * outer, center[1] + before[1] * outer },
+                .{ center[0] + now[0] * outer, center[1] + now[1] * outer },
+                .{ center[0] + now[0] * inner, center[1] + now[1] * inner },
+            }, color);
+            before = now;
+        }
     }
 
     pub fn roundedRect(canvas: *Canvas, r: Rect, radius: f32, color: Color) void {
@@ -186,14 +290,14 @@ pub const Canvas = struct {
         return (canvas.font.atlas_size - 2) / canvas.font.atlas_size;
     }
 
-    /// `box` and `uv` are left, top, right, bottom.
-    fn quad(canvas: *Canvas, box: [4]f32, uv: [4]f32, color: Color) void {
+    /// `edges` and `uv` are left, top, right, bottom.
+    fn quad(canvas: *Canvas, edges: [4]f32, uv: [4]f32, color: Color) void {
         const rgba = style.toBytes(color);
         const corners = [4]Vertex{
-            .{ .position = .{ box[0], box[1] }, .uv = .{ uv[0], uv[1] }, .color = rgba },
-            .{ .position = .{ box[2], box[1] }, .uv = .{ uv[2], uv[1] }, .color = rgba },
-            .{ .position = .{ box[2], box[3] }, .uv = .{ uv[2], uv[3] }, .color = rgba },
-            .{ .position = .{ box[0], box[3] }, .uv = .{ uv[0], uv[3] }, .color = rgba },
+            .{ .position = .{ edges[0], edges[1] }, .uv = .{ uv[0], uv[1] }, .color = rgba },
+            .{ .position = .{ edges[2], edges[1] }, .uv = .{ uv[2], uv[1] }, .color = rgba },
+            .{ .position = .{ edges[2], edges[3] }, .uv = .{ uv[2], uv[3] }, .color = rgba },
+            .{ .position = .{ edges[0], edges[3] }, .uv = .{ uv[0], uv[3] }, .color = rgba },
         };
         canvas.vertices.appendSlice(canvas.gpa, &.{ corners[0], corners[1], corners[2], corners[0], corners[2], corners[3] }) catch {};
     }

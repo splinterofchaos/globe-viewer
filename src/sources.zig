@@ -184,9 +184,8 @@ pub const Sources = struct {
 
         canvas.setClip(null);
         canvas.rect(backdrop, style.dialogue_backdrop);
-        canvas.roundedRect(panel, 10 * s, style.dialogue_background);
-        canvas.setClip(panel);
-        defer canvas.setClip(null);
+        canvas.beginPanel(panel, .{});
+        defer canvas.endPanel();
 
         // The title bar.
         const bar: Rect = .{ .x = panel.x, .y = panel.y, .w = panel.w, .h = title_height * s };
@@ -199,7 +198,7 @@ pub const Sources = struct {
         };
         const over_close = sources.hovers(input, close, panel);
         if (over_close and input.pressed) sources.open = false;
-        if (over_close) canvas.roundedRect(close, 6 * s, style.menu_button_hover);
+        if (over_close) canvas.rect(close, canvas.tone(.hover));
         const cross_color = if (over_close) style.menu_text_bright else style.menu_text;
         const cross_centre: Point = .{ close.x + close.w / 2, close.y + close.h / 2 };
         const arm = 6 * s;
@@ -224,7 +223,7 @@ pub const Sources = struct {
     /// The table of contents: one entry per page, the chosen one marked.
     fn drawContents(sources: *Sources, canvas: *Canvas, input: ui.Input, area: Rect, s: f32, dt: f32) void {
         canvas.setClip(area);
-        canvas.rect(area, style.menu_body);
+        canvas.box(area, style.menu_body, .{});
         const text_x = area.x + padding * s;
         const text_width = area.w - (padding + 12 + ui.scrollbar_width) * s;
         var y = area.y + 8 * s - sources.contents_scroll.offset;
@@ -241,7 +240,7 @@ pub const Sources = struct {
                 sources.page = i;
                 sources.page_scroll = .{};
             }
-            if (hovered) canvas.roundedRect(.{ .x = entry.x + 6 * s, .y = entry.y + 2 * s, .w = entry.w - 14 * s, .h = entry.h - 4 * s }, 6 * s, style.menu_header_hover);
+            if (hovered) canvas.rect(entry, canvas.tone(.hover));
             if (chosen) canvas.roundedRect(.{ .x = entry.x + 8 * s, .y = entry.y + 8 * s, .w = 3 * s, .h = entry.h - 16 * s }, 1.5 * s, style.menu_accent);
 
             const color = if (chosen or hovered) style.menu_text_bright else style.menu_text;

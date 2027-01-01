@@ -544,6 +544,8 @@ pub const Renderer = struct {
         canvas.layout.attrs[shd.ATTR_text_position].format = .FLOAT2;
         canvas.layout.attrs[shd.ATTR_text_texcoord0].format = .FLOAT2;
         canvas.layout.attrs[shd.ATTR_text_color0].format = .UBYTE4N;
+        canvas.layout.attrs[shd.ATTR_text_box0].format = .FLOAT4;
+        canvas.layout.attrs[shd.ATTR_text_rim0].format = .UBYTE4N;
         canvas.colors[0].blend = alpha_blend;
 
         // Thin parts of the model (cloth, paper) are seen from both sides,
@@ -1346,6 +1348,12 @@ pub const Renderer = struct {
             bindings.views[shd.VIEW_font_atlas] = frame.font.view;
             bindings.samplers[shd.SMP_font_sampler] = r.font_sampler;
             const params: shd.TextVsParams = .{ .viewport = viewport };
+            const panels = frame.settings.panels;
+            var fs_params: shd.TextFsParams = .{
+                .panel = @splat(0),
+                .panel_edge = .{ narrow(panels.rim_width) * frame.dpi_scale, narrow(panels.corner_cut) * frame.dpi_scale, narrow(panels.glow_width) * frame.dpi_scale, 0 },
+                .panel_rim = math.toFloat4(panels.rim_color orelse style.panel_rim, 1),
+            };
             sg.applyPipeline(r.canvas_pipeline);
             sg.applyBindings(bindings);
             sg.applyUniforms(shd.UB_text_vs_params, sg.asRange(&params));
@@ -1356,6 +1364,8 @@ pub const Renderer = struct {
                 if (end <= layer.first_vertex or end > vertices.len) continue;
                 const clip = layer.clip orelse canvas_zig.Rect{ .w = frame.width, .h = frame.height };
                 sg.applyScissorRectf(clip.x, clip.y, clip.w, clip.h, true);
+                fs_params.panel = if (layer.panel) |p| .{ p.x + p.w / 2, p.y + p.h / 2, p.w / 2, p.h / 2 } else @splat(0);
+                sg.applyUniforms(shd.UB_text_fs_params, sg.asRange(&fs_params));
                 sg.draw(layer.first_vertex, end - layer.first_vertex, 1);
             }
         }

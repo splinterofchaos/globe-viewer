@@ -30,6 +30,7 @@ pub const Settings = struct {
     search: Search = .{},
     startup: Startup = .{},
     config: Config = .{},
+    panels: Panels = .{},
     /// Where the camera was when the app last closed.
     last_view: View = .{},
     /// The code of the country that was entered when the app last closed
@@ -514,6 +515,25 @@ pub const Settings = struct {
         /// display, should the swap chain's vertical sync let more
         /// through (frame_pacing.zig).
         cap_frame_rate: bool = true,
+    };
+
+    /// The boxes that hold other things: the menu, the dialogues, the
+    /// lists and the labels (Canvas.beginPanel). Lengths are in logical
+    /// pixels.
+    pub const Panels = struct {
+        /// The surface's and the rim's colours (red, green and blue as
+        /// sRGB, 0 to 1). Null for the designed ones.
+        surface_color: ?[3]f64 = null,
+        rim_color: ?[3]f64 = null,
+        highlight_color: ?[3]f64 = null,
+        /// How opaque a panel is, 0 to 1.
+        opacity: f64 = 0.95,
+        rim_width: f64 = 2,
+        /// How far each corner is cut along its two sides; never more than
+        /// a quarter of the panel's shorter side.
+        corner_cut: f64 = 40,
+        /// How far in from the rim the surface brightens.
+        glow_width: f64 = 50,
     };
 
     pub const View = struct {

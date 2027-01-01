@@ -4,6 +4,7 @@
 //! The list is of the keys that main.zig's onEvent answers to while the
 //! globe has the keyboard: with the caret in the search box they are text.
 
+const std = @import("std");
 const canvas_zig = @import("canvas.zig");
 const menu = @import("menu.zig");
 const style = @import("style.zig");
@@ -68,14 +69,14 @@ pub const Shortcuts = struct {
         const over = input.mouse != null and button.contains(input.mouse.?);
         if (over and input.pressed) shortcuts.open = !shortcuts.open;
         ui.ease(&shortcuts.openness, if (shortcuts.open) 1 else 0, menu.animation_speed, dt);
-        canvas.roundedRect(button, 8 * s, if (over) style.menu_button_hover else style.menu_background);
+        canvas.beginPanel(button, .{ .highlit = over });
         drawKeyboard(
             canvas,
             .{ button.x + size / 2, button.y + size / 2 },
             s,
             if (over or shortcuts.open) style.menu_text_bright else style.menu_text,
-            if (over) style.menu_button_hover else style.dialogue_background,
         );
+        canvas.endPanel();
 
         if (shortcuts.openness == 0) return;
         const height = (list.len * row_height + padding) * s;
@@ -85,9 +86,8 @@ pub const Shortcuts = struct {
         width += (padding * 2 + between) * s;
         const panel: Rect = .{ .x = menu.margin * s, .y = button.bottom() + 8 * s, .w = width, .h = height * shortcuts.openness };
         shortcuts.panel_area = panel;
-        canvas.setClip(panel);
-        defer canvas.setClip(null);
-        canvas.roundedRect(panel, 10 * s, style.menu_background);
+        canvas.beginPanel(panel, .{});
+        defer canvas.endPanel();
         for (list, 0..) |shortcut, i| {
             const row: Rect = .{
                 .x = panel.x + padding * s,
@@ -102,26 +102,55 @@ pub const Shortcuts = struct {
 };
 
 /// A keyboard: a board with three rows of keys, the last of them the space
-/// bar between two keys. The keys are holes in the board, of the colour
-/// `hole` that the button under it has.
-fn drawKeyboard(canvas: *Canvas, center: Point, scale: f32, color: canvas_zig.Color, hole: canvas_zig.Color) void {
+/// bar between two keys. The keys are holes in the board: it is drawn as
+/// the bands above, between and under the rows of keys, and the bars between
+/// the keys of each row.
+fn drawKeyboard(canvas: *Canvas, center: Point, scale: f32, color: canvas_zig.Color) void {
     const s = scale;
     const width = 24.0;
     const height = 15.0;
     const key = 2.4;
+    const edge = 2.0; // from the board's side to its first key
+    const row_pitch = 3.9;
+    const rounding = 2.5;
     const left = center[0] - width / 2.0 * s;
     const top = center[1] - height / 2.0 * s;
-    canvas.roundedRect(.{ .x = left, .y = top, .w = width * s, .h = height * s }, 2.5 * s, color);
-    const pitch = (width - 4.0 - key) / 4.0;
-    for (0..2) |row| {
-        for (0..5) |column| {
-            const x = left + (2 + @as(f32, @floatFromInt(column)) * pitch) * s;
-            const y = top + (2.4 + @as(f32, @floatFromInt(row)) * 3.9) * s;
-            canvas.rect(.{ .x = x, .y = y, .w = key * s, .h = key * s }, hole);
+    const pitch = (width - 2 * edge - key) / 4.0;
+
+    // The bands above and under the keys, which have the board's round
+    // corners: `rounding` reaches no further down a side than the band does.
+    const steps = 5;
+    for ([_]f32{ 1, -1 }) |way| {
+        const base = if (way > 0) top else top + height * s;
+        var corners: [2 * steps + 2]Point = undefined;
+        for (0..steps) |step| {
+            const angle = std.math.pi / 2.0 * @as(f32, @floatFromInt(step)) / (steps - 1);
+            const across = (rounding - @cos(angle) * rounding) * s;
+            const down = @min(rounding - @sin(angle) * rounding, key) * s * way;
+            corners[step] = .{ left + across, base + down };
+            corners[2 * steps - 1 - step] = .{ left + width * s - across, base + down };
         }
+        corners[2 * steps] = .{ left + width * s, base + key * s * way };
+        corners[2 * steps + 1] = .{ left, base + key * s * way };
+        canvas.polygon(&corners, color);
     }
-    const last = top + (2.4 + 2 * 3.9) * s;
-    canvas.rect(.{ .x = left + 2 * s, .y = last, .w = key * s, .h = key * s }, hole);
-    canvas.rect(.{ .x = left + (2 + pitch) * s, .y = last, .w = (pitch * 2 + key) * s, .h = key * s }, hole);
-    canvas.rect(.{ .x = left + (2 + pitch * 4) * s, .y = last, .w = key * s, .h = key * s }, hole);
+    // The key in the middle of the last row is the space bar, three keys wide.
+    const key_starts = [3][]const f32{
+        &.{ 0, 1, 2, 3, 4 },
+        &.{ 0, 1, 2, 3, 4 },
+        &.{ 0, 1, 4 },
+    };
+    for (key_starts, 0..) |starts, row| {
+        const y = top + (key + @as(f32, @floatFromInt(row)) * row_pitch) * s;
+        // The band under this row, down to the next one.
+        if (row < 2) canvas.rect(.{ .x = left, .y = y + key * s, .w = width * s, .h = (row_pitch - key) * s }, color);
+        var bar_left: f32 = 0;
+        for (starts, 0..) |start, i| {
+            const key_left = edge + start * pitch;
+            canvas.rect(.{ .x = left + bar_left * s, .y = y, .w = (key_left - bar_left) * s, .h = key * s }, color);
+            const key_width: f32 = if (row == 2 and i == 1) pitch * 2 + key else key;
+            bar_left = key_left + key_width;
+        }
+        canvas.rect(.{ .x = left + bar_left * s, .y = y, .w = (width - bar_left) * s, .h = key * s }, color);
+    }
 }

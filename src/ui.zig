@@ -576,12 +576,11 @@ pub const Overlay = struct {
                 .h = height,
             };
             overlay.list_area = list;
-            canvas.roundedRect(.{ .x = list.x - s, .y = list.y - s, .w = list.w + 2 * s, .h = list.h + 2 * s }, 7 * s, style.menu_line);
-            canvas.roundedRect(list, 6 * s, style.menu_list);
+            canvas.box(list, canvas.tone(.list), .{});
             if (overlay.filtered) {
                 const field = &overlay.filter;
                 const box: Rect = .{ .x = list.x + 6 * s, .y = list.y + 6 * s, .w = list.w - 12 * s, .h = field_height - 6 * s };
-                canvas.roundedRect(box, 5 * s, style.menu_button);
+                canvas.box(box, canvas.tone(.button), .{});
                 drawTyped(canvas, field, box.x + 10 * s, box.y + (box.h - canvas.font.line_height) / 2, @mod(overlay.since_key, 1.0) < caret_lit, s);
             }
             if (listed > rows) {
@@ -604,7 +603,7 @@ pub const Overlay = struct {
                 const row: Rect = .{ .x = list.x, .y = list.y + 4 * s + field_height + @as(f32, @floatFromInt(nth - overlay.first_row)) * option_height * s, .w = list.w, .h = option_height * s };
                 const hovered = input.mouse != null and row.contains(input.mouse.?);
                 if (hovered) {
-                    canvas.roundedRect(.{ .x = row.x + 4 * s, .y = row.y, .w = row.w - 8 * s, .h = row.h }, 4 * s, style.menu_button_hover);
+                    canvas.rect(row, canvas.tone(.hover));
                     overlay.offerHint(@intFromPtr(option.label.ptr), option.hint);
                     if (input.pressed) overlay.picked = i;
                 }
@@ -680,7 +679,8 @@ pub fn drawHint(canvas: *Canvas, text: []const u8, mouse: Point, s: f32, window:
         .w = width,
         .h = height,
     };
-    canvas.roundedRect(box, 5 * s, style.label_background);
+    canvas.beginPanel(box, .{});
+    defer canvas.endPanel();
     canvas.textInRow(.{ .x = box.x + padding, .y = box.y, .w = box.w, .h = box.h }, text, style.label_text);
 }
 
@@ -870,11 +870,7 @@ pub const Column = struct {
             query.since_key = 0;
         }
 
-        if (query.focused) {
-            const ring = 1.5 * s;
-            c.canvas.roundedRect(.{ .x = box.x - ring, .y = box.y - ring, .w = box.w + ring * 2, .h = box.h + ring * 2 }, 6 * s + ring, style.menu_accent);
-        }
-        c.canvas.roundedRect(box, 6 * s, if (query.focused) style.menu_list else if (hovered) style.menu_button_hover else style.menu_button);
+        c.canvas.box(box, if (query.focused) c.canvas.tone(.list) else if (hovered) c.canvas.tone(.hover) else c.canvas.tone(.button), .{ .rim = if (query.focused) style.menu_accent else null });
         const line_top = box.y + (box.h - font.line_height) / 2;
         if (query.text().len == 0) c.canvas.text(text_left, line_top, placeholder, style.menu_text_dim);
         drawTyped(c.canvas, &query.field, text_left, line_top, query.focused and @mod(query.since_key, 1.0) < caret_lit, s);
@@ -942,7 +938,7 @@ pub const Column = struct {
             overlay.options = options;
             overlay.chosen = options.len;
         }
-        c.canvas.roundedRect(box, 6 * s, if (hovered or is_open) style.menu_button_hover else style.menu_button);
+        c.canvas.box(box, if (hovered or is_open) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
         const plus_width = c.canvas.font.measure("+");
         c.canvas.textInRow(.{ .x = box.x + (box.w - plus_width) / 2, .y = box.y, .w = plus_width, .h = box.h }, "+", style.menu_text_bright);
         if (picked != null) c.changed = true;
@@ -961,7 +957,7 @@ pub const Column = struct {
             const minus: Rect = .{ .x = row.right() - side, .y = row.y + 5 * s, .w = side, .h = side };
             row.w -= side + 6 * s;
             const over_button = c.hovers(minus);
-            c.canvas.roundedRect(minus, 6 * s, if (over_button) style.menu_button_hover else style.menu_button);
+            c.canvas.box(minus, if (over_button) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
             const bar = @max(1, @round(1.5 * s));
             c.canvas.rect(.{ .x = minus.x + side * 0.3, .y = @round(minus.y + (side - bar) / 2), .w = side * 0.4, .h = bar }, style.menu_text_bright);
             removed = over_button and c.input.pressed;
@@ -1013,7 +1009,7 @@ pub const Column = struct {
         const current: Option = if (chosen.* < options.len) options[chosen.*] else .{ .label = "" };
         if (hovered and !is_open) overlay.offerHint(id, current.hint);
         c.canvas.textInRow(row, label, if (hovered) style.menu_text_bright else style.menu_text);
-        c.canvas.roundedRect(box, 6 * s, if (hovered or is_open) style.menu_button_hover else style.menu_button);
+        c.canvas.box(box, if (hovered or is_open) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
         c.canvas.textInRow(.{ .x = box.x + 12 * s, .y = box.y, .w = box.w - 34 * s, .h = box.h }, current.label, style.menu_text_bright);
         drawArrow(c.canvas, .{ box.right() - 16 * s, box.y + box.h / 2 }, 4.5 * s, std.math.pi / 2.0, style.menu_text_dim);
         return removed;
@@ -1144,10 +1140,8 @@ pub const Column = struct {
         if (now_editing) {
             entry.laid_out = true;
             entry.area = box;
-            const ring = 1.5 * s;
-            c.canvas.roundedRect(.{ .x = box.x - ring, .y = box.y - ring, .w = box.w + ring * 2, .h = box.h + ring * 2 }, 6 * s + ring, style.menu_accent);
         }
-        c.canvas.roundedRect(box, 6 * s, if (now_editing) style.menu_list else if (lively) style.menu_button_hover else style.menu_button);
+        c.canvas.box(box, if (now_editing) c.canvas.tone(.list) else if (lively) c.canvas.tone(.hover) else c.canvas.tone(.button), .{ .rim = if (now_editing) style.menu_accent else null });
         const line_top = box.y + (box.h - font.line_height) / 2;
         c.canvas.text(text_right - suffix_width, line_top, suffix, style.menu_text_dim);
         if (now_editing) {
@@ -1479,7 +1473,7 @@ pub const Column = struct {
             const width = c.canvas.font.measure(reset_label) + 24 * s;
             const box: Rect = .{ .x = last_row.right() - width, .y = last_row.y + 6 * s, .w = width, .h = last_row.h - 12 * s };
             const over_box = c.hovers(box);
-            c.canvas.roundedRect(box, 6 * s, if (over_box) style.menu_button_hover else style.menu_button);
+            c.canvas.box(box, if (over_box) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
             c.canvas.textInRow(.{ .x = box.x + 12 * s, .y = box.y, .w = box.w - 12 * s, .h = box.h }, reset_label, style.menu_text_bright);
             if (over_box and c.input.pressed) {
                 value.* = null;
@@ -1539,7 +1533,7 @@ pub const Column = struct {
                 chosen.* = i;
                 c.changed = true;
             }
-            c.canvas.roundedRect(box, 5 * s, if (chosen.* == i) style.menu_accent else if (hovered) style.menu_track else style.menu_background);
+            c.canvas.box(box, if (chosen.* == i) style.menu_accent else if (hovered) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
             draw(c.canvas, i, .{ box.x + box.w / 2, box.y + box.h / 2 }, s);
         }
     }
@@ -1551,7 +1545,7 @@ pub const Column = struct {
         const s = c.scale;
         const box: Rect = .{ .x = row.x, .y = row.y + 5 * s, .w = row.w, .h = button_height * s };
         const hovered = c.hovers(box);
-        c.canvas.roundedRect(box, 6 * s, if (hovered) style.menu_button_hover else style.menu_button);
+        c.canvas.box(box, if (hovered) c.canvas.tone(.hover) else c.canvas.tone(.button), .{});
         const text_width = c.canvas.font.measure(label);
         c.canvas.textInRow(.{ .x = box.x + (box.w - text_width) / 2, .y = box.y, .w = text_width, .h = box.h }, label, style.menu_text_bright);
         return hovered and c.input.pressed;

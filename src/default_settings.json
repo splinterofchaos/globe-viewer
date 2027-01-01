@@ -182,6 +182,15 @@
     "show_fps": true,
     "cap_frame_rate": true
   },
+  "panels": {
+    "surface_color": null,
+    "rim_color": null,
+    "highlight_color": null,
+    "opacity": 0.95,
+    "rim_width": 2,
+    "corner_cut": 40,
+    "glow_width": 50
+  },
   "last_view": {
     "lon_degrees": -40.012451330092894,
     "lat_degrees": 22.692262344445016,

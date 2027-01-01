@@ -125,14 +125,26 @@ pub const name_depth_nudge: f32 = 0.0024;
 
 pub const label_text = rgb(0xFFFFFF);
 pub const label_subtext = rgb(0xB9C3D3);
-pub const label_background = withAlpha(rgb(0x10141C), 0.88);
 pub const font_size: f32 = 19;
 
+// Panels, the boxes that hold other things (Canvas.beginPanel): the colours
+// of the surface and the rim where the "Panels" settings name none (red,
+// green and blue as sRGB).
+pub const panel_surface: [3]f64 = .{ 2.0 / 255.0, 11.0 / 255.0, 26.0 / 255.0 };
+
+/// The highlight colour that goes with a panel surface colour, where the
+/// settings name none: the surface, a fifth of the way to white.
+pub fn panelHighlight(surface: [3]f64) [3]f64 {
+    var color = surface;
+    for (&color) |*channel| channel.* += (1 - channel.*) * 0.2;
+    return color;
+}
+pub const panel_rim: [3]f64 = .{ 1.0 / 255.0, 13.0 / 255.0, 12.0 / 255.0 };
+
 // The settings menu.
-pub const menu_background = withAlpha(rgb(0x12161F), 0.95);
+pub const menu_background = withAlpha(rgb(0x020B1A), 0.95);
 /// Laid over the background behind an open section's controls.
 pub const menu_body = withAlpha(rgb(0x000000), 0.22);
-pub const menu_header_hover = withAlpha(rgb(0xFFFFFF), 0.07);
 pub const menu_line = withAlpha(rgb(0xFFFFFF), 0.09);
 pub const menu_text = rgb(0xD3DCEA);
 pub const menu_text_bright = rgb(0xFFFFFF);
@@ -148,10 +160,6 @@ pub const menu_ball = rgb(0x9DB9D3);
 pub const menu_ball_rings = withAlpha(rgb(0xFFFFFF), 0.22);
 pub const menu_lamp = rgb(0xFFD35A);
 pub const menu_lamp_glow = withAlpha(rgb(0xFFD35A), 0.28);
-pub const menu_button = rgb(0x2A3242);
-/// The list an open dropdown shows over the controls under it.
-pub const menu_list = rgb(0x1B212D);
-pub const menu_button_hover = rgb(0x38435A);
 pub const menu_scroll_track = withAlpha(rgb(0xFFFFFF), 0.06);
 pub const menu_scroll_thumb = withAlpha(rgb(0xFFFFFF), 0.28);
 
@@ -164,7 +172,7 @@ pub const key_turn_speed = 0.6;
 /// Dims the window behind the dialogue.
 pub const dialogue_backdrop = withAlpha(rgb(0x05070B), 0.6);
 /// `menu_background` without its transparency, for running text.
-pub const dialogue_background = rgb(0x12161F);
+pub const dialogue_background = rgb(0x020B1A);
 /// Emphasis and code spans: the menu font has no italic or monospaced face.
 pub const dialogue_emphasis = rgb(0xEAD9A8);
 pub const dialogue_code = rgb(0xA6CFAE);

@@ -339,19 +339,14 @@ pub const SearchBox = struct {
             box.since_key = 0;
         }
 
-        const background = solid(if (over_bar and !box.focused) style.menu_button_hover else style.menu_background);
-        if (box.focused) {
-            const ring = 1.5 * s;
-            canvas.roundedRect(.{ .x = bar.x - ring, .y = bar.y - ring, .w = bar.w + ring * 2, .h = bar.h + ring * 2 }, 8 * s + ring, style.menu_accent);
-        }
-        canvas.roundedRect(bar, 8 * s, background);
+        // With the keyboard, its rim is the accent's colour.
+        canvas.beginPanel(bar, .{ .highlit = over_bar and !box.focused, .rim = if (box.focused) style.menu_accent else null });
 
         // A magnifying glass.
         const lens: Point = .{ bar.x + 19 * s, bar.y + bar.h / 2 - 1.5 * s };
         const glass_color = if (box.focused or over_bar) style.menu_text_bright else style.menu_text;
         canvas.line(.{ lens[0] + 4 * s, lens[1] + 4 * s }, .{ lens[0] + 10 * s, lens[1] + 10 * s }, 2.2 * s, glass_color);
-        canvas.disc(lens, 7 * s, glass_color);
-        canvas.disc(lens, 5 * s, background);
+        canvas.ring(lens, 7 * s, 5 * s, glass_color);
 
         // What has been typed, or what to type. Text being composed goes
         // in at the caret.
@@ -409,6 +404,8 @@ pub const SearchBox = struct {
             canvas.line(.{ centre[0] - arm, centre[1] + arm }, .{ centre[0] + arm, centre[1] - arm }, 1.8 * s, color);
         }
 
+        canvas.endPanel();
+
         // The list of matches, while a name is being typed.
         box.list_area = .{};
         if (!box.focused or typed.len == 0 or box.shows_result) return null;
@@ -420,7 +417,8 @@ pub const SearchBox = struct {
         const rows: f32 = @floatFromInt(@max(matches.len, 1));
         const list: Rect = .{ .x = bar.x, .y = bar.bottom() + gap * s, .w = open_width * s, .h = (rows * row_height + 8) * s };
         box.list_area = list;
-        canvas.roundedRect(list, 8 * s, solid(style.menu_background));
+        canvas.beginPanel(list, .{});
+        defer canvas.endPanel();
         if (matches.len == 0) {
             canvas.textInRow(.{ .x = list.x + 14 * s, .y = list.y, .w = list.w, .h = list.h }, "No place has that name", style.menu_text_dim);
             return null;
@@ -433,7 +431,7 @@ pub const SearchBox = struct {
             const over = input.mouse != null and row.contains(input.mouse.?);
             if (over and mouse_moved and box.selecting == null) box.chosen = i;
             if (over and input.pressed) clicked = i;
-            if (box.chosen == i) canvas.roundedRect(row, 6 * s, style.menu_button);
+            if (box.chosen == i) canvas.rect(row, canvas.tone(.hover));
 
             // The name on the left and what kind of place it is on the right.
             const place = all[match.place];
@@ -587,9 +585,4 @@ test "a drag after a double click selects by words, keeping the first" {
     try std.testing.expectEqual(@as(usize, 0), box.field.caret);
     box.dragText(7);
     try std.testing.expectEqualStrings("New", box.selected());
-}
-
-/// The colour with nothing showing through it.
-fn solid(color: style.Color) style.Color {
-    return style.withAlpha(color, 1);
 }
