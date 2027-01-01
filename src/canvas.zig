@@ -31,6 +31,13 @@ pub const Rect = struct {
         return point[0] >= r.x and point[1] >= r.y and point[0] < r.right() and point[1] < r.bottom();
     }
 
+    /// How far a point is from the rectangle; 0 inside it.
+    pub fn distance(r: Rect, point: Point) f32 {
+        const x = @max(r.x - point[0], point[0] - r.right(), 0);
+        const y = @max(r.y - point[1], point[1] - r.bottom(), 0);
+        return @sqrt(x * x + y * y);
+    }
+
     /// The part of `a` that is also inside `b`.
     pub fn intersect(a: Rect, b: Rect) Rect {
         const x = @max(a.x, b.x);

@@ -51,8 +51,9 @@ const padding = 16;
 /// Higher is snappier; see `ui.ease`.
 pub const animation_speed = 14;
 /// With "Hide UI" on, the gear and the search button show while the cursor
-/// is within this distance of them.
-const reveal_distance = 90;
+/// is within this distance of them. The arrow shows through the app's own
+/// cursor from as far (`drawArrow` in main.zig).
+pub const reveal_distance = 90;
 
 /// The top edge of the gear and of the search box, which slide up out of
 /// the window as `reveal` goes from 1 to 0.

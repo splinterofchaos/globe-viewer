@@ -24,6 +24,10 @@ pub const Shape = struct {
     /// bitmap's size and a power of two, so that every mip level of it has
     /// a transparent margin.
     coverage: []u8,
+    /// The cursor's colours in the same square, four bytes a pixel, red
+    /// first, alpha not multiplied in: as it looks over a dark ground,
+    /// where a pixel inverts what is under it.
+    rgba: []u8,
     side: u32,
     /// The hot spot (the pixel that does the pointing), in the square.
     hot_spot: [2]f32,
@@ -34,6 +38,27 @@ pub const Shape = struct {
 
     pub fn deinit(shape: Shape, gpa: Allocator) void {
         gpa.free(shape.coverage);
+        gpa.free(shape.rgba);
+    }
+
+    /// A row of neighbouring pixels of one colour, from `x` rightward.
+    pub const Run = struct { x: u16, y: u16, length: u16, rgba: [4]u8 };
+
+    /// The cursor as the fewest such rows, for drawing it as rectangles.
+    pub fn runs(shape: Shape, gpa: Allocator) ![]Run {
+        var found: std.ArrayList(Run) = .empty;
+        errdefer found.deinit(gpa);
+        for (0..shape.side) |y| {
+            var x: usize = 0;
+            while (x < shape.side) {
+                const pixel = shape.rgba[(y * shape.side + x) * 4 ..][0..4].*;
+                var end = x + 1;
+                while (end < shape.side and std.mem.eql(u8, &pixel, shape.rgba[(y * shape.side + end) * 4 ..][0..4])) end += 1;
+                if (pixel[3] != 0) try found.append(gpa, .{ .x = @intCast(x), .y = @intCast(y), .length = @intCast(end - x), .rgba = pixel });
+                x = end;
+            }
+        }
+        return found.toOwnedSlice(gpa);
     }
 };
 
@@ -54,10 +79,23 @@ pub fn systemArrow() usize {
     return @intFromPtr(LoadCursorW(null, arrow) orelse return 0);
 }
 
-/// The silhouette of a cursor that `showing` or `systemArrow` returned.
-pub fn read(gpa: Allocator, cursor: usize) !Shape {
+/// The silhouette of a cursor that `showing` or `systemArrow` returned, at
+/// the size the system draws it on a display of the given scale.
+pub fn read(gpa: Allocator, cursor: usize, display_scale: f32) !Shape {
     if (!on_windows or cursor == 0) return error.NoCursor;
-    const handle: Handle = @ptrFromInt(cursor);
+    // A cursor's handle has its bitmap at the nominal size, whatever size
+    // the user has set for the pointer; the system draws it at that size
+    // (CursorBaseSize, in pixels at 96 dots an inch) from the cursor's
+    // file. A copy made from the resource is of the size asked for.
+    var base: u32 = 32;
+    var base_bytes: u32 = @sizeOf(u32);
+    _ = RegGetValueW(current_user, std.unicode.utf8ToUtf16LeStringLiteral("Control Panel\\Cursors"), std.unicode.utf8ToUtf16LeStringLiteral("CursorBaseSize"), only_dword, null, &base, &base_bytes);
+    const drawn: c_int = @intFromFloat(@round(@as(f32, @floatFromInt(std.math.clamp(base, 16, 512))) * display_scale));
+    const copy = CopyImage(@ptrFromInt(cursor), image_cursor, drawn, drawn, copy_from_resource);
+    defer if (copy) |made| {
+        _ = DestroyCursor(made);
+    };
+    const handle: Handle = copy orelse @ptrFromInt(cursor);
 
     var info: IconInfo = undefined;
     if (GetIconInfo(handle, &info) == 0) return error.NoCursor;
@@ -107,7 +145,20 @@ fn fromRenders(gpa: Allocator, on_black: []const u8, on_white: []const u8, size:
         const shows_through = @as(i32, on_white[pixel * 4 + 1]) - on_black[pixel * 4 + 1];
         value.* = @intCast(255 - std.math.clamp(shows_through, 0, 255));
     }
-    return fromCoverage(gpa, covered, size, .{ @floatFromInt(hot_spot[0]), @floatFromInt(hot_spot[1]) });
+    var shape = try fromCoverage(gpa, covered, size, .{ @floatFromInt(hot_spot[0]), @floatFromInt(hot_spot[1]) });
+    // Over black the render is the cursor's colour times its coverage.
+    const margin = marginOf(shape.side, size);
+    for (0..size[1]) |y| {
+        for (0..size[0]) |x| {
+            const pixel = y * size[0] + x;
+            if (covered[pixel] == 0) continue;
+            const out = shape.rgba[((y + margin[1]) * shape.side + x + margin[0]) * 4 ..][0..4];
+            // GDI has blue first.
+            for (out[0..3], [3]usize{ 2, 1, 0 }) |*channel, from| channel.* = @intCast(@min(@as(u32, on_black[pixel * 4 + from]) * 255 / covered[pixel], 255));
+            out[3] = covered[pixel];
+        }
+    }
+    return shape;
 }
 
 /// Where a bitmap of `size` starts in the square it is centred in.
@@ -120,7 +171,10 @@ fn marginOf(side: u32, size: [2]u32) [2]u32 {
 fn fromCoverage(gpa: Allocator, covered: []const u8, size: [2]u32, hot_spot: [2]f32) !Shape {
     const side = try std.math.ceilPowerOfTwo(u32, 2 * @max(size[0], size[1]));
     const coverage = try gpa.alloc(u8, @as(usize, side) * side);
+    errdefer gpa.free(coverage);
     @memset(coverage, 0);
+    const rgba = try gpa.alloc(u8, @as(usize, side) * side * 4);
+    @memset(rgba, 0);
     const margin = marginOf(side, size);
 
     // The centroid of the coverage, measured from the hot spot.
@@ -140,6 +194,7 @@ fn fromCoverage(gpa: Allocator, covered: []const u8, size: [2]u32, hot_spot: [2]
     const distance = @sqrt(toward_centroid[0] * toward_centroid[0] + toward_centroid[1] * toward_centroid[1]);
     return .{
         .coverage = coverage,
+        .rgba = rgba,
         .side = side,
         .hot_spot = .{ hot_spot[0] + @as(f32, @floatFromInt(margin[0])), hot_spot[1] + @as(f32, @floatFromInt(margin[1])) },
         // A cursor whose hot spot is its middle (a crosshair) has no body
@@ -189,6 +244,14 @@ const BitmapHeader = extern struct {
 const arrow: usize = 32512; // IDC_ARROW
 const mask_and_image = 0x3; // DI_NORMAL
 
+const image_cursor = 2; // IMAGE_CURSOR
+const copy_from_resource = 0x4000; // LR_COPYFROMRESOURCE
+const current_user: usize = 0x80000001; // HKEY_CURRENT_USER
+const only_dword = 0x10; // RRF_RT_REG_DWORD
+
+extern "user32" fn CopyImage(image: Handle, kind: u32, width: c_int, height: c_int, flags: u32) callconv(.winapi) ?Handle;
+extern "user32" fn DestroyCursor(cursor: Handle) callconv(.winapi) c_int;
+extern "advapi32" fn RegGetValueW(key: usize, sub_key: [*:0]const u16, value: [*:0]const u16, flags: u32, kind: ?*u32, data: ?*anyopaque, size: ?*u32) callconv(.winapi) c_long;
 extern "user32" fn GetCursor() callconv(.winapi) ?Handle;
 extern "user32" fn LoadCursorW(instance: ?*anyopaque, name: usize) callconv(.winapi) ?Handle;
 extern "user32" fn GetIconInfo(icon: Handle, info: *IconInfo) callconv(.winapi) c_int;
@@ -216,6 +279,14 @@ test "coverage from the two renders, the margin, and the body's direction" {
     try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 128, 255, 0, 0, 0 }, shape.coverage[3 * 8 ..][0..8]);
     try testing.expectEqual(@as(usize, 62), std.mem.count(u8, shape.coverage, &.{0}));
     try testing.expectEqual([2]f32{ 2, 3 }, shape.hot_spot);
+    // Grey at half coverage is white; the inverting pixel is white too,
+    // and so the two are not one run.
+    const runs = try shape.runs(testing.allocator);
+    defer testing.allocator.free(runs);
+    try testing.expectEqualSlices(Shape.Run, &.{
+        .{ .x = 3, .y = 3, .length = 1, .rgba = .{ 127, 127, 127, 128 } },
+        .{ .x = 4, .y = 3, .length = 1, .rgba = .{ 255, 255, 255, 255 } },
+    }, runs);
     // All the coverage is to the right of the hot spot.
     try testing.expectApproxEqAbs(@as(f32, 1), shape.body[0], 1e-6);
     try testing.expectApproxEqAbs(@as(f32, 0), shape.body[1], 1e-6);

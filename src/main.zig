@@ -277,6 +277,11 @@ const App = struct {
     cursor_look_awaited: f64 = 0,
     cursor_model: ?cursor_model.Look = null,
     cursor_silhouette: ?cursor_model.Silhouette = null,
+    /// The system's arrow as rows of pixels and where its hot spot is
+    /// among them, read when it is first drawn over the app's own cursor
+    /// (`drawArrow`); empty where there is no reading it.
+    arrow: ?[]const cursor_shape.Shape.Run = null,
+    arrow_hot_spot: [2]f32 = .{ 0, 0 },
     /// The model's motion from frame to frame, and its triangles.
     cursor_actor: cursor_model.Actor = .{},
     /// The flagpole's model (assets/models/flagpole.obj), if there is one.
@@ -1456,6 +1461,35 @@ fn controlsCover(at: [2]f32) bool {
     return app.menu.covers(at) or app.search.covers(at) or app.shortcuts.covers(at) or app.pin.covers(at);
 }
 
+/// Draws the system's arrow over the app's own cursor at `at`, the more
+/// opaque the nearer the menus are, so that the arrow which the cursor
+/// becomes on reaching them is seen coming and can be aimed.
+fn drawArrow(at: [2]f32) void {
+    var nearest = std.math.inf(f32);
+    for ([_]canvas_zig.Rect{
+        app.menu.gear_area,        app.menu.panel_area,      app.search.bar_area, app.search.list_area,
+        app.shortcuts.button_area, app.shortcuts.panel_area, app.pin.button_area,
+    }) |area| {
+        if (area.w > 0 and area.h > 0) nearest = @min(nearest, area.distance(at));
+    }
+    const opacity = 1 - nearest / (menu_zig.reveal_distance * sapp.dpiScale());
+    if (!(opacity > 0)) return;
+    if (app.arrow == null) {
+        app.arrow = &.{};
+        const shape = cursor_shape.read(app.gpa, cursor_shape.systemArrow(), sapp.dpiScale()) catch return;
+        defer shape.deinit(app.gpa);
+        app.arrow = shape.runs(app.arena) catch return;
+        app.arrow_hot_spot = shape.hot_spot;
+    }
+    const corner = [2]f32{ @round(at[0]) - app.arrow_hot_spot[0], @round(at[1]) - app.arrow_hot_spot[1] };
+    for (app.arrow.?) |run| {
+        var color: canvas_zig.Color = undefined;
+        for (&color, run.rgba) |*channel, byte| channel.* = @as(f32, @floatFromInt(byte)) / 255;
+        color[3] *= opacity;
+        app.canvas.rect(.{ .x = corner[0] + @as(f32, @floatFromInt(run.x)), .y = corner[1] + @as(f32, @floatFromInt(run.y)), .w = @floatFromInt(run.length), .h = 1 }, color);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Each frame
 
@@ -1571,6 +1605,7 @@ fn onFrame() callconv(.c) void {
     syncNames();
     syncRegionNames();
     const cursor_drawn = syncCursor(dt);
+    if (cursor_drawn) |model| if (model.drawn) drawArrow(model.pointer);
     app.font.upload();
     const entered = enteredFrame();
     app.renderer.draw(.{
@@ -1802,7 +1837,7 @@ fn setCursorLook(wanted: CursorLook) void {
         .system => |showing| showing,
         else => cursor_shape.showing(),
     };
-    const shape = cursor_shape.read(app.gpa, showing) catch return;
+    const shape = cursor_shape.read(app.gpa, showing, sapp.dpiScale()) catch return;
     defer shape.deinit(app.gpa);
     const rgba = app.gpa.alloc(u8, shape.coverage.len * 4) catch return;
     defer app.gpa.free(rgba);
