@@ -42,7 +42,7 @@ const titles = [section_count][]const u8{ "Display", "Cursor", "Tooltip", "Searc
 pub const margin = 12;
 pub const gear_size = 40;
 pub const panel_width = 390;
-const header_height = 46;
+const header_height = ui.Column.subsection_height;
 /// The row above the sections' titles, which has the user's home.
 const home_height = 52;
 /// The row under it, which has the box that options are searched by.
@@ -233,7 +233,9 @@ pub const Menu = struct {
         // Above the titles are the user's home and the box that options
         // are searched by, which no section owns.
         const above_height = (home_height + query_height) * s;
-        const headers_height = above_height + header_height * section_count * s;
+        // Under the last title is a margin, which keeps its arrow out of
+        // the panel's cut corner.
+        const headers_height = above_height + (header_height * section_count + padding / 2) * s;
         const body_space = @max(window[1] - top - margin * s - headers_height, 0);
         var height = headers_height;
         for (menu.section_openness) |openness| height += openness * body_space;
@@ -269,16 +271,8 @@ pub const Menu = struct {
             y += header.h;
             const over_header = menu.held == null and input.mouse != null and header.contains(input.mouse.?) and panel.contains(input.mouse.?) and !menu.overlay.covers(input.mouse.?);
             if (over_header and input.pressed) menu.expanded = if (menu.expanded == section) null else section;
-            if (over_header) {
-                canvas.rect(header, canvas.tone(.hover));
-            }
-            canvas.textInRow(
-                .{ .x = header.x + padding * s, .y = header.y, .w = header.w, .h = header.h },
-                titles[i],
-                if (over_header or openness > 0.5) style.menu_text_bright else style.menu_text,
-            );
-            // An arrow that points right when closed and turns down as the section opens.
-            ui.drawArrow(canvas, .{ header.right() - (padding + 6) * s, header.y + header.h / 2 }, 5 * s, openness * std.math.pi / 2, style.menu_text_dim);
+            // Drawn as the branches within it are, in line with them.
+            ui.drawBranchTitle(canvas, .{ .x = header.x + padding * s, .y = header.y, .w = header.w - (padding * 2 + ui.scrollbar_width) * s, .h = header.h }, s, titles[i], openness, menu.expanded == section, over_header);
 
             const body: Rect = .{ .x = panel.x, .y = y, .w = panel.w, .h = openness * body_space };
             y += body.h;
@@ -319,7 +313,14 @@ pub const Menu = struct {
 
         const top = area.y + padding / 2 * s - scroll.offset;
         var within = menu.columnAt(canvas, input, dt, s, top, area.w - (padding * 2 + ui.scrollbar_width) * s, visible);
-        if (only == null) within.query = menu.query.text();
+        if (only == null) {
+            within.query = menu.query.text();
+        } else {
+            // A section's contents are set in from its title, as a
+            // branch's are.
+            within.x += ui.Column.nested_indent * s;
+            within.width -= ui.Column.nested_indent * s;
+        }
         for (titles, 0..) |title, i| {
             const section: Section = @enumFromInt(i);
             if (only != null and only != section) continue;

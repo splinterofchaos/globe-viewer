@@ -741,10 +741,10 @@ pub const Column = struct {
     const color_square_height = 120;
     const color_strip_height = 14;
     const line_height = 24;
-    const subsection_height = 38;
+    pub const subsection_height = 38;
     const most_nested = 4;
     /// How far the contents of a branch are set in from its title.
-    const nested_indent = 14;
+    pub const nested_indent = 14;
     /// Higher is snappier; see `ease`.
     const subsection_speed = 16;
 
@@ -769,9 +769,7 @@ pub const Column = struct {
             if (hovered and c.input.pressed) state.open = !state.open;
             ease(&state.openness, if (state.open) 1 else 0, subsection_speed, c.dt);
 
-            c.canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
-            drawArrow(c.canvas, .{ row.x + 7 * s, row.y + row.h / 2 }, 4.5 * s, state.openness * std.math.pi / 2, style.menu_text_dim);
-            c.canvas.textInRow(.{ .x = row.x + 22 * s, .y = row.y, .w = row.w - 22 * s, .h = row.h }, title, if (hovered or state.open) style.menu_text_bright else style.menu_text);
+            drawBranchTitle(c.canvas, row, s, title, state.openness, state.open, hovered);
             if (state.openness == 0) return false;
         }
         if (c.nested == most_nested) return false;
@@ -1628,6 +1626,17 @@ fn formatKilometres(buffer: []u8, distance: f64, grouping: Grouping, suffix: []c
     }
     @memcpy(buffer[length..][0..suffix.len], suffix);
     return buffer[0 .. length + suffix.len];
+}
+
+/// The title of something that opens and shuts, at any depth of the menu's
+/// tree: a line over it, and before it an arrow that points right when it
+/// is shut and turns down as it opens.
+pub fn drawBranchTitle(canvas: *Canvas, row: Rect, s: f32, title: []const u8, openness: f32, open: bool, hovered: bool) void {
+    const bright = open or hovered;
+    if (hovered) canvas.rect(row, canvas.tone(.hover));
+    canvas.rect(.{ .x = row.x, .y = row.y, .w = row.w, .h = @max(1, @round(s)) }, style.menu_line);
+    drawArrow(canvas, .{ row.x + 7 * s, row.y + row.h / 2 }, 4.5 * s, openness * std.math.pi / 2, style.menu_text_dim);
+    canvas.textInRow(.{ .x = row.x + 22 * s, .y = row.y, .w = row.w - 22 * s, .h = row.h }, title, if (bright) style.menu_text_bright else style.menu_text);
 }
 
 /// A small arrowhead pointing right, turned clockwise by `rotation`.
