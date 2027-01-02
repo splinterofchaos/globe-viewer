@@ -3,14 +3,13 @@
 A political map of Earth, home to the majority of the world's population,
 rendered to a globe for your viewing pleasure.
 
-This works mostly like your normal map viewers. There's a search in the
-upper-left where you can type country, state/province/etc, or city names to fly
-over to that location. `Ctrl`+`f` puts the cursor in the search bar, or `/` for
-certain editor users, and `Ctrl`+`v` or `+` is a shortcut to paste into search
-from clipboard.
+Notably, the code was all written by claude. I offered depressingly little
+expertise to it.
 
-The application can be pinned so that it remains on top of other applications,
-good for looking up locations while reading the news or articles about them.
+My personal use-case is to pin the window so it stays on top while I read news
+articles and search for countries, cities, and regions via `Ctrl+v` (or `+` for
+vim users). I just found that google maps and earth didn't really provide an
+interface that I found helpful.
 
 ## Controls
 
